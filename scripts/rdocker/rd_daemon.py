@@ -452,8 +452,11 @@ def daemon():
                 spawn_job("janitor-run", jobs)
             prune_fallback_pins(cfg)
             # fleet reporters -> this dotfiles VERSION (here + every worker over ssh), hourly by its state ts
-            if rd_reporter.update_due(time.time()):
-                spawn_job("reporter-update", jobs)
+            try:
+                if rd_reporter.update_due(time.time()):
+                    spawn_job("reporter-update", jobs)
+            except Exception as e:     # a bad state file must never stop the forwarder
+                rd_common.log("reporter-update schedule failed: %r" % e)
             # laptop janitor (stamped throwaways only): whatever the mini's health, only while
             # Docker Desktop runs - never starts it
             if due(last["laptop_janitor"], cfg["janitor_interval_min"] * 60, now) \

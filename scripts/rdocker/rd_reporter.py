@@ -15,11 +15,13 @@ the `reporter-outdated` attention item (WARN in `rdocker status`) while any mach
 shows summary().
 """
 import concurrent.futures
+import fcntl
 import glob
 import json
 import os
 import shlex
 import shutil
+import subprocess
 import time
 
 import rd_common
@@ -30,29 +32,42 @@ STATE_PATH = os.path.join(rd_common.STATE_DIR, "reporter-update.json")
 ATTENTION = "reporter-outdated"
 EVERY_S = 3600
 MARK = "RDR-INSTALL "
-LOCAL_TIMEOUT_S = 120
-SSH_TIMEOUT_S = 150
+# Well above the installer's worst case (two 30 s checks, two restarts of up to 60 s, two start checks of up to
+# 28 s with 5 s ps polls)
+LOCAL_TIMEOUT_S = 600
+SSH_TIMEOUT_S = 600
 FINE = ("current", "newer", "installed", "none", "busy")   # busy: another client installs it right now
 
-# Runs on the worker (sh -c, as its ssh user). The stage folder is ours and private (no link, nobody else
-# can write it), the file is written whole before it is renamed into place; node 22+ from PATH or the usual
-# places (a non-login ssh PATH may lack mise / Homebrew).
+# Runs on the worker (sh -c, as its ssh user). The stage folder is ours and private (no link, nobody else can
+# write it); each run gets its own folder in it (two agent Macs may update the same worker at once), removed
+# when it ends; the file is written whole there before node sees it. A dropped ssh (HUP) does not stop the
+# install (the installer also ignores it). node 22+ from PATH or the usual places (a non-login ssh PATH may lack
+# mise / Homebrew).
 REMOTE_SH = r'''set -eu
 umask 077
+trap '' HUP
 d="$HOME/.local/state/rdocker/reporter-stage"
 mkdir -p "$d"
 [ -d "$d" ] && [ ! -L "$d" ] && [ -O "$d" ] || { echo "rd-reporter stage $d is not a private folder of ours" >&2; exit 65; }
 chmod 700 "$d"
-f="$d/rd-reporter.mjs"
-rm -f "$f.part"
-cat > "$f.part"
-mv -f "$f.part" "$f"
+rm -f "$d/rd-reporter.mjs" "$d/rd-reporter.mjs.part"
+t=$(mktemp -d "$d/run.XXXXXX")
+trap 'rm -rf "$t"' EXIT
+cat > "$t/rd-reporter.mjs"
 node=
 for n in "$(command -v node 2>/dev/null || true)" "$HOME/.local/share/mise/shims/node" /opt/homebrew/bin/node /usr/local/bin/node /usr/bin/node; do
   if [ -n "$n" ] && [ -x "$n" ] && "$n" -e 'process.exit(+process.versions.node.split(".")[0] >= 22 ? 0 : 1)' 2>/dev/null; then node=$n; break; fi
 done
 [ -n "$node" ] || { echo 'RDR-INSTALL {"status":"no-node"}'; exit 0; }
-exec "$node" "$f" --install-self --others "$@"
+# One install per machine user at a time, across every agent Mac: an OS lock held for the whole run (perl keeps the
+# locked file open across exec ($^F), so node holds it too and it lasts until the installer itself exits);
+# busy = another client is updating this worker right now.
+rc=0
+/usr/bin/perl -e '$^F = 1 << 20; open(my $l, ">>", shift) or die "rd-reporter lock: $!\n";
+  unless (flock($l, 6)) { print qq(RDR-INSTALL {"status":"busy"}\n); exit 0 }
+  system(@ARGV); exit($? == -1 ? 70 : $? & 127 ? 70 : $? >> 8)' \
+  "$HOME/.local/state/rdocker/reporter-install.lock" "$node" "$t/rd-reporter.mjs" --install-self --others "$@" || rc=$?
+exit $rc
 '''
 
 
@@ -94,11 +109,34 @@ def result_of(rc, out, err):
             "why": "rc=%s%s" % (rc, (": " + why[-1][:200]) if why else "")}
 
 
-def update_local(force=False, run=rd_common.run):
+# The installer's lock (see rd-reporter.mjs self-update), shared with the ssh path's perl flock on a worker.
+LOCK_REL = os.path.join(".local", "state", "rdocker", "reporter-install.lock")
+
+
+def run_holding(cmd, fd, timeout):
+    """rd_common.run, with the locked fd inherited by the child: the lock lasts as long as the installer."""
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, pass_fds=(fd,))
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 124, "", str(e)
+    return p.returncode, p.stdout, p.stderr
+
+
+def update_local(force=False, run=None):
     node = find_node()
     if node is None:
         return {"status": "no-node", "why": "no node 22+ on this Mac"}
-    return result_of(*run([node, SRC, "--install-self"] + (["--force"] if force else []), timeout=LOCAL_TIMEOUT_S))
+    lock = os.path.join(rd_common.HOME, LOCK_REL)
+    os.makedirs(os.path.dirname(lock), exist_ok=True)
+    with open(lock, "a") as fh:
+        try:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return {"status": "busy"}
+        cmd = [node, SRC, "--install-self"] + (["--force"] if force else [])
+        if run is None:
+            return result_of(*run_holding(cmd, fh.fileno(), LOCAL_TIMEOUT_S))
+        return result_of(*run(cmd, timeout=LOCAL_TIMEOUT_S))
 
 
 def update_remote(m, data, force=False, run=rd_common.run):
@@ -143,9 +181,15 @@ def summary(results):
 
 
 def update_due(now, path=None):
+    """Due once EVERY_S after the last run's ts (a missing, odd or future ts: due now)."""
     st = rd_common.load_json(path or STATE_PATH, {})
     ts = st.get("ts") if isinstance(st, dict) else None
-    return not isinstance(ts, (int, float)) or not 0 <= now - ts < EVERY_S
+    if isinstance(ts, bool) or not isinstance(ts, (int, float)):
+        return True
+    try:
+        return not 0 <= now - float(ts) < EVERY_S
+    except OverflowError:
+        return True
 
 
 def update_all(cfg=None, force=False, run=rd_common.run, fleet=None, now=None):
@@ -153,10 +197,11 @@ def update_all(cfg=None, force=False, run=rd_common.run, fleet=None, now=None):
     worker in parallel. -> {name: result}; writes STATE_PATH and sets / clears the attention item."""
     now = time.time() if now is None else now
     prev = rd_common.load_json(STATE_PATH, {})
-    rd_common.write_state(STATE_PATH, dict(prev if isinstance(prev, dict) else {}, ts=now))   # due: once an hour
+    prev = prev if isinstance(prev, dict) else {}
+    rd_common.write_state(STATE_PATH, dict(prev, ts=now))   # due: once an hour
     with open(SRC, "rb") as f:
         data = f.read()
-    results = {"local": update_local(force, run)}
+    results = {"local": update_local(force, None if run is rd_common.run else run)}
     workers = rd_fleet.workers(rd_fleet.load(cfg) if fleet is None else fleet)
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(8, len(workers)))) as ex:
         futs = {m["name"]: ex.submit(update_remote, m, data, force, run) for m in workers}
@@ -165,6 +210,13 @@ def update_all(cfg=None, force=False, run=rd_common.run, fleet=None, now=None):
                 results[name] = fut.result()
             except Exception as e:      # one worker's surprise must not lose the others' results
                 results[name] = {"status": "failed", "why": repr(e)[:200]}
+    # A result without an inventory (unreachable, busy, failed) keeps the other-user reporters the machine last
+    # showed: an owner's lagging reporter on an offline lent Mac stays flagged. An empty list clears it.
+    before = prev.get("results") if isinstance(prev.get("results"), dict) else {}
+    for name, r in results.items():
+        old = before.get(name)
+        if "others" not in r and isinstance(old, dict) and old.get("others"):
+            r["others"] = old["others"]
     probs = problems(results)
     rd_common.write_state(STATE_PATH, {"ts": now, "done": time.time(), "results": results, "problems": probs})
     for name, r in sorted(results.items()):

@@ -2133,22 +2133,27 @@ export class Collector {
 // ---------------------------------------------------------------------------- self-update (--install-self)
 // `node <new rd-reporter.mjs> --install-self [--force] [--others]` installs THAT file as this user's reporter,
 // run by rdocker's daemon job `reporter-update` (rd_reporter.py) from the owner's dotfiles copy only: locally
-// on an agent Mac, and on each pool worker over its ssh (the file arrives on stdin, never from a URL). Steps:
-// the installed file's VERSION must be older (never a downgrade), at most one attempt per INSTALL_EVERY_MS
-// (shared by every client), `node --check` + `--version` on the new file, then atomic swap (temp, fsync,
-// rename) keeping ONE rd-reporter.mjs.bak, restart (Linux: the systemd --user unit; else SIGTERM to our own
-// reporter processes, whose supervisor - launchd KeepAlive, systemd Restart=always - starts them again),
-// and a start check: a new reporter process that stays up STABLE_MS within START_MS, else the .bak goes back
-// and is restarted. --others also lists reporters other users run here (a lent Mac's owner: never written
-// by us) with the version their VERSION_MARK says. Prints one line: INSTALL_MARK + JSON.
+// on an agent Mac, and on each pool worker over its ssh (the file arrives on stdin, never from a URL). The
+// caller holds an OS lock on ~/.local/state/rdocker/reporter-install.lock for the whole run (rd_reporter.py: fcntl locally, perl flock over
+// ssh), so one install runs per machine user. The installed file's VERSION must be older (never a downgrade),
+// at most one attempt per INSTALL_EVERY_MS (shared by every client), `node --check` + `--version` on the new
+// file, then atomic swap (temp, full write, fsync, rename) keeping ONE rd-reporter.mjs.bak, restart (Linux:
+// the systemd --user unit; else SIGTERM to our own reporter processes, whose supervisor - launchd KeepAlive,
+// systemd Restart=always - starts them again), and a start check: a NEW reporter process that appears within
+// START_MS and stays up STABLE_MS, else the .bak goes back and is restarted. The state says 'started' from
+// just before the swap until a verdict; a run that finds it there (cut off, or an error after the swap) treats
+// the .bak as the known-good file and does the restart + start check again before anything else. --others
+// also lists reporters other users run here (a lent Mac's owner: never written by us) with the version their
+// marker says. Prints one line: INSTALL_MARK + JSON. Reporter processes are found by `ps` as `node <file>`
+// (argv[1]); a path with a space in it is not supported (homes here are /Users/<short name>, /home/<name>).
 export const INSTALL_MARK = 'RDR-INSTALL ';
 export const INSTALL_EVERY_MS = 3_600_000;
 const START_MS = 20_000;
 const STABLE_MS = 8_000;
-const LOCK_STALE_MS = 10 * 60_000;
 // Lent Macs: the owner's folder (0755, readable by rd). An owner-run reporter writes
 // reporter-<uid>-<stats|ctl>.version = "<VERSION> <pid>" there at start, so the pool user can see its version.
 export const SHARED_DIR = '/Users/Shared/rdocker';
+const MARK_MAX_BYTES = 64;
 const NOT_A_REPORTER = new Set(['--install-self', '--scan-agent-tokens', '--once', '--version', '--share-check']);
 
 /** '1.8.1' -> [1, 8, 1]; anything else -> null. */
@@ -2174,12 +2179,17 @@ export function fileVersion(text) {
   return m ? m[1] : null;
 }
 
-/** Write `data` to `file` atomically: exclusive temp beside it, fsync, rename, fsync the folder. */
-export function writeFileAtomic(file, data, mode = 0o644) {
+/** Write `data` to `file` atomically: exclusive temp beside it, every byte written, fsync, rename, fsync the folder. */
+export function writeFileAtomic(file, data, mode = 0o644, { write = fs.writeSync } = {}) {
+  const buf = Buffer.isBuffer(data) ? data : Buffer.from(data);
   const tmp = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`);
   const fd = fs.openSync(tmp, 'wx', mode);
   try {
-    fs.writeSync(fd, data);
+    for (let off = 0; off < buf.length; ) {
+      const n = write(fd, buf, off, buf.length - off);
+      if (!(n > 0)) throw new Error(`short write to ${tmp}`);
+      off += n;
+    }
     fs.fsyncSync(fd);
   } catch (e) {
     fs.closeSync(fd);
@@ -2199,8 +2209,8 @@ export function writeFileAtomic(file, data, mode = 0o644) {
 }
 
 /**
- * `ps -A -o pid= -o uid= -o user= -o args=` -> reporter processes [{pid, uid, user, file}] (`file`: the
- * rd-reporter.mjs path it runs). Helper runs of the file (--install-self, the token-scan child, ...) are not reporters.
+ * `ps -A -o pid= -o uid= -o user= -o args=` -> reporter processes [{pid, uid, user, file}]: `node <file>` with
+ * `file` (argv[1]) a rd-reporter.mjs. Helper runs of the file (--install-self, the token-scan child, ...) are not reporters.
  */
 export function parseReporterPs(text) {
   const out = [];
@@ -2208,17 +2218,30 @@ export function parseReporterPs(text) {
     const m = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/.exec(line);
     if (!m) continue;
     const argv = m[4].trim().split(/\s+/);
-    const i = argv.findIndex((a) => a.endsWith('/rd-reporter.mjs'));
-    if (i < 1 || !/(^|\/)node[\d.]*$/.test(argv[0]) || argv.slice(i + 1).some((a) => NOT_A_REPORTER.has(a))) continue;
-    out.push({ pid: Number(m[1]), uid: Number(m[2]), user: m[3], file: argv[i] });
+    if (!/(^|\/)node[\d.]*$/.test(argv[0]) || !(argv[1] ?? '').endsWith('/rd-reporter.mjs') || argv.slice(2).some((a) => NOT_A_REPORTER.has(a))) continue;
+    out.push({ pid: Number(m[1]), uid: Number(m[2]), user: m[3], file: argv[1] });
   }
   return out;
 }
 
-/** Version markers in `dir`: [{uid, kind, version, pid}] (malformed ones skipped). */
+/** One marker file -> its text, only if it is a small regular file owned by `uid` (no link, FIFO or device followed). */
+function readMark(file, uid) {
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+  try {
+    const st = fs.fstatSync(fd);
+    if (!st.isFile() || st.uid !== uid || st.size > MARK_MAX_BYTES) return null;
+    const buf = Buffer.alloc(MARK_MAX_BYTES);
+    return buf.subarray(0, fs.readSync(fd, buf, 0, MARK_MAX_BYTES, 0)).toString('utf8');
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/** Version markers in `dir`: [{uid, kind, version, pid}] (malformed, foreign-owned or odd files skipped). */
 export function readVersionMarks(dir = SHARED_DIR) {
   let names;
   try {
+    if (!fs.lstatSync(dir).isDirectory()) return [];
     names = fs.readdirSync(dir);
   } catch {
     return [];
@@ -2228,7 +2251,7 @@ export function readVersionMarks(dir = SHARED_DIR) {
     const m = /^reporter-(\d+)-(stats|ctl)\.version$/.exec(n);
     if (!m) continue;
     try {
-      const [version, pid] = fs.readFileSync(path.join(dir, n), 'utf8').trim().split(/\s+/);
+      const [version, pid] = (readMark(path.join(dir, n), Number(m[1])) ?? '').trim().split(/\s+/);
       if (parseVersion(version) && /^\d+$/.test(pid ?? '')) out.push({ uid: Number(m[1]), kind: m[2], version, pid: Number(pid) });
     } catch {
       /* unreadable: no version known */
@@ -2263,8 +2286,8 @@ export function writeVersionMark({ dir = SHARED_DIR, uid = process.getuid?.(), k
 }
 
 /**
- * Wait for a reporter process not in `before` that stays up `stableMs` (within `startMs` of the restart).
- * list() -> current pids of our reporter; now() ms; sleep(ms) promise.
+ * Wait for a reporter process not in `before` that appears within `startMs` and stays up `stableMs`.
+ * list() -> current pids of our reporter; now() monotonic ms; sleep(ms) promise.
  */
 export async function waitStarted({ list, before, now, sleep, startMs = START_MS, stableMs = STABLE_MS, everyMs = 1000 }) {
   const t0 = now();
@@ -2273,15 +2296,15 @@ export async function waitStarted({ list, before, now, sleep, startMs = START_MS
   let seen = 0;
   for (;;) {
     const fresh = list().filter((p) => !before.includes(p));
+    const t = now() - t0; // after the poll: a pid seen past the window is never admitted
     if (cand !== null && fresh.includes(cand)) {
       if (now() - since >= stableMs) return { ok: true, pid: cand };
-    } else if (fresh.length) {
+    } else if (fresh.length && t < startMs) {
       cand = fresh[0];
       since = now();
       seen++;
     } else cand = null;
-    if (cand === null && now() - t0 >= startMs) break;
-    if (now() - t0 >= startMs + stableMs) break;
+    if (cand === null && t >= startMs) break;
     await sleep(everyMs);
   }
   return { ok: false, why: seen ? `the new reporter did not stay up ${stableMs / 1000} s` : `no new reporter process within ${startMs / 1000} s` };
@@ -2290,17 +2313,20 @@ export async function waitStarted({ list, before, now, sleep, startMs = START_MS
 function defaultOps(platform) {
   const sh = (cmd, args, timeout = 30_000) => spawnSync(cmd, args, { encoding: 'utf8', timeout });
   return {
-    ps: () => sh('ps', ['-A', '-o', 'pid=', '-o', 'uid=', '-o', 'user=', '-o', 'args=']).stdout ?? '',
+    ps: () => {
+      const r = sh('ps', ['-A', '-o', 'pid=', '-o', 'uid=', '-o', 'user=', '-o', 'args='], 5_000);
+      if (r.status !== 0) throw new Error(`ps failed (rc ${r.status}): ${(r.stderr ?? r.error?.message ?? '').trim().slice(0, 200)}`);
+      return r.stdout;
+    },
     check: (file) => {
-      const c = sh(process.execPath, ['--check', file], 60_000);
+      const c = sh(process.execPath, ['--check', file]);
       if (c.status !== 0) return `node --check failed: ${(c.stderr ?? '').trim().slice(0, 300)}`;
-      const v = sh(process.execPath, [file, '--version'], 60_000);
+      const v = sh(process.execPath, [file, '--version']);
       return v.status === 0 && v.stdout.trim() === VERSION ? null : `--version printed '${(v.stdout ?? '').trim()}' (rc ${v.status}), not ${VERSION}`;
     },
     restart: (pids) => {
       if (platform === 'linux' && sh('systemctl', ['--user', 'is-active', '--quiet', 'rd-reporter']).status === 0) {
-        const r = sh('systemctl', ['--user', 'restart', 'rd-reporter'], 60_000);
-        if (r.status === 0) return 'systemd';
+        if (sh('systemctl', ['--user', 'restart', 'rd-reporter']).status === 0) return 'systemd';
       }
       for (const pid of pids) {
         try {
@@ -2311,45 +2337,35 @@ function defaultOps(platform) {
       }
       return 'signal';
     },
-    now: () => Date.now(),
+    now: () => Date.now(), // wall clock: the shared throttle state
+    mono: () => performance.now(), // durations: the start check
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
   };
 }
 
-/** Take DIR/.install.lock (mkdir; a stale one is broken once). -> release() or null when another install runs. */
-function takeLock(lock, now) {
-  for (let i = 0; i < 2; i++) {
-    try {
-      fs.mkdirSync(lock);
-      return () => fs.rmSync(lock, { recursive: true, force: true });
-    } catch (e) {
-      if (e.code !== 'EEXIST') throw e;
-      let age = 0;
-      try {
-        age = now - fs.statSync(lock).mtimeMs;
-      } catch {
-        continue;
-      }
-      if (age < LOCK_STALE_MS) return null;
-      fs.rmSync(lock, { recursive: true, force: true });
-    }
+function readJson(file) {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return null;
   }
-  return null;
 }
 
 /**
  * Install `src` (this file) as the reporter of the user whose home is `home`. -> result object (see the
- * section comment); never throws for an expected refusal. `ops` (tests): ps, check, restart, now, sleep.
+ * section comment); never throws for an expected refusal. The caller holds the install lock. `ops` (tests): ps, check,
+ * restart, now, mono, sleep.
  */
 export async function installSelf({ src = fileURLToPath(import.meta.url), home = os.homedir(), force = false, others = false, platform = process.platform, uid = process.getuid?.() ?? -1, marksDir = SHARED_DIR, ops: o = {} } = {}) {
   const ops = { ...defaultOps(platform), ...o };
   const dir = path.join(home, '.local/share/rdocker/reporter');
   const mjs = path.join(dir, 'rd-reporter.mjs');
+  const bak = `${mjs}.bak`;
   const stateFile = path.join(home, '.local/state/rdocker/reporter-install.json');
-  const rows = parseReporterPs(ops.ps());
   const res = { status: '', want: VERSION, have: null };
-  if (others) res.others = otherReporters(rows, uid, readVersionMarks(marksDir));
+  if (others) res.others = otherReporters(parseReporterPs(ops.ps()), uid, readVersionMarks(marksDir));
   const ours = () => parseReporterPs(ops.ps()).filter((r) => r.uid === uid && r.file === mjs).map((r) => r.pid);
+  const started = (before) => waitStarted({ list: ours, before, now: ops.mono, sleep: ops.sleep });
   let st;
   try {
     st = fs.lstatSync(dir);
@@ -2365,59 +2381,59 @@ export async function installSelf({ src = fileURLToPath(import.meta.url), home =
   }
   res.have = fileVersion(old.toString('utf8'));
   const cmp = res.have ? compareVersions(VERSION, res.have) : 1; // no VERSION in it: older than any release here
-  if (cmp <= 0) return { ...res, status: cmp === 0 ? 'current' : 'newer' }; // never a downgrade
-  if (fs.realpathSync(src) === fs.realpathSync(mjs)) return { ...res, status: 'current' };
+  const last = readJson(stateFile);
+  // The last attempt swapped a file in and has no verdict yet: the .bak it kept is the known-good file.
+  const pending = last?.result === 'started' && fs.existsSync(bak);
   const now = ops.now();
-  let last = null;
-  try {
-    last = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
-  } catch {
-    /* no attempt yet */
+  if (!pending) {
+    if (cmp <= 0) return { ...res, status: cmp === 0 ? 'current' : 'newer' }; // never a downgrade
+    if (fs.realpathSync(src) === fs.realpathSync(mjs)) return { ...res, status: 'current' };
+    if (!force && typeof last?.at === 'number' && now - last.at >= 0 && now - last.at < INSTALL_EVERY_MS) {
+      return { ...res, status: 'throttled', last: last.result ?? null, nextInS: Math.ceil((INSTALL_EVERY_MS - (now - last.at)) / 1000) };
+    }
   }
-  if (!force && typeof last?.at === 'number' && now - last.at >= 0 && now - last.at < INSTALL_EVERY_MS) {
-    return { ...res, status: 'throttled', last: last.result ?? null, nextInS: Math.ceil((INSTALL_EVERY_MS - (now - last.at)) / 1000) };
-  }
-  const release = takeLock(path.join(dir, '.install.lock'), now);
-  if (!release) return { ...res, status: 'busy' };
   const record = (result, extra = {}) => {
     fs.mkdirSync(path.dirname(stateFile), { recursive: true });
     writeFileAtomic(stateFile, JSON.stringify({ at: now, from: res.have, to: VERSION, result, ...extra }) + '\n', 0o600);
   };
+  let swap = cmp > 0; // pending with a file not older than ours: only the restart + start check are redone
   try {
-    record('started');
-    const bad = ops.check(src);
-    if (bad) {
-      record('refused', { why: bad });
-      return { ...res, status: 'refused', why: bad };
+    if (swap) {
+      const bad = ops.check(src);
+      if (bad && !pending) {
+        record('refused', { why: bad });
+        return { ...res, status: 'refused', why: bad };
+      }
+      if (bad) {
+        swap = false; // still finish the pending attempt, without this file
+        res.refused = bad;
+      }
     }
+    const good = pending ? fs.readFileSync(bak) : old;
+    if (pending) res.recovered = true;
     const before = ours();
-    writeFileAtomic(`${mjs}.bak`, old, 0o644);
-    writeFileAtomic(mjs, fs.readFileSync(src), 0o644);
-    if (!before.length) {
+    if (swap && !pending) writeFileAtomic(bak, good, 0o644); // the backup first: 'started' always has its .bak
+    record('started');
+    if (swap) writeFileAtomic(mjs, fs.readFileSync(src), 0o644);
+    if (!before.length && !pending) {
       record('installed');
       return { ...res, status: 'installed', running: false };
     }
     const how = ops.restart(before);
-    const up = await waitStarted({ list: ours, before, now: ops.now, sleep: ops.sleep });
+    const up = await started(before);
     if (up.ok) {
-      record('installed');
-      return { ...res, status: 'installed', running: true, restart: how };
+      record('installed', pending ? { recovered: true } : {});
+      return { ...res, status: res.refused ? 'refused' : swap ? 'installed' : 'current', running: true, restart: how };
     }
-    writeFileAtomic(mjs, old, 0o644);
-    const now2 = ours();
-    ops.restart(now2);
-    const back = await waitStarted({ list: ours, before: now2, now: ops.now, sleep: ops.sleep });
+    writeFileAtomic(mjs, good, 0o644);
+    const pids = ours();
+    ops.restart(pids);
+    const back = await started(pids);
     record('rolled-back', { why: up.why });
     return { ...res, status: 'rolled-back', why: up.why, running: back.ok };
   } catch (e) {
-    try {
-      record('failed', { why: String(e?.message ?? e) });
-    } catch {
-      /* the state folder is not writable: still report */
-    }
+    // Before the swap nothing changed; after it the state stays 'started', so the next run redoes the check.
     return { ...res, status: 'failed', why: String(e?.message ?? e) };
-  } finally {
-    release();
   }
 }
 
@@ -2629,6 +2645,7 @@ async function main(argv) {
   };
   if (argv.includes('--version')) return console.log(VERSION);
   if (argv.includes('--install-self')) {
+    process.on('SIGHUP', () => {}); // a dropped ssh must not cut an install off between swap and start check
     const r = await installSelf({ force: argv.includes('--force'), others: argv.includes('--others') });
     console.log(INSTALL_MARK + JSON.stringify(r));
     return;

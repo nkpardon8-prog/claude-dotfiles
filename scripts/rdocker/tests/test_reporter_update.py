@@ -89,6 +89,9 @@ class Behind(unittest.TestCase):
         self.assertFalse(rd_reporter.update_due(1000.0 + rd_reporter.EVERY_S - 1, p))
         self.assertTrue(rd_reporter.update_due(1000.0 + rd_reporter.EVERY_S, p))
         self.assertTrue(rd_reporter.update_due(999.0 - 5, p))        # clock went back: never stuck
+        for odd in (10 ** 400, "x", "1000", None, [1], True):
+            rd_common.save_json(p, {"ts": odd})
+            self.assertTrue(rd_reporter.update_due(1000.0, p))
 
 
 class UpdateAll(unittest.TestCase):
@@ -149,6 +152,35 @@ class UpdateAll(unittest.TestCase):
         report = rd_setup.reporter_report(rd_common.load_json(rd_reporter.STATE_PATH, {})["results"])
         self.assertIn("all reporters current", report)
 
+    def test_an_unreachable_machine_keeps_its_last_known_other_reporters(self):
+        lag = [{"user": "nick", "pid": 2, "kind": "stats", "version": "1.8.0", "current": False}]
+        cur = (0, mark(status="current", want=WANT, have=WANT), "")
+        self.run_with({"local": cur, "rd-hp": cur, "rd-nickmbp": (0, mark(status="none", want=WANT, others=lag), "")})
+        res, _ = self.run_with({"local": cur, "rd-hp": cur, "rd-nickmbp": (255, "", "ssh: timed out")})
+        self.assertEqual(res["nickmbp"]["status"], "unreachable")
+        self.assertEqual(res["nickmbp"]["others"], lag)
+        self.assertIn("nick's reporter is 1.8.0", rd_common.attention_items()[0]["msg"])
+
+    def test_busy_or_failed_results_keep_the_last_inventory_an_empty_one_clears_it(self):
+        lag = [{"user": "nick", "pid": 2, "kind": "stats", "version": "1.8.0", "current": False}]
+        cur = (0, mark(status="current", want=WANT, have=WANT), "")
+        self.run_with({"local": cur, "rd-hp": cur, "rd-nickmbp": (0, mark(status="none", want=WANT, others=lag), "")})
+        res, _ = self.run_with({"local": cur, "rd-hp": cur, "rd-nickmbp": (0, mark(status="busy"), "")})
+        self.assertEqual(res["nickmbp"]["others"], lag)
+        res, _ = self.run_with({"local": cur, "rd-hp": cur, "rd-nickmbp": (124, "", "timed out")})
+        self.assertEqual(res["nickmbp"]["others"], lag)
+        res, _ = self.run_with({"local": cur, "rd-hp": cur, "rd-nickmbp": (0, mark(status="none", want=WANT, others=[]), "")})
+        self.assertEqual(res["nickmbp"]["others"], [])
+        self.assertEqual(rd_common.attention_items(), [])
+
+    def test_the_local_installer_inherits_the_locked_fd(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        with open(os.path.join(d, "l"), "a") as fh:
+            rc, out, _ = rd_reporter.run_holding(
+                [sys.executable, "-c", "import os; os.fstat(%d); print('held')" % fh.fileno()], fh.fileno(), 30)
+        self.assertEqual((rc, out.strip()), (0, "held"))
+
     def test_force_reaches_both_carriers(self):
         self.assertTrue(rd_reporter.remote_command(force=True).endswith(" rdr --force"))
         calls = []
@@ -191,8 +223,25 @@ class RemoteScript(unittest.TestCase):
             self.assertEqual(f.read(), self.old)
         stage = os.path.join(self.home, ".local/state/rdocker/reporter-stage")
         self.assertEqual(os.stat(stage).st_mode & 0o777, 0o700)
+        self.assertEqual(os.listdir(stage), [])          # each run's own folder is gone
         again = rd_reporter.parse_result(self.remote().stdout.decode())
         self.assertEqual(again["status"], "current")
+
+    def test_busy_while_another_client_holds_the_install_lock(self):
+        import fcntl
+        lock = os.path.join(self.home, rd_reporter.LOCK_REL)
+        os.makedirs(os.path.dirname(lock), exist_ok=True)
+        with open(lock, "a") as fh:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+            r = rd_reporter.parse_result(self.remote().stdout.decode())
+            self.assertEqual(r, {"status": "busy"})
+            with mock.patch.object(rd_reporter, "find_node", lambda: "/fake/node"), \
+                    mock.patch.object(rd_common, "HOME", self.home):
+                self.assertEqual(rd_reporter.update_local(run=lambda *a, **k: self.fail("ran unlocked")),
+                                 {"status": "busy"})
+        with open(self.mjs) as f:
+            self.assertEqual(f.read(), self.old)
+        self.assertEqual(rd_reporter.parse_result(self.remote().stdout.decode())["status"], "installed")
 
     def test_refuses_a_linked_stage_folder(self):
         os.makedirs(os.path.join(self.home, ".local/state/rdocker"))

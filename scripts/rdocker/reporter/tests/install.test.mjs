@@ -12,7 +12,7 @@ import * as r from '../rd-reporter.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SRC = path.resolve(HERE, '../rd-reporter.mjs');
-const UID = 501;
+const UID = process.getuid(); // the rig's installs are this user's (it owns the temp home)
 
 test('compareVersions orders by number, missing parts are 0, junk throws', () => {
   assert.equal(r.compareVersions('1.8.1', '1.8.0'), 1);
@@ -38,6 +38,7 @@ test('parseReporterPs keeps node reporter processes only', () => {
     '  103   502 nick     node /Users/nick/.local/share/rdocker/reporter/rd-reporter.mjs --config /Users/nick/.config/rdocker/reporter-ctl.json',
     '  104   503 rd       node /Users/rd/.local/state/rdocker/reporter-stage/rd-reporter.mjs --install-self --others',
     '  105   503 rd       zsh -c grep rd-reporter.mjs /Users/rd/.local/share/rdocker/reporter/rd-reporter.mjs',
+    '  106   503 rd       node /Users/rd/other.js /Users/rd/.local/share/rdocker/reporter/rd-reporter.mjs',
     'garbage',
   ].join('\n');
   assert.deepEqual(
@@ -59,6 +60,9 @@ test('version markers: written only into a folder this user owns; matched to oth
   assert.equal(r.writeVersionMark({ dir, uid: me, kind: 'ctl', pid: 42 }), true);
   assert.equal(fs.readFileSync(path.join(dir, `reporter-${me}-ctl.version`), 'utf8'), `${r.VERSION} 42\n`);
   fs.writeFileSync(path.join(dir, 'reporter-9-stats.version'), 'not a version\n');
+  fs.writeFileSync(path.join(dir, 'forged'), '9.9.9 43\n');
+  fs.symlinkSync(path.join(dir, 'forged'), path.join(dir, `reporter-${me}-stats.version`)); // a link is never followed
+  fs.writeFileSync(path.join(dir, `reporter-${me + 1}-stats.version`), '9.9.9 50\n'); // not owned by the uid it names
   const marks = r.readVersionMarks(dir);
   assert.deepEqual(marks, [{ uid: me, kind: 'ctl', version: r.VERSION, pid: 42 }]);
   const rows = [
@@ -84,6 +88,20 @@ test('waitStarted: a crash-looping reporter fails, a steady one passes', async (
   t = 0;
   const none = await r.waitStarted({ ...clock, before: [1], list: () => [] });
   assert.match(none.why, /no new reporter/);
+  t = 0;
+  const late = await r.waitStarted({ ...clock, before: [1], list: () => (t >= 21_000 ? [9] : []) });
+  assert.equal(late.ok, false); // appeared after the 20 s start window
+});
+
+test('writeFileAtomic writes every byte through short writes, and never publishes a failed write', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rdr-w-'));
+  const f = path.join(dir, 'x');
+  const data = Buffer.from('0123456789'.repeat(100));
+  r.writeFileAtomic(f, data, 0o644, { write: (fd, buf, off, len) => fs.writeSync(fd, buf, off, Math.min(len, 7)) });
+  assert.deepEqual(fs.readFileSync(f), data);
+  assert.throws(() => r.writeFileAtomic(f, 'new', 0o644, { write: () => 0 }), /short write/);
+  assert.deepEqual(fs.readFileSync(f), data);
+  assert.deepEqual(fs.readdirSync(dir), ['x']);
 });
 
 /** A temp home with an installed reporter of `version` and fake ops; `newUp` = does the restarted one stay up. */
@@ -112,6 +130,7 @@ function rig({ version = '1.0.0', running = true, newUp = true, check = null } =
       return 'fake';
     },
     now: () => t,
+    mono: () => t,
     sleep: async (ms) => void (t += ms),
   };
   const run = (extra = {}) => r.installSelf({ src: SRC, home, uid: UID, platform: 'test', marksDir: path.join(home, 'none'), ops, ...extra });
@@ -179,27 +198,100 @@ test('a new file that fails the check is never swapped in', async () => {
   assert.equal(g.calls.restart.length, 0);
 });
 
-test('installs without a restart when no reporter is running; another install in progress = busy', async () => {
+test('installs without a restart when no reporter is running', async () => {
   const g = rig({ running: false });
   const res = await g.run();
   assert.equal(res.status, 'installed');
   assert.equal(res.running, false);
   assert.equal(g.calls.restart.length, 0);
-  const b = rig();
-  fs.mkdirSync(path.join(b.dir, '.install.lock'));
-  assert.equal((await b.run()).status, 'busy');
-  assert.equal(fs.readFileSync(b.mjs, 'utf8'), b.old);
 });
 
-test('--others lists other users\' reporters with their marker version', async () => {
-  const g = rig({ version: r.VERSION });
-  const marks = fs.mkdtempSync(path.join(os.tmpdir(), 'rdr-marks-'));
-  fs.writeFileSync(path.join(marks, 'reporter-502-stats.version'), '1.8.1 77\n');
-  fs.writeFileSync(path.join(marks, 'reporter-505-ctl.version'), '1.8.0 79\n');
+/** Leave `g` as a run cut off after its swap: `installed` in place, `good` in the .bak, state 'started'. */
+function pendingRig({ installed, good = "export const VERSION = '1.0.0';\n", newUp = true }) {
+  const g = rig({ version: installed, newUp });
+  fs.writeFileSync(`${g.mjs}.bak`, good);
+  fs.mkdirSync(path.join(g.home, '.local/state/rdocker'), { recursive: true });
+  fs.writeFileSync(path.join(g.home, '.local/state/rdocker/reporter-install.json'), JSON.stringify({ at: 1, from: '1.0.0', to: installed, result: 'started' }));
+  return { ...g, good };
+}
+
+test('a run cut off after the swap is finished by the next one: restarted and kept if a new process stays up, else rolled back', async () => {
+  for (const up of [true, false]) {
+    const g = pendingRig({ installed: r.VERSION, newUp: up });
+    const res = await g.run();
+    assert.equal(res.recovered, true);
+    assert.equal(res.status, up ? 'current' : 'rolled-back');
+    assert.deepEqual(g.calls.restart[0], [100]); // always a restart: the old process may still be the one running
+    assert.equal(g.state().result, up ? 'installed' : 'rolled-back');
+    assert.equal(fs.readFileSync(g.mjs, 'utf8'), up ? g.old : g.good);
+    assert.equal((await g.run()).status, up ? 'current' : 'throttled');
+  }
+});
+
+test('a newer file over a cut-off attempt keeps the known-good .bak', async () => {
+  const g = pendingRig({ installed: '1.5.0', newUp: false });
+  const res = await g.run();
+  assert.equal(res.status, 'rolled-back');
+  assert.equal(fs.readFileSync(g.mjs, 'utf8'), g.good); // not the unverified 1.5.0
+  assert.equal(fs.readFileSync(`${g.mjs}.bak`, 'utf8'), g.good);
+});
+
+test('a cut-off attempt is finished even when the next candidate fails its check', async () => {
+  const g = pendingRig({ installed: '1.5.0', newUp: false });
+  g.ops.check = () => 'node --check failed: boom';
+  const res = await g.run();
+  assert.equal(res.status, 'rolled-back');
+  assert.equal(res.refused, 'node --check failed: boom');
+  assert.equal(fs.readFileSync(g.mjs, 'utf8'), g.good);
+  assert.equal(g.state().result, 'rolled-back');
+});
+
+test('an error after the swap leaves the attempt pending for the next run', async () => {
+  const g = rig();
   const ps = g.ops.ps;
-  g.ops.ps = () => `${ps()}\n77 502 nick node /Users/nick/.local/share/rdocker/reporter/rd-reporter.mjs\n78 504 ethan node /Users/ethan/.local/share/rdocker/reporter/rd-reporter.mjs\n79 505 eve node /Users/eve/.local/share/rdocker/reporter/rd-reporter.mjs`;
-  const res = await g.run({ others: true, marksDir: marks });
-  assert.equal(res.status, 'current');
+  let n = 0;
+  g.ops.ps = () => {
+    if (n++ >= 1) throw new Error('ps failed (rc 1)'); // fine for the pre-swap look, then gone
+    return ps();
+  };
+  const res = await g.run();
+  assert.equal(res.status, 'failed');
+  assert.equal(g.state().result, 'started');
+  assert.deepEqual(fs.readFileSync(g.mjs), fs.readFileSync(SRC));
+  g.ops.ps = ps;
+  const next = await g.run();
+  assert.equal(next.recovered, true);
+  assert.equal(next.status, 'current');
+  assert.equal(g.state().result, 'installed');
+});
+
+test('ps failing before the swap leaves the reporter alone', async () => {
+  const g = rig();
+  let n = 0;
+  g.ops.ps = () => {
+    if (n++ >= 0) throw new Error('ps failed (rc 1)');
+    return '';
+  };
+  const res = await g.run();
+  assert.equal(res.status, 'failed');
+  assert.equal(fs.readFileSync(g.mjs, 'utf8'), g.old);
+  assert.equal(g.calls.restart.length, 0);
+});
+
+test('--others lists other users\' reporters with the version their own marker gives', async () => {
+  const me = process.getuid(); // markers can only be made as this user, so the "other" users here are this uid
+  const marks = fs.mkdtempSync(path.join(os.tmpdir(), 'rdr-marks-'));
+  fs.writeFileSync(path.join(marks, `reporter-${me}-stats.version`), '1.8.1 77\n');
+  fs.writeFileSync(path.join(marks, `reporter-${me}-ctl.version`), '1.8.0 79\n');
+  fs.writeFileSync(path.join(marks, `reporter-${me + 7}-stats.version`), '9.9.9 78\n'); // names a uid that does not own it
+  const ps = [
+    `77 ${me} nick node /Users/nick/.local/share/rdocker/reporter/rd-reporter.mjs`,
+    `78 ${me + 7} ethan node /Users/ethan/.local/share/rdocker/reporter/rd-reporter.mjs`,
+    `79 ${me} eve node /Users/eve/.local/share/rdocker/reporter/rd-reporter.mjs --config /Users/eve/.config/rdocker/reporter-ctl.json`,
+    `80 ${me + 1000} rd node /Users/rd/.local/share/rdocker/reporter/rd-reporter.mjs`,
+  ].join('\n');
+  const res = await r.installSelf({ src: SRC, home: path.join(marks, 'nohome'), uid: me + 1000, others: true, marksDir: marks, ops: { ps: () => ps } });
+  assert.equal(res.status, 'none');
   assert.deepEqual(res.others, [
     { user: 'nick', pid: 77, kind: 'stats', version: '1.8.1', current: r.compareVersions('1.8.1', r.VERSION) >= 0 },
     { user: 'ethan', pid: 78, kind: null, version: null, current: false },

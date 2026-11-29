@@ -1221,12 +1221,16 @@ spawns `rdocker reporter-update` (`rd_reporter.py`; due by `reporter-update.json
 it), which only carries the file - from the dotfiles, never a URL: this Mac runs
 `node <dotfiles>/reporter/rd-reporter.mjs --install-self`, and each enabled pool worker gets it over `ssh <alias>` on
 stdin (staged in the worker user's private `~/.local/state/rdocker/reporter-stage`, then `--install-self --others`
-there). The installer is the new file itself: the installed `VERSION` must be older (never a downgrade), at most one
+there, each run in its own temp folder). One install per machine user at a time: the carrier holds an OS lock on
+`~/.local/state/rdocker/reporter-install.lock` for the whole run (`fcntl` here, perl `flock` on the worker; held = `busy`).
+The installer is the new file itself: the installed `VERSION` must be older (never a downgrade), at most one
 attempt an hour per machine user (`~/.local/state/rdocker/reporter-install.json`, shared by every agent Mac),
 `node --check` + `--version` before the swap, atomic swap (temp, fsync, rename) keeping one `rd-reporter.mjs.bak`,
 restart (Linux: `systemctl --user restart rd-reporter`; macOS: SIGTERM to its own reporter, which launchd's KeepAlive
-starts again - also rd's LaunchDaemon on a lent Mac), then a new reporter process must stay up 8 s within 20 s or the
-`.bak` goes back and is restarted. A reporter another user runs on a worker (a lent Mac owner's, e.g. nickmbp; a
+starts again - also rd's LaunchDaemon on a lent Mac), then a NEW reporter process must appear within 20 s and stay up
+8 s, or the `.bak` goes back and is restarted. The state says `started` from just before the swap until that verdict:
+a run cut off there (or failing after the swap) is finished by the next one, which treats the `.bak` as the known-good
+file and redoes the restart + check first. An unreachable worker keeps the other-user reporters it last showed. A reporter another user runs on a worker (a lent Mac owner's, e.g. nickmbp; a
 control-only helper) cannot be written by the pool user: `--others` reports it with the version its 1.8.1+ marker
 (`/Users/Shared/rdocker/reporter-<uid>-<stats|ctl>.version`) gives, and a lagging one raises the `reporter-outdated`
 attention item naming `reporter/share-control-remote.sh <workspace> owner|helper <name>`, the only way to update it.
