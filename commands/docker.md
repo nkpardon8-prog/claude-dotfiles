@@ -1356,7 +1356,9 @@ unchanged) when the Docker host is Linux (e.g. Ubuntu 24.04, systemd dockerd, us
 `docker` group). dockerd is the host's own systemd unit, so there is no VM: the disk % is
 `df -P /var/lib/docker`, the engine kick is `sudo -n systemctl start docker` (restart is the same with
 `restart`; status via `systemctl is-active docker`), housekeeping is `sudo -n journalctl --vacuum-size=50M`
-+ `sudo -n fstrim -a`, and the Colima log trim / timesyncd drop-in are skipped. `remote_socket` defaults
++ `sudo -n fstrim -a` at most once a day across all clients' janitors (stamp + flock in the host's
+`/var/tmp/rdocker-fstrim.*`, idle disk priority, detached; every-pass trims of the loop-mounted `~/rr` and
+Docker images kept hp's SATA SSD busy almost all the time), and the Colima log trim / timesyncd drop-in are skipped. `remote_socket` defaults
 to `/var/run/docker.sock` (`setup-mini` itself is mac-only; configure the Linux host by hand).
 `server_docker_bin` (default `/usr/bin/docker` on linux) names the server's docker CLI. rr_runner.pl
 falls back to `/usr/bin/docker`, reads memory/load from `/proc`, and clones the deps store with

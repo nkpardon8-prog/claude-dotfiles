@@ -84,7 +84,32 @@ class LinuxServer(unittest.TestCase):
         self.assertIn("df -P /var/lib/docker", s)
         self.assertIn("sudo -n journalctl --vacuum-size=50M", s)
         self.assertIn("sudo -n fstrim -a", s)
+        self.assertIn("ionice -c3", s)                 # idle disk priority, once a day, detached
         self.assertIn("HOSTFREE", s)
+
+    def test_host_trim_runs_at_most_once_a_day_and_never_twice_at_once(self):
+        import subprocess, tempfile, time
+        d = tempfile.mkdtemp()
+        bin_ = os.path.join(d, "bin"); os.mkdir(bin_)
+        calls = os.path.join(d, "calls")
+        fakes = {"sudo": 'shift; echo "$*" >> %s' % calls,          # drop -n, record the command
+                 "ionice": 'shift; exec "$@"', "nice": 'shift; exec "$@"',           # -c3 / -n19
+                 "flock": 'shift; shift; exec "$@"'}                  # flock -n LOCK cmd...
+        for n, body in fakes.items():
+            with open(os.path.join(bin_, n), "w") as f:
+                f.write("#!/bin/sh\n" + body + "\n")
+            os.chmod(os.path.join(bin_, n), 0o755)
+        env = dict(os.environ, PATH=bin_ + ":/usr/bin:/bin", RDOCKER_TRIM_STATE=os.path.join(d, "t"))
+        def run():
+            subprocess.run(["sh", "-c", rd_janitor.LINUX_TRIM + "wait; sleep 0.3"], env=env, check=True, timeout=20)
+        run(); run()                                                 # second pass inside the day: no trim
+        with open(calls) as f:
+            self.assertEqual(f.read().split("\n")[:-1], ["fstrim -a"])
+        with open(os.path.join(d, "t.stamp"), "w") as f:
+            f.write("%d\n" % (time.time() - rd_janitor.TRIM_EVERY_S - 5))
+        run()                                                        # a day later: trims again
+        with open(calls) as f:
+            self.assertEqual(f.read().count("fstrim -a"), 2)
 
     def test_disk_without_housekeeping_or_vm(self):
         rd_janitor.janitor_disk(self.cfg, housekeeping=False)

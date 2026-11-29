@@ -369,8 +369,7 @@ def janitor_disk(cfg, housekeeping, vm=True):
             "export PATH=" + LINUX_PATH + ":$PATH; "
             + ("echo VMDISK $(df -P /var/lib/docker | tail -1 | awk '{print $5}'); " if vm else "")
             + "echo HOSTFREE $(df -k / | tail -1 | awk '{print int($4/1048576)}'); "
-            + ("sudo -n journalctl --vacuum-size=50M >/dev/null 2>&1; "
-               "sudo -n fstrim -a >/dev/null 2>&1; " if in_vm else "")
+            + ("sudo -n journalctl --vacuum-size=50M >/dev/null 2>&1; " + LINUX_TRIM if in_vm else "")
             + "true")
         rc, out, _ = mini_sh(cfg, script, timeout=180)
         m = re.search(r"VMDISK (\d+)%", out)
@@ -838,6 +837,18 @@ def laptop_janitor(cfg):
 # (`RDLOCK ...`, `RDKICK ...`, `RDRESTART ...`) so a stray login banner never reads as success.
 BREW_PATH = "/opt/homebrew/bin:/opt/homebrew/sbin"   # mini Homebrew (colima, docker)
 LINUX_PATH = "/usr/local/bin:/usr/bin:/usr/sbin:/bin"   # Linux server (server_os=linux)
+# A host trim on a Linux server: at most once a day across every client's janitor (a stamp under the
+# host's /var/tmp), never two at once (flock), at idle disk priority, detached so the janitor's ssh
+# does not wait. Each `fstrim -a` there also trims the loop-mounted ~/rr and Docker images, which takes
+# minutes on a SATA SSD and stalls all other disk work: run every janitor pass by several clients it kept
+# the disk busy nearly all the time (hp, 47 runs in 6 h). The OS's weekly fstrim.timer stays as is.
+TRIM_EVERY_S = 86400
+LINUX_TRIM = (
+    "( T=${RDOCKER_TRIM_STATE:-/var/tmp/rdocker-fstrim}; now=$(date +%s); last=$(cat $T.stamp 2>/dev/null || echo 0); "
+    "case $last in *[!0-9]*|'') last=0;; esac; "
+    "if [ $((now - last)) -ge " + str(TRIM_EVERY_S) + " ]; then "
+    "nohup flock -n $T.lock sh -c \"echo $now > $T.stamp; ionice -c3 nice -n19 sudo -n fstrim -a\" "
+    ">/dev/null 2>&1 </dev/null & fi ); ")
 MINI_LOCK_DIR = "$HOME/.rdocker/janitor.lock"        # mkdir-atomic; holds `owner` = "<id> <epoch>"
 MINI_LOCK_STALE = 600       # a lock whose heartbeat is older than this (mini clock) may be stolen
 LOCK_POLL = 5               # seconds between acquire attempts while waiting for a held lock
