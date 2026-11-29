@@ -11,6 +11,7 @@ import shlex
 import shutil
 import socket
 import subprocess
+import sys
 import time
 
 import rd_common
@@ -20,6 +21,7 @@ import rd_janitor
 import rd_daemon
 import rd_run
 import rd_fleet
+import rd_reporter
 
 
 # ---------------------------------------------------------------------------- install / setup
@@ -463,7 +465,7 @@ def status(cfg, fix=False):
                               + janitor_rows(cfg, now) + [janitor_stopped_row(now),
                                                           fallback_pins_row(cfg),
                                                           rd_run.status_row(now)] + rd_run.job_rows(now)
-                              + [fleet_row()]):
+                              + [fleet_row(), reporter_row(now)]):
         row(ok, label, detail)
     if fix and h.get("docker_ok"):
         rd_tunnel.sync_forwards(cfg, verbose=True)
@@ -502,6 +504,23 @@ def fleet_row():
     return (True, "fleet", "%d machines; home=%s; workers=%s (%d of %d worker entries enabled)" % (
         len(fleet), h["name"] if h else "none", ",".join(m["name"] for m in on) or "none", len(on),
         sum("worker" in m["roles"] for m in fleet)))
+
+
+def reporter_row(now):
+    st = rd_common.load_json(rd_reporter.STATE_PATH, None)
+    if not isinstance(st, dict) or not isinstance(st.get("results"), dict):
+        return (True, "fleet reporters", "not checked yet (the daemon checks hourly; now: rdocker reporter-update)")
+    return (True, "fleet reporters", "%s (checked %s)" % (rd_reporter.summary(st["results"]),
+                                                          ago(st.get("done") or st.get("ts") or now, now)))
+
+
+def reporter_report(results):
+    """`rdocker reporter-update`: one line per machine, then what lags."""
+    lines = ["%-10s %-12s %s -> %s%s" % (n, r.get("status"), r.get("have") or "-", r.get("want") or "-",
+                                         "  (%s)" % r["why"] if r.get("why") else "")
+             for n, r in sorted(results.items())]
+    probs = rd_reporter.problems(results)
+    return "\n".join(lines + (["behind:"] + ["  " + p for p in probs] if probs else ["all reporters current"]))
 
 
 def attention_rows(now):
@@ -612,12 +631,12 @@ def where(cfg, name):
 # ---------------------------------------------------------------------------- daemon jobs
 
 JOB_LOCKS = {"janitor-run": "janitor.lock", "kick": "kick.lock",
-             "laptop-janitor-run": "laptop-janitor.lock"}
+             "laptop-janitor-run": "laptop-janitor.lock", "reporter-update": "reporter-update.lock"}
 
 
 def run_job(name, cfg, args=()):
-    """Daemon-spawned job (`rdocker janitor-run` / `laptop-janitor-run` / `kick`). Takes a NON-blocking flock on its
-    own lock file: if a previous run still holds it, exit 0 quietly instead of piling up."""
+    """Daemon-spawned job (`rdocker janitor-run` / `laptop-janitor-run` / `kick` / `reporter-update`). Takes a
+    NON-blocking flock on its own lock file: if a previous run still holds it, exit 0 quietly instead of piling up."""
     rd_common.ensure_dirs()
     with open(os.path.join(rd_common.STATE_DIR, JOB_LOCKS[name]), "a+") as fh:
         try:
@@ -629,6 +648,10 @@ def run_job(name, cfg, args=()):
                 rd_janitor.mini_engine_kick(cfg, restart_ok="--restart-ok" in args)
             elif name == "laptop-janitor-run":
                 rd_janitor.laptop_janitor(cfg)
+            elif name == "reporter-update":
+                results = rd_reporter.update_all(cfg, force="--force" in args)
+                if sys.stdout.isatty() or "--print" in args:
+                    print(reporter_report(results))
             else:
                 rd_janitor.janitor(cfg)
                 rd_janitor.apply_when_idle(cfg)
@@ -746,6 +769,9 @@ def build_parser():
     s.add_argument("action", choices=("init", "show-fingerprint"),
                    help="init: create the key if missing; show-fingerprint: print a hash of it (never the key)")
     sp.add_parser("daemon", help="(launchd) event-driven forwarder")
+    s = sp.add_parser("reporter-update", help="bring every machine's fleet reporter to this dotfiles VERSION "
+                      "now (the daemon does it hourly)")
+    s.add_argument("--force", action="store_true", help="skip the once-an-hour limit per machine (never downgrades)")
     sp.add_parser("janitor-run")                      # internal, spawned by the daemon
     sp.add_parser("laptop-janitor-run")               # internal, spawned by the daemon
     s = sp.add_parser("kick")                         # internal, spawned by the daemon
@@ -930,7 +956,8 @@ def command(argv):
     if cmd == "setup-mini":
         return setup_mini(cfg, ns.cpu, ns.mem, ns.disk)
     if cmd in JOB_LOCKS:          # internal: spawned detached by the daemon
-        return run_job(cmd, cfg, ["--restart-ok"] if getattr(ns, "restart_ok", False) else [])
+        return run_job(cmd, cfg, (["--restart-ok"] if getattr(ns, "restart_ok", False) else [])
+                       + (["--force", "--print"] if getattr(ns, "force", False) else []))
     if cmd == "daemon":
         rd_daemon.daemon()
         return 0

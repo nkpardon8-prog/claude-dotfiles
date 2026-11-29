@@ -2237,13 +2237,15 @@ export function readVersionMarks(dir = SHARED_DIR) {
   return out;
 }
 
-/** Reporters other users run here, each with its marker's version (null: older than 1.8.1, or no marker). */
+/** Reporters other users run here, each with its marker's version (null: older than 1.8.1, or no marker) and
+ * whether that is at least this file's VERSION. */
 export function otherReporters(rows, myUid, marks) {
   return rows
     .filter((r) => r.uid !== myUid)
     .map((r) => {
       const mk = marks.find((x) => x.uid === r.uid && x.pid === r.pid);
-      return { user: r.user, pid: r.pid, kind: mk?.kind ?? null, version: mk?.version ?? null };
+      const version = mk?.version ?? null;
+      return { user: r.user, pid: r.pid, kind: mk?.kind ?? null, version, current: version !== null && compareVersions(version, VERSION) >= 0 };
     });
 }
 

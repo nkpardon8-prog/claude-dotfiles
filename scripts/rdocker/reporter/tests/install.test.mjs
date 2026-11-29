@@ -67,8 +67,8 @@ test('version markers: written only into a folder this user owns; matched to oth
     { pid: 50, uid: 503, user: 'rd' },
   ];
   assert.deepEqual(r.otherReporters(rows, 503, marks), [
-    { user: 'owner', pid: 42, kind: 'ctl', version: r.VERSION },
-    { user: 'owner', pid: 43, kind: null, version: null },
+    { user: 'owner', pid: 42, kind: 'ctl', version: r.VERSION, current: true },
+    { user: 'owner', pid: 43, kind: null, version: null, current: false },
   ]);
 });
 
@@ -195,12 +195,14 @@ test('--others lists other users\' reporters with their marker version', async (
   const g = rig({ version: r.VERSION });
   const marks = fs.mkdtempSync(path.join(os.tmpdir(), 'rdr-marks-'));
   fs.writeFileSync(path.join(marks, 'reporter-502-stats.version'), '1.8.1 77\n');
+  fs.writeFileSync(path.join(marks, 'reporter-505-ctl.version'), '1.8.0 79\n');
   const ps = g.ops.ps;
-  g.ops.ps = () => `${ps()}\n77 502 nick node /Users/nick/.local/share/rdocker/reporter/rd-reporter.mjs\n78 504 ethan node /Users/ethan/.local/share/rdocker/reporter/rd-reporter.mjs`;
+  g.ops.ps = () => `${ps()}\n77 502 nick node /Users/nick/.local/share/rdocker/reporter/rd-reporter.mjs\n78 504 ethan node /Users/ethan/.local/share/rdocker/reporter/rd-reporter.mjs\n79 505 eve node /Users/eve/.local/share/rdocker/reporter/rd-reporter.mjs`;
   const res = await g.run({ others: true, marksDir: marks });
   assert.equal(res.status, 'current');
   assert.deepEqual(res.others, [
-    { user: 'nick', pid: 77, kind: 'stats', version: '1.8.1' },
-    { user: 'ethan', pid: 78, kind: null, version: null },
+    { user: 'nick', pid: 77, kind: 'stats', version: '1.8.1', current: r.compareVersions('1.8.1', r.VERSION) >= 0 },
+    { user: 'ethan', pid: 78, kind: null, version: null, current: false },
+    { user: 'eve', pid: 79, kind: 'ctl', version: '1.8.0', current: false },
   ]);
 });

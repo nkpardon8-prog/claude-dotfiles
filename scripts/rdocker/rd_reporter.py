@@ -11,7 +11,8 @@ file, and only from the owner's own dotfiles (never from a URL or the dashboard)
     their 1.8.1+ marker gives).
 The daemon spawns it as job `reporter-update` once an hour (due(): the state file's ts, so a daemon reload
 does not re-run it); `rdocker reporter-update [--force]` runs it now. Results -> STATE_PATH (status row) and
-the `reporter-outdated` attention item (WARN in `rdocker status`) while any machine lags.
+the `reporter-outdated` attention item (WARN in `rdocker status`) while any machine lags; rd_setup's status
+shows summary().
 """
 import concurrent.futures
 import glob
@@ -120,9 +121,8 @@ def problems(results):
         if st not in FINE and st != "unreachable":
             out.append("%s: reporter %s, update %s%s" % (name, r.get("have") or "?", st,
                                                        " (%s)" % r["why"] if r.get("why") else ""))
-        want = r.get("want")
         for o in r.get("others") or []:
-            if o.get("version") and want and o["version"] == want:
+            if o.get("current"):
                 continue
             out.append("%s: %s's reporter is %s; it runs as another user, so update it with "
                        "reporter/share-control-remote.sh <workspace> %s %s"
@@ -175,12 +175,3 @@ def update_all(cfg=None, force=False, run=rd_common.run, fleet=None, now=None):
     else:
         rd_common.attention_clear(ATTENTION)
     return results
-
-
-def status_row(now):
-    st = rd_common.load_json(STATE_PATH, None)
-    if not isinstance(st, dict) or not isinstance(st.get("results"), dict):
-        return (True, "fleet reporters", "not checked yet (the daemon checks hourly; now: rdocker reporter-update)")
-    import rd_setup     # late: rd_setup imports this module
-    return (True, "fleet reporters", "%s (checked %s)" % (summary(st["results"]),
-                                                          rd_setup.ago(st.get("done") or st.get("ts") or now, now)))
