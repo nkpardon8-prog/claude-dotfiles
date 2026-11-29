@@ -152,7 +152,8 @@ def update_all(cfg=None, force=False, run=rd_common.run, fleet=None, now=None):
     """Local first (so a lent Mac's owner marker is fresh when its rd probe reads it), then every enabled
     worker in parallel. -> {name: result}; writes STATE_PATH and sets / clears the attention item."""
     now = time.time() if now is None else now
-    rd_common.write_state(STATE_PATH, dict(rd_common.load_json(STATE_PATH, {}) or {}, ts=now))
+    prev = rd_common.load_json(STATE_PATH, {})
+    rd_common.write_state(STATE_PATH, dict(prev if isinstance(prev, dict) else {}, ts=now))   # due: once an hour
     with open(SRC, "rb") as f:
         data = f.read()
     results = {"local": update_local(force, run)}
