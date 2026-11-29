@@ -255,7 +255,10 @@ def keep_current(repo: Repo) -> tuple[str, bool]:
     the helper until the checkout ends and released by the OS if it dies (never stale). The checkout
     runs in that detached helper and is never killed (a killed checkout can leave a half-written tree);
     the hook only waits inside its own budget, and if git is still running it goes on without it."""
-    if os.environ.get("RIF_NO_KEEP_CURRENT") == "1" or remaining() < KC_RESERVE:
+    if os.environ.get("RIF_NO_KEEP_CURRENT") == "1":
+        return "", False
+    if remaining() < KC_RESERVE:
+        log(f"keep-current: skipped {repo.top}: only {remaining():.1f}s of the hook budget left after the fetch")
         return "", False
     rc, dirs = git(["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"], repo.top)
     parts = dirs.split("\n")
