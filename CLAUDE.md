@@ -59,8 +59,16 @@ name with SendMessage. Don't bloat it.
 Skip testing only when explicitly told to.
 
 ## Model routing
+Pick the cheapest lane that gives the same quality; every step re-reads the conversation, so a heavier
+model on easy work only costs more.
+- Claude Opus helpers: work that needs judgment - writing or changing code, design calls, hard debugging.
+  Use Opus freely when a task needs it.
+- Claude Sonnet helpers: routine work at the same quality - searching code, reading files, summaries,
+  simple checks and routine review lanes. Never Fable.
+- `/plan`, `/discussion` and `/mission` stay led by Claude; keep at least one Claude lane in their
+  research and review steps, with Codex alongside.
 - Codex `gpt-6.1-terra` at high effort: research, lookups, finding call sites, reading logs, drafting,
-  mechanical edits, first-pass triage, and other cheap work.
+  mechanical edits, first-pass triage, and other cheap work. It uses no Claude tokens.
 - Codex `gpt-6.2-sol` at MEDIUM effort: every plan review, code review and verify pass.
 - Raise Sol to high only for critical work: auth, secrets, PHI/PII, money, migrations or destructive
   schema changes, production deploys or config, irreversible operations, or a review that keeps finding
