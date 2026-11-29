@@ -17,15 +17,21 @@ SENDS with every run (nothing trusted is kept on the mini). One run:
     from the repo root, the cwd and the deps dirs only; deleted = tracked files changed vs HEAD
     that no longer exist
   5 ssh -T host /usr/bin/perl -e <loader>; stdin = runner script frame, header frame, tar, then a
-    heartbeat byte every 15 s ("INT\\n" on Ctrl-C; a second Ctrl-C closes stdin = kill)
+    heartbeat byte every 15 s ("INT 1\\n" on the first Ctrl-C / TERM - a reconnect that sends it again is
+    counted once; a second one sends KILL and closes stdin)
   6 relay output; "<nonce> STATUS" lines on stderr are ours (WAIT/BUSY/UNAVAIL/READY/STARTED/KEPT);
     on READY we write "GO\\n" and only then does the runner start the command
   7 rc = ssh's exit status; GO never written => the command never ran: 255 => local fallback,
     other rc = the runner's (73 busy, 78 deps, ...); GO written => 255 = the link was lost: the
-    worker runs the command on detached (header run_id, a uuid4; rr_detach_hb_s 180 without us), so
-    reattach() reconnects (fresh ssh, no shared master; rr_reattach_tries in rr_reattach_window_s),
-    resumes the spooled output at the bytes we have and returns the real rc; NORUN there = it never
-    started (a loss before the start). Every reconnect failed => exit 76 (may have run; never run twice).
+    worker runs the command on detached (header run_id, a uuid4; rr_detach_grace_s 45 min without us,
+    rr_detach_hb_s 180 s once we had sent INT), so reattach() reconnects (fresh ssh, no shared master;
+    rr_reattach_tries 8 in rr_reattach_window_s 300 s, each try's handshake bounded), resumes the
+    spooled output at the bytes we have and returns the real rc; NORUN there = it never started (a loss
+    before the start). Every reconnect failed => exit 76 (may have run; never run twice). A stop
+    (Ctrl-C, TERM, a hedge's loser) while the link is down sends one bounded kill attach instead.
+    This Mac asleep (Session.check_sleep: the wall clock ran on, the monotonic one did not) => the ssh
+    of that time is dropped at once (a dead TCP link would hang) and the loss rules above apply.
+    The runner's bytes are read once per rrun (runner_script): a launch and its reattaches ship the same.
 Result contract (2026-11-11): every job's result is one class - pass / fail / infra / needs-human -
 named by ONE `rrun:` line after the command's output (rrun() / result_line); rrun's own codes are
 EXIT_CODES (72 / 73 / 75 never ran, 76 may have run, 77 config, 124 cap, the runner's 65 / 69 / 70 /
@@ -111,6 +117,9 @@ import rd_pnpm
 import rd_pool
 
 HEARTBEAT_S = 15
+SLEEP_SKEW_S = 30          # wall clock ahead of the monotonic one by more than this since the last tick = slept
+REATTACH_ANSWER_S = 30     # a reconnect try's handshake: no first word from the runner by then = dropped
+CANCEL_S = 15              # a kill attach, start to answer
 # rr ssh keepalives (all rrun ssh share one rr-%C master, so these are the master's): a worker that
 # vanishes (lid closed, Wi-Fi gone) is noticed after ~15-20 s instead of ~45. sshd answers them from
 # its own process, so a worker busy at 100% CPU still answers; a relayed (DERP) link adds ~0.3 s.
@@ -1125,6 +1134,12 @@ class Session:
         self.gone = None                     # (reattach) "<nonce> GONE <why>": its result is lost
         self.attached = False                # (reattach) "<nonce> ATTACHED"
         self.mux = True                      # False: an ssh connection of its own (no shared master)
+        self.skew = time.time() - time.monotonic()   # jumps by the time this Mac slept (check_sleep)
+        self.link_lost = False               # we dropped the ssh ourselves (asleep / no answer): rc 255
+        self.answer_by = None                # monotonic: no ATTACHED / NORUN / GONE / KILLED by then = lost
+        self.end_by = None                   # monotonic: the ssh is killed then, whatever it said
+        self.kill_ack = None                 # (kill attach) True: "KILLED"; else why not ("NOKILL <why>")
+        self.kill_ended = False              # (kill attach) "KILLED ended": nothing was running any more
         self.last_file = None                # the last test file the output named (silence line)
         self.last_file_at = None             # monotonic time it was named
         self.scan_tail = {}                  # per stream: a line cut by a read boundary
@@ -1306,6 +1321,11 @@ class Session:
             self.norun = True
         elif word == "GONE":
             self.gone = rest.strip() or "its result is lost"
+        elif word == "KILLED":
+            self.kill_ack = True
+            self.kill_ended = rest.strip() == "ended"   # it was over before our KILL
+        elif word == "NOKILL":
+            self.kill_ack = rest.strip() or "it did not answer"
         elif word == "BUSY":             # "BUSY <s>": the slot wait ran out (no slot; a pending move stands)
             self.slot_wait(rest)
             note("%sno slot on %s within %s" % (self.tag, self.where(), fmt_wait(wait_min(self.cfg) * 60)))
@@ -1372,6 +1392,20 @@ class Session:
                 return 0
             return left
 
+    def check_sleep(self):
+        """-> True when this Mac slept since the last tick (the wall clock ran on, the monotonic one did
+        not) long enough to matter, and the ssh of that time was killed: its TCP link is likely dead
+        and could hang for minutes. Before GO a short sleep is left alone - the runner still waits for us
+        (rr_hb_timeout); after GO a reattach resumes the run, so any sleep past SLEEP_SKEW_S drops it."""
+        skew = time.time() - time.monotonic()
+        slept, self.skew = skew - self.skew, skew
+        if slept <= max(SLEEP_SKEW_S, 0 if self.go_sent else float(self.cfg.get("rr_hb_timeout", 60))):
+            return False
+        note("%sthis Mac was asleep %s; reconnecting to %s" % (self.tag, fmt_min(slept), self.where()))
+        self.link_lost = True
+        self.proc.kill()
+        return True
+
     def writer(self):
         """Owns ssh's stdin: the frames, then a heartbeat every HEARTBEAT_S, "GO\n" once the
         runner is READY, "INT\n" after the first Ctrl-C, close (= the runner kills the command
@@ -1385,6 +1419,8 @@ class Session:
             w.flush()
             while not self.done.is_set():
                 self.wake.clear()            # before reading the flags: a later set() is never lost
+                if self.check_sleep():
+                    break
                 if self.ints >= 2:
                     if self.go_sent:         # a detached run outlives our stdin: say it is a stop
                         w.write(b"KILL\n")
@@ -1403,7 +1439,7 @@ class Session:
                     self.move_sent = True
                     w.write(b"MOVE\n")
                 elif self.ints > sent_int:
-                    w.write(b"INT\n")
+                    w.write(b"INT 1\n")          # the one INT (a second stop is KILL): sent again after a reconnect, counted once
                     sent_int = self.ints
                 elif self.claim_go():
                     w.write(b"GO\n")
@@ -1474,7 +1510,19 @@ class Session:
                      % (self.tag, self.exit_rc, EXIT_BACKSTOP_S))
                 self.proc.kill()
                 return self.proc.wait()
+            if (self.answer_by is not None and not self.answered() and (now > self.answer_by or self.first_sig)) \
+                    or (self.end_by is not None and now > self.end_by):
+                # silent (or stopped before the runner said a word): never wait past the window; a stop
+                # goes on as a kill attach (reattach)
+                self.link_lost = True
+                self.proc.kill()
+                return self.proc.wait()
             self.watchdog(now)
+
+    def answered(self):
+        """A reattach / kill attach got the runner's first word on that run."""
+        return bool(self.attached or self.norun or self.gone or self.kill_ack is not None
+                    or self.exit_rc is not None)
 
     def run(self):
         cmd = ["ssh", "-T"] + ssh_opts(self.mux) + [self.cfg["host"], remote_command(self.cfg)]
@@ -1513,7 +1561,7 @@ class Session:
         if to:
             to.join(5)
         tw.join(1)
-        return rc
+        return 255 if self.link_lost else rc
 
 
 # ---------------------------------------------------------------------------- timing / state
@@ -2921,9 +2969,7 @@ class Hedge:
             if self.decided or kind != "done" or s is None or not s.go_sent or s.aborted:
                 return               # the original finished first, or the duplicate never really ran
             self.decided, self.rc = True, val
-        prim = self.lane.session
-        if prim is not None:
-            prim.abort()
+        self.lane.cancel()           # also a reconnect of the original: bind() refuses it from now on
 
     def finish(self, primary_lost=False):
         """The original attempt returned -> the duplicate's rc when it won (its held output is
@@ -3102,6 +3148,20 @@ def shards_rc(rcs):
               % (len(lost), len(rcs), worst.why, "; the others passed" if ran else ""), worst.next)
 
 
+_RUNNER_BYTES, _RUNNER_LOCK = {}, threading.Lock()
+
+
+def runner_script():
+    """rr_runner.pl as this rrun first read it: an autopull mid-run never makes a reattach speak
+    another protocol version than the run it follows."""
+    src = rd_common.RUNNER_SRC
+    with _RUNNER_LOCK:                   # shards / hedges start sessions from several threads
+        if src not in _RUNNER_BYTES:
+            with open(src, "rb") as f:
+                _RUNNER_BYTES[src] = f.read()
+        return _RUNNER_BYTES[src]
+
+
 def runner_frames(h, wt, argv, env, deps, tar, envs, deleted, job, pool, outputs=(), **extra):
     """-> (stdin frames for the loader: runner script, JSON header, overlay tar; the nonce). The one
     place a runner header is built (rrun's attempt and rd_warm's prepare-only session); `extra`
@@ -3123,6 +3183,7 @@ def runner_frames(h, wt, argv, env, deps, tar, envs, deleted, job, pool, outputs
               "wait_every": cfg.get("rr_status_every_s", 60),
               # detached run: survives a lost link (reattach()); uuid4 = unguessable
               "run_id": str(uuid.uuid4()), "detach_hb_s": cfg.get("rr_detach_hb_s", 180),
+              "detach_grace_s": cfg.get("rr_detach_grace_s", 2700),
               "job_cls": job["cls"], "pool_version": rd_common.POOL_VERSION}
     if client_sha():
         header["client"] = client_sha()
@@ -3137,8 +3198,7 @@ def runner_frames(h, wt, argv, env, deps, tar, envs, deleted, job, pool, outputs
         header.update(cls=job["cls"], need_gb=job["need_gb"])
         header.update(rd_pool.heavy_fields(h))    # heavy_slots + mem_gb (rr_runner.pl ram_heavy_cap)
     header.update(extra)
-    with open(rd_common.RUNNER_SRC, "rb") as f:
-        script = f.read()
+    script = runner_script()
     hjs = json.dumps(header).encode("utf-8")
     return [b"%d\n" % len(script), script, b"%d\n" % len(hjs), hjs, tar], nonce
 
@@ -3361,11 +3421,14 @@ def attempt(h, wt, argv, env_pairs, timing, t0, job, pool, outputs=(), deps=None
 
 # ---------------------------------------------------------------------------- reattach
 
-def attach_frames(run_id, nonce, out_off, err_off):
-    """Loader frames for a session that follows a running detached run from these offsets."""
-    with open(rd_common.RUNNER_SRC, "rb") as f:
-        script = f.read()
-    hjs = json.dumps({"nonce": nonce, "attach": run_id, "out_off": out_off, "err_off": err_off}).encode()
+def attach_frames(run_id, nonce, out_off, err_off, kill=False):
+    """Loader frames for a session that follows a running detached run from these offsets (kill:
+    one that only stops it)."""
+    script = runner_script()
+    head = {"nonce": nonce, "attach": run_id, "out_off": out_off, "err_off": err_off}
+    if kill:
+        head["kill"] = 1
+    hjs = json.dumps(head).encode()
     return [b"%d\n" % len(script), script, b"%d\n" % len(hjs), hjs]
 
 
@@ -3381,23 +3444,26 @@ REATTACH_MAX = 10       # reconnects per run in all (each one that made progress
 
 def reattach(h, sess, lane=None):
     """The link to h died after GO and before the command's exit code arrived. The worker runs a
-    detached command on for rr_detach_hb_s without us (output spooled), so connect again - a fresh
+    detached command on for rr_detach_grace_s without us (output spooled), so connect again - a fresh
     ssh each time, never the shared master that just failed - and follow it from the bytes we have:
     up to rr_reattach_tries tries within rr_reattach_window_s (a reattach that moved the output on
     and dropped again starts a new window; REATTACH_MAX in all), waiting rr_reattach_backoff_s
-    before each.
+    before each; a try whose runner says nothing within REATTACH_ANSWER_S is dropped. A stop meanwhile
+    (a signal, our own abort, the lane cancelled) ends it with one cancel_remote.
     -> the attach Session that saw the end (exit_rc, or norun: the command never started there;
     gone: its result is lost; final_rc: that ssh's status), or None when reattaching is not possible
     or failed - the caller then applies the lost-worker rules (re-run once if safe to repeat, else 75)."""
     cfg = h.cfg
-    if not sess.run_id or sess.aborted or sess.ints >= 2 or (lane is not None and lane.cancelled):
+    if not sess.run_id:
         return None
+    if sess.aborted or sess.ints >= 2 or (lane is not None and lane.cancelled):
+        return cancel_remote(h, sess)        # its KILL went down with the link
     try:
-        tries = int(cfg.get("rr_reattach_tries", 3))
-        window = float(cfg.get("rr_reattach_window_s", 120))
+        tries = int(cfg.get("rr_reattach_tries", 8))
+        window = float(cfg.get("rr_reattach_window_s", 300))
     except (TypeError, ValueError):
-        tries, window = 3, 120.0
-    backoff = _cfg_list(cfg.get("rr_reattach_backoff_s"), [0.0, 10.0, 30.0])
+        tries, window = 8, 300.0
+    backoff = _cfg_list(cfg.get("rr_reattach_backoff_s"), [0.0, 5.0, 10.0, 20.0, 30.0, 60.0])
     prev, n, total, deadline = sess, 0, 0, time.monotonic() + window
     while n < tries and time.monotonic() < deadline:
         pause = min(backoff[min(n, len(backoff) - 1)], max(0.0, deadline - time.monotonic()))
@@ -3406,17 +3472,18 @@ def reattach(h, sess, lane=None):
         old = {g: signal.signal(g, _stop) for g in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)} if main else {}
         try:
             while time.monotonic() < end:
-                if STOP_SIG[0] or (lane is not None and lane.cancelled):
-                    return None
+                if STOP_SIG[0] or prev.aborted or (lane is not None and lane.cancelled):
+                    sess.first_sig = sess.first_sig or STOP_SIG[0]
+                    sess.reattach_stopped = bool(STOP_SIG[0])
+                    break
                 time.sleep(min(0.2, end - time.monotonic()))
         except _Stopped as e:
             sess.first_sig, sess.reattach_stopped = sess.first_sig or e.signum, True
-            note("%sstopped while reconnecting to %s; the command there is cancelled within %s"
-                 % (sess.tag, label(h), fmt_wait(float(cfg.get("rr_detach_hb_s", 180)))))
-            return None
         finally:
             for g, hd in old.items():
                 signal.signal(g, hd)
+        if getattr(sess, "reattach_stopped", False) or prev.aborted or (lane is not None and lane.cancelled):
+            return cancel_remote(h, sess)
         n += 1
         note("%slost the link to %s mid-run; reconnecting (%d of %d) - the command keeps running there"
              % (sess.tag, label(h), n, tries))
@@ -3424,24 +3491,43 @@ def reattach(h, sess, lane=None):
                     sess.timing)
         for k in ("host_name", "tag", "timeout_s", "silent_s", "stdout_out", "stderr_out", "run_id",
                   "out_off", "err_off", "started", "last_out", "last_file", "last_file_at", "no_db_n",
-                  "heap_oom"):
-            setattr(a, k, getattr(prev, k))
+                  "heap_oom", "ints"):
+            setattr(a, k, getattr(prev, k))  # ints: a Ctrl-C / TERM that went down with the link is sent again
         a.ready = a.go_sent = True           # GO went long ago: never again
         a.mux = False
+        a.answer_by = time.monotonic() + min(REATTACH_ANSWER_S, max(5.0, deadline - time.monotonic()))
         if lane is not None and not lane.bind(a):
-            return None
+            return cancel_remote(h, sess)
         a.final_rc = a.run()
         if a.first_sig and a.exit_rc is None:   # cancelled while attached (checked before NORUN):
             sess.first_sig, sess.reattach_stopped = sess.first_sig or a.first_sig, True   # a stop
-            return None
+            return None if a.norun else cancel_remote(h, sess)
         if a.exit_rc is not None or a.norun or a.gone or a.timed_out:
             return a
         if a.aborted:
-            return None
+            return cancel_remote(h, sess)
         total += 1
         if a.attached and a.out_off + a.err_off > prev.out_off + prev.err_off and total < REATTACH_MAX:
             n, deadline = 0, time.monotonic() + window   # it moved the output on, then dropped again
         prev = a
+    return None
+
+
+def cancel_remote(h, sess):
+    """The stop we could not deliver on the dead link: one kill attach (a fresh ssh, at most CANCEL_S
+    to the runner's answer), and an honest note of what it achieved. -> None (reattach's "no result")."""
+    a = Session(h.cfg, attach_frames(sess.run_id, sess.nonce, 0, 0, kill=True), sess.nonce, sess.timing)
+    a.host_name, a.tag, a.stdout_out, a.stderr_out = sess.host_name, sess.tag, sess.stdout_out, sess.stderr_out
+    a.ready = a.go_sent = True
+    a.mux = False
+    a.end_by = time.monotonic() + CANCEL_S
+    a.run()
+    if a.kill_ack is True:
+        note("%s%s on %s" % (sess.tag, "it had already ended" if a.kill_ended else "cancelled it", label(h)))
+    else:
+        why = a.kill_ack or a.gone or "no answer within %d s" % CANCEL_S
+        note("%scould not cancel it on %s (%s); it ends there by itself within %s"
+             % (sess.tag, label(h), why, fmt_min(float(h.cfg.get("rr_detach_grace_s", 2700)))))
     return None
 
 

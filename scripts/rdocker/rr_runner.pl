@@ -29,14 +29,17 @@
 #   itself, so a leftover that escaped the group cannot keep the laptop's ssh open either.
 #   wait_every (60 s): a slot wait repeats its "<nonce> WAIT ..." line this often.
 #   run_id (uuid4, optional): the run survives a lost link (see "Detached runs" below);
-#   detach_hb_s (180): how long a started command lives on without any client. waited_s: seconds the
+#   detach_hb_s (180): how long a started command lives on without any client once that client had sent
+#   INT (it wanted the run to stop); detach_grace_s (default detach_hb_s): how long it lives on without
+#   any client otherwise (a sleeping laptop is silent; never past timeout_s). waited_s: seconds the
 #   client spent before this attempt (worktree lock, other workers); job_cls: the job class (runs.log).
 #   pred_s / client / pool_version (optional, runs.log; pool_version also raises $ROOT/pool_version):
 #   the client's predicted command seconds, its code sha, its pool version; spred_s (optional, runs.log):
 #   its setup estimate before the overrun correction (rd_pool.setup_base). warm: a background
 #   prepare (rd_warm) that never sends GO: nice 19 + idle I/O class, runs.log outcome `warm`.
 #   then tar_len bytes of an overlay tar (dirty/untracked/env files)
-#   then the laptop stream: "." = heartbeat (alive); "INT\n" = forward SIGINT; "GO\n" = start;
+#   then the laptop stream: "." = heartbeat (alive); "INT\n" = forward SIGINT ("INT 1\n": the client's
+#   first and only one - a reconnect may send it again, so it counts once); "GO\n" = start;
 #   "KILL\n" = stop it now (the client's deliberate cancel: second Ctrl-C, a hedge's loser).
 #   "MOVE\n" (before GO) = the client is leaving to re-plan elsewhere (runs.log `moved`, not abandoned-setup):
 #   read during the slot wait it ends the run at once ("<nonce> MOVED <s>", exit 73); once the slot is
@@ -48,13 +51,19 @@
 # so it cannot forge a result). The ssh-side process becomes a FOLLOWER: it relays the spool from a
 # byte offset, turns client heartbeats into the mtime of <id>.hb and INT / KILL into lines of <id>.ctl,
 # and prints STARTED / TIMEOUT / DOCKER / EXIT / KEPT. A lost link ends only the follower: the keeper
-# runs on, and cancels the command only after detach_hb_s without a heartbeat (or on KILL). A later
+# runs on, and cancels the command only after detach_grace_s without a heartbeat (detach_hb_s once an INT
+# came), or at once on KILL (the keeper answers it with a KILLED line in <id>.ctl). A later
 # session with header {nonce, attach: <id>, out_off, err_off} follows the same run from those offsets
-# (ATTACHED, then the rest, then EXIT); before GO it stops the runner (KILL). NORUN (never started) only
+# (ATTACHED, then the rest, then EXIT); before GO it stops the runner (KILL). With kill: 1 it only stops
+# the run: KILLED once the keeper took the KILL or nothing runs under that id (a result or a NORUN is
+# there), else NOKILL <why> / GONE <why>. NORUN (never started) only
 # from the runner's own nonce-signed <id>.norun record; anything unproven (spool gone, no record) is
-# GONE <why>, which the client never re-runs. Spool files are deleted 10 min
-# after their run ended, or 1 h after their last change once no keeper holds <id>.lock (a live keeper
-# touches its files every 5 min, so anything older than 1 h is safe for any pruner to delete).
+# GONE <why>, which the client never re-runs. <id>.rc and <id>.norun are written with their mtime
+# already at max(now, last heartbeat + detach_grace_s) + 10 min: every sweeper keeps a run's files 10 min
+# past that mtime, so the result waits for a client that may still come back. Other spool files go
+# 1 h after their last change once no keeper holds <id>.lock (a live keeper touches its files every
+# 5 min, so a run whose files are all older than 1 h is safe for any pruner to delete); files of a kind this sweeper
+# does not know go by the same rules.
 # Exactly-once handshake: after checkout, overlay, deps and the slot, the runner prints
 # "<nonce> READY" and waits. It spawns the command ONLY after reading "GO\n" (then prints
 # "<nonce> STARTED"); EOF / INT / heartbeat timeout before GO => exit without running anything.
@@ -157,6 +166,8 @@ our $OWNER_PID = $$;
 my $UUID = qr/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 my ($run_id, $spool_fh, @kstat);      # spool lock (held by runner, then keeper); keeper's status lines
 my ($ctl_off, $killed, $touched) = (0, 0, 0);
+my $away;                             # runs.log away_s (keeper only; undef = no keeper)
+my $kill_sent = 0;                    # (follower) its client sent KILL: it drains to EXIT, no idle cutoff
 my $mirror_fh;                        # w/.<mirror>.lock: held while this run may touch the mirror   # <id>.ctl bytes read; KILL seen; last spool touch
 my $FOLLOW_STALL_S = 600;             # a follower whose client reads nothing this long gives up
 
@@ -275,6 +286,7 @@ sub await_go {
         fail("the client reconnected before GO arrived; the command was not started", 130) if $killed;
         pump(0.5);
     }
+    fail("interrupted before the command started", 130) if $intr;    # read in the same chunk as GO
 }
 
 sub rand_hex {
@@ -461,10 +473,12 @@ sub write_file { my $fh = create_fresh($_[0]); print {$fh} $_[1]; close $fh or f
 
 sub hb_timeout { $h{hb_timeout} // $ENV{RR_HB_TIMEOUT} // 60 }
 sub detach_hb { num_or($h{detach_hb_s}, 180) }
+sub detach_grace { num_or($h{detach_grace_s}, detach_hb()) }
 # Is the client gone (=> stop the command)? Attached: stdin EOF or no heartbeat for hb_timeout. A
-# keeper has no stdin: KILL in <id>.ctl, or no heartbeat (<id>.hb mtime) for detach_hb_s.
+# keeper has no stdin: KILL in <id>.ctl, or no heartbeat (<id>.hb mtime) for detach_grace_s - only
+# detach_hb_s once an INT came (the client asked it to stop; its silence after that is no sleep).
 sub client_lost {
-    return $killed || time - $last_hb > detach_hb() if $role eq 'keeper';
+    return $killed || time - $last_hb > ($intr ? detach_hb() : detach_grace()) if $role eq 'keeper';
     $killed || !$stdin_open || time - $last_hb > hb_timeout();
 }
 
@@ -478,16 +492,20 @@ sub pump {
     read_stdin();
 }
 
+# An INT line: plain = one more; "INT 1" = the client's one INT (sent again on a new link: no second one).
+sub int_line { $intr = $_[0] ? ($intr || 1) : $intr + 1 }
+
 sub read_stdin {
     my $n = sysread(STDIN, my $buf, 4096);
     if (!$n) { $stdin_open = 0; return }
     $last_hb = time;
     ($inbuf .= $buf) =~ tr/.//d;
     while ($inbuf =~ s/^([^\n]*)\n//) {
-        if    ($1 eq 'INT')  { $intr++ }
-        elsif ($1 eq 'GO')   { $go = 1 }
-        elsif ($1 eq 'KILL') { $killed = 1; $intr++ }    # a deliberate stop: before GO = interrupted
-        elsif ($1 eq 'MOVE') { $move_asked = 1 }         # the client asks to leave the slot wait (moved_out)
+        my $l = $1;
+        if    ($l =~ /^INT( 1)?$/) { int_line($1) }
+        elsif ($l eq 'GO')   { $go = 1 }
+        elsif ($l eq 'KILL') { $killed = 1; $intr++ }    # a deliberate stop: before GO = interrupted
+        elsif ($l eq 'MOVE') { $move_asked = 1 }         # the client asks to leave the slot wait (moved_out)
     }
     $inbuf = substr($inbuf, -8) if length $inbuf > 8;    # no valid line is longer
 }
@@ -2050,7 +2068,7 @@ sub supervise {
             $exit_at //= time;
             # nobody to relay to any more (a keeper relays into the spool: never "gone" by itself)
             my $gone = $role eq 'keeper' ? 0 : client_lost();
-            my $grace = $gone || $lost || $timed_out || $intr > $intr_done ? 0 : $o{grace} // 10;
+            my $grace = $gone || $lost || $killed || $timed_out || $intr > $intr_done ? 0 : $o{grace} // 10;
             my $grp = group_alive($pid);
             last if !%pipes && !$grp;
             if (time - $exit_at >= $grace) {
@@ -2106,16 +2124,21 @@ sub ctl_read {
     sysseek($fh, $ctl_off, 0);
     sysread($fh, my $buf, 4096);
     while ($buf =~ s/^([^\n]*)\n//) {
-        $ctl_off += length($1) + 1;
-        $intr++ if $1 eq 'INT';
-        $killed = 1 if $1 eq 'KILL';
+        my $l = $1;
+        $ctl_off += length($l) + 1;
+        int_line($1) if $l =~ /^INT( 1)?$/;
+        next unless $l eq 'KILL';
+        # the answer a kill attach waits for (signed: the command can write <id>.ctl too)
+        ctl_append("KILLED " . rc_mac("$run_id killed") . "\n") if $role eq 'keeper' && !$killed;
+        $killed = 1;
     }
 }
+# -> true once the whole line is in <id>.ctl
 sub ctl_append {
     my $f = sp('ctl');
-    return if -l $f;
-    sysopen(my $fh, $f, O_WRONLY | O_APPEND | O_NOFOLLOW) or return;
-    syswrite($fh, $_[0]);
+    return 0 if -l $f;
+    sysopen(my $fh, $f, O_WRONLY | O_APPEND | O_NOFOLLOW) or return 0;
+    (syswrite($fh, $_[0]) // 0) == length $_[0];
 }
 
 # The keeper, each supervise tick: client lines, the heartbeat file, and a touch of its own spool files
@@ -2124,12 +2147,15 @@ sub keeper_poll {
     ctl_read();
     my $hb = sp('hb');
     my $m = -l $hb ? undef : (Time::HiRes::stat($hb))[9];    # sub-second: the client's last heartbeat
-    $last_hb = $m if defined $m && $m > $last_hb;
+    if (defined $m && $m > $last_hb) { away_add($m); $last_hb = $m }
     if (time - $touched > 300) {
         $touched = time;
         utime(undef, undef, grep { !-l } map { sp($_) } qw(lock out err));
     }
 }
+
+# runs.log away_s: the keeper's seconds without a client - every heartbeat gap longer than hb_timeout.
+sub away_add { my $gap = $_[0] - $last_hb; $away += $gap if $gap > hb_timeout() }
 
 # Does a keeper (or the runner before GO) still hold <id>.lock?
 sub keeper_alive {
@@ -2152,6 +2178,12 @@ sub write_rc {
     print {$fh} "$body mac=" . rc_mac("$run_id $body") . "\n";
     close $fh or fail("write rc: $!");
     rename $t, sp('rc') or fail("rename rc: $!");
+    hold(sp('rc'));
+}
+# A result's mtime = when its client could last come back + 10 min (see the top).
+sub hold {
+    my $t = (sort { $b <=> $a } time, $last_hb + detach_grace())[0] + 600;
+    utime($t, $t, $_[0]);
 }
 # -> {rc, timeout, docker} once the keeper wrote a genuine result, else undef
 sub read_rc {
@@ -2181,7 +2213,7 @@ sub detach {
         open STDIN, '<', '/dev/null';
         open STDOUT, '>', '/dev/null';
         open STDERR, '>&', $sp{err};      # our own notes ("rrun-runner: ...") go out with its stderr
-        ($stdin_open, $last_hb, $touched) = (0, time, time);
+        ($stdin_open, $last_hb, $touched, $away) = (0, time, time, 0);
         write_slot_files() if $who;      # the slot's pid is ours now
         my $c0 = child_cpu();
         my ($pid, $o_r, $e_r) = spawn($argv, $env, $cwd, 'RELAY');
@@ -2218,6 +2250,7 @@ sub norun_valid {
 sub attach {
     $role = 'follower';
     spool_dir();
+    return stop_run() if $h{kill};
     my ($end, $asked) = (time + 15, 0);
     while (1) {
         if (-e sp('out')) {               # it started (still running, or its result is there)
@@ -2237,6 +2270,27 @@ sub attach {
     }
 }
 sub gone { status("GONE $_[0]"); 70 }
+
+# kill: 1 - the client's stop, sent on a fresh link after the first one died. KILLED only once the
+# keeper answered the KILL in <id>.ctl, or the run is over (a signed result or NORUN is there).
+sub stop_run {
+    my ($end, $asked) = (time + 8, 0);
+    my $ack = "KILLED " . rc_mac("$run_id killed");
+    while (1) {
+        if (read_rc() || norun_valid()) { status($asked ? 'KILLED' : 'KILLED ended'); return 0 }
+        if ($asked && !-l sp('ctl') && slurp(sp('ctl')) =~ /^\Q$ack\E$/m) { status('KILLED'); return 0 }
+        if (!keeper_alive()) {
+            next if read_rc() || norun_valid();    # its record is written before the lock goes
+            return gone("no record of this run here");
+        }
+        if (!$asked) {
+            ctl_append("KILL\n") or do { status("NOKILL its control file cannot be written"); return 70 };
+            $asked = 1;
+        }
+        if (time > $end) { status("NOKILL it did not answer within 8 s"); return 70 }
+        sleep 0.2;
+    }
+}
 
 sub set_nonblock { my $fl = fcntl($_[0], F_GETFL, 0) // 0; fcntl($_[0], F_SETFL, $_[1] ? $fl | O_NONBLOCK : $fl & ~O_NONBLOCK) }
 
@@ -2271,6 +2325,8 @@ sub follow {
         }
         my $pending = length($pend{out}) + length($pend{err});
         return 141 if $pending && time - $stall > $FOLLOW_STALL_S;
+        # its client is gone (it beats every 15 s; one that sent KILL stops beating and waits for EXIT)
+        return 141 if !$kill_sent && time - $last_hb > hb_timeout();
         if (!$got && !$pending) {
             last if $res;                  # the result, and every byte written before it
             $res = read_rc();
@@ -2301,11 +2357,15 @@ sub follow {
 sub follow_stdin {
     my $n = sysread(STDIN, my $buf, 4096);
     if (!$n) { $stdin_open = 0; return }    # the link (or the client) went: the keeper decides
+    $last_hb = time;
     my $hb = sp('hb');
     utime(undef, undef, $hb) unless -l $hb;
     ($inbuf .= $buf) =~ tr/.//d;
     while ($inbuf =~ s/^([^\n]*)\n//) {
-        ctl_append("$1\n") if $1 eq 'INT' || $1 eq 'KILL';
+        my $l = $1;
+        next unless $l =~ /^(?:INT(?: 1)?|KILL)$/;
+        my $ok = ctl_append("$l\n");
+        $kill_sent = 1 if $ok && $l eq 'KILL';    # unrelayed: the idle cutoff ends us, the client's kill attach follows
     }
     $inbuf = substr($inbuf, -8) if length $inbuf > 8;
 }
@@ -2315,7 +2375,7 @@ sub spool_sweep {
     my $d = "$ROOT/spool";
     return if -l $d || !opendir(my $dh, $d);
     my %g;
-    for (readdir $dh) { push @{ $g{$1} }, $_ if /^([0-9a-f-]{36})\.(?:out|err|hb|ctl|rc|end|lock|norun|rc\.tmp|end\.tmp)$/ }
+    for (readdir $dh) { push @{ $g{$1} }, $_ if /^([0-9a-f-]{36})\.[a-z][a-z0-9.]*$/ }    # any kind, known or not
     my $now = time;
     for my $id (keys %g) {
         my $lk = "$d/$id.lock";
@@ -2351,12 +2411,13 @@ sub finish {
         if ($role eq 'keeper') {      # what it kept, for the follower; then the lock goes (= done)
             eval { my $fh = spool_new('end'); print {$fh} map { "$_\n" } grep { /^KEPT / } @kstat; close $fh };
         } else {                      # never started (no GO): say so, signed, for a reattach
-            eval { my $fh = spool_new('norun'); print {$fh} "norun mac=" . rc_mac("$run_id norun") . "\n"; close $fh };
+            eval { my $fh = spool_new('norun'); print {$fh} "norun mac=" . rc_mac("$run_id norun") . "\n"; close $fh; hold(sp('norun')) };
             unlink sp('ctl'), sp('lock');
         }
         close $spool_fh;
     }
     eval { colima_stop_if_off() };
+    away_add(time) if defined $away;    # a keeper that ends with nobody there
     eval { run_log($rc) };    # bookkeeping only: never changes the run's outcome
     eval { spool_sweep() } if defined $run_id && $role eq 'keeper';
 }
@@ -2377,7 +2438,7 @@ sub finish {
 # Then (2026-11-21) "spred_s=<s|->": the client's setup estimate before its overrun correction (header
 # spred_s, rd_pool.setup_base) - rd_pool's probe compares a cold prepare_s with it (ev.sover).
 # Then (2026-11-25) "cpu_s=<s|->": the command's measured CPU (a lower bound; see child_cpu above), `-` when
-# not measured.
+# not measured. Then "away_s=<s|->": a detached run's seconds without a client (away_add), `-` without a keeper.
 # Truthful labels (2026-11-11; every reader - rd_pool's PROBE, rd-doctor, rd-steward, the reporter -
 # accepts them): before GO, a client that left is `abandoned-setup` (it gave up or was killed during
 # the prepare or the slot wait), or `moved` when it said MOVE first (a deliberate re-plan elsewhere);
@@ -2419,10 +2480,11 @@ sub log_fields {
     (my $owner = $owner_id // '-') =~ tr/ \t/__/;
     my $setup = $setup_kind // (defined $t_ready ? 'warm' : '-');
     my $lock_s = defined $h{lock_s} ? sprintf('%.1f', $h{lock_s}) : '-';
-    sprintf "\trun=%s owner=%s cls=%s wait_s=%.1f exit_reason=%s setup=%s pred_s=%s client=%s pv=%s node=%s lock_s=%s slot_s=%.1f spred_s=%s cpu_s=%s",
+    sprintf "\trun=%s owner=%s cls=%s wait_s=%.1f exit_reason=%s setup=%s pred_s=%s client=%s pv=%s node=%s lock_s=%s slot_s=%.1f spred_s=%s cpu_s=%s away_s=%s",
         $run_id // '-', $owner, $h{job_cls} // $h{cls} // '-', num_or($h{waited_s}, 0) + $slot_wait,
         exit_reason($rc), $setup, $h{pred_s} // '-', $h{client} // '-', $h{pool_version} // '-', $node_major // '-',
-        $lock_s, $slot_wait, $h{spred_s} // '-', defined $cpu_s ? sprintf('%.1f', $cpu_s) : '-';
+        $lock_s, $slot_wait, $h{spred_s} // '-', defined $cpu_s ? sprintf('%.1f', $cpu_s) : '-',
+        defined $away ? sprintf('%.1f', $away) : '-';
 }
 
 # Version guarantee (layer 2): $ROOT/pool_version holds the highest pool_version any client that ran

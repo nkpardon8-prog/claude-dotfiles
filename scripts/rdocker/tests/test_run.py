@@ -17,6 +17,7 @@ import sys
 import tarfile
 import tempfile
 import types
+import threading
 import time
 import unittest
 
@@ -106,8 +107,7 @@ if os.environ.get("FAKE_SSH_CUT_AFTER_GO") and "perl" in cmd:
         p.stdin.write(b)
         p.stdin.flush()
     p.stdin.close()
-    p.wait()
-    sys.exit(255)
+    os._exit(255)                          # the transport is gone now, whatever the worker does next
 once = os.environ.get("FAKE_SSH_DROP_ONCE_AT")
 if once and "perl" in cmd and not os.path.exists(os.environ["FAKE_SSH_DROP_FLAG"]):
     # relay both ways until the command's stdout shows FAKE_SSH_DROP_ONCE_AT, then the link dies
@@ -490,8 +490,7 @@ class RunTest(RunBase):
         marker = os.path.join(self.d, "ran")
         r = self.rrun("/bin/sh", "-c", 'echo "$RDOCKER_MODE" >> %s' % marker, FAKE_SSH_CUT_AFTER_GO="1")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("command was not started", r.stderr)    # the runner gave up cleanly
-        self.assertIn("reconnecting (1 of 3)", r.stderr)
+        self.assertIn("reconnecting (1 of 8)", r.stderr)
         self.assertIn("before the command started (it never ran there)", r.stderr)
         self.assertEqual(self.read(marker), "local\n")        # exactly one run, on the laptop
 
@@ -517,7 +516,7 @@ class RunTest(RunBase):
         self.assertEqual(r.returncode, 76, r.stderr)
         self.assertIn("rrun: infra (exit 76", r.stderr)
         self.assertIn("lost mini mid-run and could not reconnect; it may have run there", r.stderr)
-        self.assertIn("reconnecting (3 of 3)", r.stderr)      # tried to reattach first
+        self.assertIn("reconnecting (8 of 8)", r.stderr)      # tried to reattach first
         self.assertEqual(self.read(marker), "x\n")            # exactly one run (the remote one)
 
     def test_lost_link_mid_run_reattaches_and_returns_the_real_result(self):
@@ -532,7 +531,7 @@ class RunTest(RunBase):
         self.assertEqual((r.returncode, r.stdout), (6, "part1part2"), r.stderr)
         self.assertTrue(os.path.exists(flag))
         self.assertEqual(self.read(marker), "x\n")                      # once
-        self.assertIn("reconnecting (1 of 3)", r.stderr)
+        self.assertIn("reconnecting (1 of 8)", r.stderr)
         self.assertIn("reconnected to the Mac mini", r.stderr)
         self.assertEqual(r.stderr.count("e2\n"), 1, r.stderr)           # nothing twice
         self.assertNotIn("lost the Mac mini mid-run", r.stderr)
@@ -541,7 +540,7 @@ class RunTest(RunBase):
         self.assertIn("ControlMaster=no", att[0])
         runs = self.read(os.path.join(self.home, "rr", "log", "runs.log")).splitlines()
         self.assertRegex(runs[-1], r"outcome=rc=6 .*\trun=[0-9a-f-]{36} owner=\S+ cls=normal "
-                                   r"wait_s=\d+\.\d exit_reason=fail setup=\S+ pred_s=\S+ client=\S+ pv=\S+ node=\S+ lock_s=[\d.]+ slot_s=[\d.]+ spred_s=\S+ cpu_s=\S+$")
+                                   r"wait_s=\d+\.\d exit_reason=fail setup=\S+ pred_s=\S+ client=\S+ pv=\S+ node=\S+ lock_s=[\d.]+ slot_s=[\d.]+ spred_s=\S+ cpu_s=\S+ away_s=\S+$")
 
     def test_runner_header_carries_a_uuid4_run_id_and_the_180s_tolerance(self):
         class H:
@@ -555,7 +554,7 @@ class RunTest(RunBase):
             hs.append(json.loads(frames[3]))
         for h in hs:
             self.assertRegex(h["run_id"], r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
-            self.assertEqual((h["detach_hb_s"], h["job_cls"]), (180, "normal"))
+            self.assertEqual((h["detach_hb_s"], h["detach_grace_s"], h["job_cls"]), (180, 2700, "normal"))
         self.assertNotEqual(hs[0]["run_id"], hs[1]["run_id"])
         self.assertIn("ControlMaster=no", rd_run.ssh_opts(mux=False))
         self.assertNotIn("ControlMaster=auto", rd_run.ssh_opts(mux=False))
@@ -836,6 +835,160 @@ class HangsAndOwners(RunBase):
         self.assertEqual(p.wait(30), 0)
 
 
+class SleepAndCancel(RunBase):
+    """The client Mac sleeping: the sleep detector, bounded reconnects, a cancel while away, one runner."""
+
+    def session(self, go_sent=True):
+        s = rd_run.Session({"host": "x"}, [], "ab" * 16, rd_run.Timing(False))
+        s.run_id, s.go_sent = "0f0f0f0f-0000-4000-8000-000000000000", go_sent
+        killed = []
+        s.proc = types.SimpleNamespace(kill=lambda: killed.append(1), poll=lambda: None,
+                                       stdin=open(os.devnull, "wb"))
+        self.addCleanup(s.proc.stdin.close)
+        return s, killed
+
+    def test_a_sleep_kills_the_dead_link_at_once(self):
+        """monotonic stops while the Mac sleeps, the wall clock does not: their gap jumps by the sleep."""
+        s, killed = self.session()
+        self.assertFalse(s.check_sleep())                     # awake: nothing
+        s.skew -= 100                                         # 100 s asleep since the last tick
+        self.assertTrue(s.check_sleep())
+        self.assertEqual((killed, s.link_lost), ([1], True))
+        s, killed = self.session(go_sent=False)
+        s.skew -= 40                                          # before GO, shorter than the runner's patience
+        self.assertFalse(s.check_sleep())
+        s.skew -= 100
+        self.assertTrue(s.check_sleep())
+        self.assertEqual(killed, [1])
+
+    def test_the_writer_checks_for_a_sleep_each_tick(self):
+        s, killed = self.session()
+        s.skew -= 100
+        t = threading.Thread(target=s.writer, daemon=True)
+        t.start()
+        t.join(5)
+        self.assertFalse(t.is_alive())
+        self.assertEqual(killed, [1])
+
+    def test_a_session_with_no_answer_by_its_deadline_is_dropped_as_a_lost_link(self):
+        hang = os.path.join(self.d, "hang")
+        os.makedirs(hang)
+        from unittest import mock
+        s = rd_run.Session({"host": "x"}, [b"x"], "ab" * 16, rd_run.Timing(False))
+        s.ready = s.go_sent = True
+        s.stdout_out, s.stderr_out = io.BytesIO(), io.BytesIO()
+        s.answer_by = time.monotonic() + 1.5
+        t0 = time.monotonic()
+        with mock.patch.dict(os.environ, self.env(FAKE_SSH_HANG_DIR=hang)):
+            rc = s.run()
+        self.assertEqual(rc, 255)
+        self.assertLess(time.monotonic() - t0, 10)
+
+    def test_the_runner_bytes_are_read_once_per_invocation(self):
+        from unittest import mock
+        src = os.path.join(self.d, "runner.pl")
+        wfile(src, "first")
+
+        class H:
+            cfg = dict(rd_common.DEFAULTS, host="x")
+        wt = {"slug": "s", "wt12": "w", "sha": "0" * 40, "relcwd": ""}
+        with mock.patch.object(rd_common, "RUNNER_SRC", src):
+            frames, nonce = rd_run.runner_frames(H, wt, ["true"], {}, [], b"", [], [], {"cls": "normal", "need_gb": 2}, False)
+            wfile(src, "second, autopulled mid-run")
+            att = rd_run.attach_frames("r", nonce, 0, 0)
+        self.assertEqual((frames[1], att[1]), (b"first", b"first"))
+        self.assertEqual(json.loads(frames[3])["detach_grace_s"], 2700)
+
+    def test_a_stop_while_reconnecting_cancels_the_run_there(self):
+        """Ctrl-C / a tool's TERM during the reconnect backoff: one kill attach stops the command now
+        instead of after the long grace, and rrun says so."""
+        self.write_cfg(rr_reattach_backoff_s=[4, 4])
+        pidf, flag = os.path.join(self.d, "pid"), os.path.join(self.d, "dropped")
+        p = self.popen("/bin/sh", "-c", "echo $$ > %s; printf part1; exec sleep 60" % pidf,
+                       FAKE_SSH_DROP_ONCE_AT="part1", FAKE_SSH_DROP_FLAG=flag)
+        end = time.time() + 30
+        while not (os.path.exists(flag) and os.path.exists(pidf) and self.read(pidf).strip()):
+            self.assertLess(time.time(), end, "the drop")
+            time.sleep(0.05)
+        pid = int(self.read(pidf))
+        time.sleep(1)
+        t0 = time.time()
+        p.send_signal(signal.SIGTERM)
+        _, err = p.communicate(timeout=40)
+        self.assertEqual(p.returncode, 128 + signal.SIGTERM, err)
+        self.assertLess(time.time() - t0, 20)
+        self.assertIn("rrun: cancelled it on the Mac mini", err)
+        self.assertIn("stopped by signal 15 before it finished", err)
+        end = time.time() + 15
+        while True:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            self.assertLess(time.time(), end, "the command still runs there")
+            time.sleep(0.1)
+
+
+class ReconnectStops(RunBase):
+    """What reattach() starts when a stop is pending: never another follow, one kill attach instead."""
+
+    def run_log(self):
+        from unittest import mock
+        seen = []
+
+        def fake_run(sess):
+            seen.append((json.loads(sess.frames[3]), sess.ints))
+            return 255
+        return seen, mock.patch.object(rd_run.Session, "run", fake_run)
+
+    class H:
+        name = "w"
+        cfg = dict(rd_common.DEFAULTS, host="x", rr_reattach_backoff_s=[0, 0, 0], rr_reattach_tries=2)
+
+    def sess(self):
+        s = rd_run.Session({"host": "x"}, [], "ab" * 16, rd_run.Timing(False))
+        s.run_id, s.go_sent, s.ready = "0f0f0f0f-0000-4000-8000-000000000000", True, True
+        return s
+
+    def test_an_abort_during_the_backoff_sends_a_kill_attach_not_a_follow(self):
+        s = self.sess()
+        H = type("H", (), {"name": "w", "cfg": dict(self.H.cfg, rr_reattach_backoff_s=[2])})
+        threading.Timer(0.3, s.abort).start()
+        seen, patch = self.run_log()
+        with patch:
+            self.assertIsNone(rd_run.reattach(H, s))
+        self.assertEqual([h.get("kill") for h, _ in seen], [1])
+
+    def test_a_pending_interrupt_is_sent_again_on_the_new_link(self):
+        s = self.sess()
+        s.ints, s.first_sig = 1, signal.SIGTERM               # the INT went down with the old link
+        seen, patch = self.run_log()
+        with patch:
+            rd_run.reattach(self.H, s)
+        self.assertEqual(seen[0][1], 1)                        # the follow session forwards it first
+
+    def test_giving_up_on_the_reconnects_sends_no_kill(self):
+        """Every try dropped: the worker is out of reach, and a kill probe could only blur what the
+        caller's lost-worker rules decide (a result it found would be dropped)."""
+        s = self.sess()
+        seen, patch = self.run_log()
+        with patch:
+            self.assertIsNone(rd_run.reattach(self.H, s))
+        self.assertEqual([h.get("kill") for h, _ in seen], [None, None])
+
+    def test_a_kill_attach_is_bounded_even_when_the_ssh_hangs(self):
+        from unittest import mock
+        hang = os.path.join(self.d, "hang")
+        os.makedirs(hang)
+        s = self.sess()
+        s.stdout_out, s.stderr_out = io.BytesIO(), io.BytesIO()
+        t0 = time.monotonic()
+        with mock.patch.dict(os.environ, self.env(FAKE_SSH_HANG_DIR=hang)), \
+                mock.patch.object(rd_run, "CANCEL_S", 1.5):
+            self.assertIsNone(rd_run.cancel_remote(self.H, s))
+        self.assertLess(time.monotonic() - t0, 8)
+
+
 class ReattachStates(RunBase):
     """Phase B round 2 (2026-11-11): what a reattach may conclude, and what it may never do."""
 
@@ -1059,7 +1212,7 @@ class WorktreeLanes(RunBase):
         self.assertGreaterEqual(max(locks), 1.0)                            # the 4th's lane wait
         self.assertEqual(len(__import__("re").findall(r" slot_s=[\d.]+", route)), 4, route)
         runs = self.read(os.path.join(self.home, "rr", "log", "runs.log"))
-        self.assertEqual(len(__import__("re").findall(r" node=\S+ lock_s=[\d.]+ slot_s=[\d.]+ spred_s=\S+ cpu_s=\S+\n", runs)), 4, runs)
+        self.assertEqual(len(__import__("re").findall(r" node=\S+ lock_s=[\d.]+ slot_s=[\d.]+ spred_s=\S+ cpu_s=\S+ away_s=\S+\n", runs)), 4, runs)
 
     def holder(self, mode="one", wait=30, tag="h", fleet="/nonexistent"):
         out, release = os.path.join(self.d, "out-" + tag), os.path.join(self.d, "rel-" + tag)
@@ -1267,7 +1420,7 @@ class WorktreeLanes(RunBase):
         self.assertGreaterEqual(float(re.search(r" slot_s=([\d.]+)", route).group(1)), 1.0, route)
         self.assertLess(float(re.search(r"\tlock_s=([\d.]+)", route).group(1)), 1.0, route)
         runs = self.read(os.path.join(self.home, "rr", "log", "runs.log"))
-        m = re.search(r" wait_s=([\d.]+) .* lock_s=([\d.]+) slot_s=([\d.]+) spred_s=\S+ cpu_s=\S+\n", runs)
+        m = re.search(r" wait_s=([\d.]+) .* lock_s=([\d.]+) slot_s=([\d.]+) spred_s=\S+ cpu_s=\S+ away_s=\S+\n", runs)
         self.assertGreaterEqual(float(m.group(3)), 1.0, runs)
         self.assertLess(float(m.group(2)), 1.0, runs)
         self.assertGreaterEqual(float(m.group(1)), float(m.group(3)))      # wait_s keeps its meaning (both)

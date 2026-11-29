@@ -318,7 +318,9 @@ another way to get compute. `rrun --where <cmd>` shows which worker it would pic
   2026-11-11, a TAB and `run=<uuid> owner=<session:...|pid:...> cls=<class> wait_s=<s before the slot:
   client waits + slot wait> exit_reason=pass|fail|cap|stalled|lost|busy|refused|abandoned-setup|moved|warm
   setup=warm|clone|cold pred_s=<s> client=<sha> pv=<pool version> node=<node major the job ran, - if unknown>
-  lock_s=<s> slot_s=<s> spred_s=<s> cpu_s=<s>`; `stalled` is reserved. The two waits inside `wait_s`, apart (2026-11-13):
+  lock_s=<s> slot_s=<s> spred_s=<s> cpu_s=<s> away_s=<s>`; `stalled` is reserved. `away_s` = a detached
+  run's seconds without a client (every heartbeat gap past `rr_hb_timeout`, e.g. the laptop asleep; `-`
+  for a run with no detached keeper). The two waits inside `wait_s`, apart (2026-11-13):
   `lock_s` = the client's wait for a worktree lane on its Mac (`-` from an older client), `slot_s` = the
   worker's own slot wait. `spred_s` (2026-11-21) = the client's setup estimate for that worker before
   its overrun correction, sent only when it expected a cold setup (`-` otherwise and from an older
@@ -510,25 +512,39 @@ another way to get compute. `rrun --where <cmd>` shows which worker it would pic
 - **Link lost once GO was sent → rrun reattaches (2026-11-11).** The started command does not depend
   on the ssh session: on the worker it runs detached (its own session), its output spooled to
   `~/rr/spool/<run-id>.out/.err` and its exit code to `<run-id>.rc` (run id: a uuid4 from the client).
-  When the link drops, rrun prints `rrun: lost the link to <worker> mid-run; reconnecting (1 of 3) - the
+  When the link drops, rrun prints `rrun: lost the link to <worker> mid-run; reconnecting (1 of 8) - the
   command keeps running there`, connects again with a **fresh ssh of its own** (never the shared
-  `rr-%C` master, whose death took every session down at once), up to `rr_reattach_tries` (3) within
-  `rr_reattach_window_s` (120 s; waits `rr_reattach_backoff_s` 0 / 10 / 30 s first), then `rrun:
+  `rr-%C` master, whose death took every session down at once), up to `rr_reattach_tries` (8) within
+  `rr_reattach_window_s` (300 s; waits `rr_reattach_backoff_s` 0 / 5 / 10 / 20 / 30 / 60 s first; a try
+  whose worker says nothing within 30 s is dropped, so the window really bounds), then `rrun:
   reconnected to <worker>; the output goes on from where it broke off` - the rest of the output (no
   byte twice) and the command's **real exit code**. If GO never arrived there, the runner's own signed
   record says so and it counts as lost *before* the start (safe to run elsewhere). If the worker has
   no proof either way (its spool is gone), rrun says `the run's result is lost there ...; it may have
   run, so it is not re-run automatically` - exit **76**, never a re-run. A Ctrl-C / TERM during the
-  reconnect ends it (128+signal), never a re-run. Only when every reconnect fails do the old rules
+  reconnect ends it (128+signal), never a re-run, and first sends one **kill attach** (a fresh ssh,
+  15 s at most): `rrun: cancelled it on <worker>` once the worker confirmed it, else `could not cancel
+  it on <worker> (<why>); it ends there by itself within 45 min`. The same happens for a stop that
+  could not reach the worker because the link was already down (second Ctrl-C, a hedge's loser).
+  **This Mac asleep** (lid closed): the monotonic clock stops, the wall clock does not, so rrun sees the
+  sleep on its next tick after wake, prints `rrun: this Mac was asleep N min; reconnecting to <worker>`
+  and drops that ssh at once (a dead TCP link could hang for minutes); after GO it reattaches as above,
+  before GO a sleep longer than `rr_hb_timeout` re-plans the job (its setup repeats). Only when every reconnect fails do the old rules
   apply: exit **76** (`lost hp mid-run and could not reconnect; it may have run there ...`), or one
   re-run on another worker for a job that is safe to repeat (tsc, lint, vitest/jest, builds, DB jobs in
   a pool). The worker side: before GO a lost laptop means nothing runs (`rr_hb_timeout`, 60 s); once
-  the command runs it lives on **180 s** without any client (`rr_detach_hb_s`), then it is cancelled
-  (process group TERM, KILL 10 s later; `outcome=lost rc=N`). A deliberate stop (second Ctrl-C, a
-  hedge's loser) is sent as an explicit KILL and cancels at once (`outcome=interrupted rc=N`). Spool files go 10
-  min after their run ended (or 1 h after their last change once no run holds them; a running job
-  touches its own every 5 min), swept when a detached run ends and by rd-tune's prune pass (every
-  worker; a Mac runs it as `rd` from `rd-worker-mac`), so anything in `~/rr/spool` older than 1 h is safe to delete. While such a run still
+  the command runs it lives on **45 min** without any client (`rr_detach_grace_s` 2700, never past its
+  own cap), or only **180 s** (`rr_detach_hb_s`) once rrun had sent it an INT (Ctrl-C, a tool's TERM),
+  then it is cancelled (process group TERM, KILL 10 s later; `outcome=lost rc=N`). runs.log `away_s` =
+  the seconds such a run spent without a client. A deliberate stop (second Ctrl-C, a hedge's loser, a
+  kill attach) is sent as an explicit KILL and cancels at once (`outcome=interrupted rc=N`). A finished
+  run's result (`.rc`, or `.norun` when it never started) is kept until its client could still come
+  back: its mtime is set to the last heartbeat + `rr_detach_grace_s` + 10 min, and every sweeper keeps
+  a run's files until 10 min past it. Other spool files go 1 h after their last change once no run
+  holds them (a running job touches its own every 5 min; files of a kind the sweeper does not know go
+  by the same rule), swept when a detached run ends and by rd-tune's prune pass (every
+  worker; a Mac runs it as `rd` from `rd-worker-mac`); clean by hand only a run whose files are all older
+  than 1 h, with no `.rc` / `.norun` dated less than 10 min ago (a held one is future-dated). While such a run still
   works in the worktree's mirror on the worker, the next run of that worktree there waits for it (up
   to its slot wait, `rrun-runner: an earlier run of this worktree still runs here ...`), then answers
   busy and rrun re-plans. Mirrors of these runners live in `~/rr/w2/` (older runners: `~/rr/w/`, which

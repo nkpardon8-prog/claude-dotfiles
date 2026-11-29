@@ -285,13 +285,14 @@ evict() {   # $1 rr, $2 w|w2|deps, $3 max age s, $4 limit (0 = all), $5 why; log
   done <<< "$out"
 }
 
-# ~/rr/spool (rr_runner.pl detached runs): a run's files 10 min after its result (.rc / .norun), or 1 h
-# after their last change - never while a keeper holds <id>.lock (a live keeper also touches its files
-# every 5 min). The same rule as rr_runner.pl spool_sweep, which runs only when a detached run ends.
+# ~/rr/spool (rr_runner.pl detached runs): a run's files 10 min after its result's mtime (.rc / .norun; written
+# future-dated while its client may still come back), or 1 h after their last change - never while a keeper
+# holds <id>.lock (a live keeper also touches its files every 5 min). Files of any kind, known or not. The
+# same rule as rr_runner.pl spool_sweep, which runs only when a detached run ends.
 sweep_spool() {
   perl -MFcntl=:flock,O_RDONLY,O_NOFOLLOW -e '
     my $d = "$ARGV[0]/spool"; exit 0 if -l $d || !opendir(my $dh, $d);
-    my %g; for (readdir $dh) { push @{ $g{$1} }, $_ if /^([0-9a-f-]{36})\.(?:out|err|hb|ctl|rc|end|lock|norun|rc\.tmp|end\.tmp)$/ }
+    my %g; for (readdir $dh) { push @{ $g{$1} }, $_ if /^([0-9a-f-]{36})\.[a-z][a-z0-9.]*$/ }
     for my $id (keys %g) {
       my $lk = "$d/$id.lock";
       if (!-l $lk && sysopen(my $fh, $lk, O_RDONLY | O_NOFOLLOW)) { my $free = flock($fh, LOCK_SH | LOCK_NB); close $fh; next unless $free }

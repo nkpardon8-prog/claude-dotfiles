@@ -1230,7 +1230,7 @@ class RunnerTest(unittest.TestCase):
         r = self.run_runner(["/usr/bin/perl", "-e", DEMAND], env={"FAKE_BURN_CPU": "1"})
         self.assertEqual(r.rc, 0, r.err)
         self.assertIn("npm ci --no-audit --no-fund", " ".join(self.calls()))      # the prepare burned its 1.5 s
-        m = re.search(r" spred_s=\S+ cpu_s=([\d.]+)$", self.runs_log()[-1])
+        m = re.search(r" spred_s=\S+ cpu_s=([\d.]+) away_s=\S+$", self.runs_log()[-1])
         self.assertTrue(m, self.runs_log()[-1])
         self.assertGreaterEqual(float(m.group(1)), 0.5)
         self.assertLess(float(m.group(1)), 2.2)                                     # prepare excluded
@@ -1238,7 +1238,7 @@ class RunnerTest(unittest.TestCase):
         with open(os.path.join(self.root, "slots", "0"), "a") as lk:
             fcntl.flock(lk, fcntl.LOCK_EX)
             self.assertEqual(self.run_runner(["true"], wait_min=0.01).rc, 73)
-        self.assertRegex(self.runs_log()[-1], r"outcome=busy .* cpu_s=-$")
+        self.assertRegex(self.runs_log()[-1], r"outcome=busy .* cpu_s=- away_s=-$")
 
     def test_rr_proc_counts_only_under_the_test_harness(self):
         """Round-2/3: RR_PROC (a fake /proc) is honoured only with RR_TEST=1, so a worker's inherited
@@ -1977,7 +1977,7 @@ class DetachedRuns(RunnerTest):
         own = [ln for ln in r.err.splitlines() if ln.startswith(self.nonce)]
         self.assertEqual(own, [self.nonce + " ATTACHED", self.nonce + " EXIT 5"])
         line = self.runs_log()[-1]
-        self.assertRegex(line, r"outcome=rc=5 .*\trun=%s owner=- cls=- wait_s=\d+\.\d exit_reason=fail setup=\S+ pred_s=\S+ client=\S+ pv=\S+ node=20 lock_s=\S+ slot_s=[\d.]+ spred_s=\S+ cpu_s=\S+$" % rid)
+        self.assertRegex(line, r"outcome=rc=5 .*\trun=%s owner=- cls=- wait_s=\d+\.\d exit_reason=fail setup=\S+ pred_s=\S+ client=\S+ pv=\S+ node=20 lock_s=\S+ slot_s=[\d.]+ spred_s=\S+ cpu_s=\S+ away_s=\S+$" % rid)
         with open(os.path.join(self.root, "slots", "0")) as lk:
             fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)                      # slot released
         # the same run again after its end (another reattach): the rest from those offsets, then EXIT
@@ -2008,12 +2008,247 @@ class DetachedRuns(RunnerTest):
         self.until(lambda: "outcome=lost rc=" in (self.runs_log() or [""])[-1], 10, "the run log")
         self.assertIn("exit_reason=lost setup=", self.runs_log()[-1])
 
+    def test_a_silent_client_gets_detach_grace_s_and_collects_the_result_on_wake(self):
+        """A sleeping laptop looks like silence: past detach_hb_s (an old client's whole tolerance) the
+        command runs on for detach_grace_s, and the reattach after "wake" gets the rest and the real rc."""
+        pidf, go2 = os.path.join(self.d, "pid"), os.path.join(self.d, "go2")
+        script = ("echo $$ > %s; printf part1; while [ ! -e %s ]; do sleep 0.05; done; printf part2; exit 4"
+                  % (pidf, go2))
+        p, rid, st, ts = self.start(["/bin/sh", "-c", script], detach_hb_s=1, detach_grace_s=30)
+        self.wait_for(pidf)
+        self.until(lambda: st["out"] == b"part1", what="part1")
+        with open(pidf) as f:
+            pid = int(f.read())
+        p.kill()                                    # the link is gone and no heartbeat comes
+        p.wait()
+        time.sleep(3)
+        self.assertTrue(self.alive(pid), "cancelled after detach_hb_s although detach_grace_s was given")
+        open(go2, "w").close()
+        r = self.attach(rid, out_off=5)
+        self.assertEqual((r.rc, r.out), (4, "part2"), r.err)
+        self.until(lambda: "outcome=rc=4 " in (self.runs_log() or [""])[-1], 10, "the run log")
+
+    def test_detach_grace_s_runs_out_then_the_command_is_cancelled_as_lost(self):
+        pidf = os.path.join(self.d, "pid")
+        p, rid, st, ts = self.start(["/bin/sh", "-c", "echo $$ > %s; exec sleep 60" % pidf],
+                                    detach_hb_s=1, detach_grace_s=3)
+        self.wait_for(pidf)
+        time.sleep(0.2)
+        with open(pidf) as f:
+            pid = int(f.read())
+        p.kill()
+        p.wait()
+        t0 = time.time()
+        time.sleep(1.8)
+        self.assertTrue(self.alive(pid), "cancelled before detach_grace_s")
+        self.until(lambda: not self.alive(pid), 20, "the cancel")
+        self.assertGreater(time.time() - t0, 2.5)
+        self.until(lambda: os.path.exists(self.sp(rid, "end")), 20, "the keeper's end")
+        self.until(lambda: "outcome=lost rc=" in (self.runs_log() or [""])[-1], 10, "the run log")
+
+    def test_an_interrupt_then_a_lost_link_gets_only_detach_hb_s(self):
+        """INT means the client wanted it to stop (Ctrl-C, a tool's TERM): when its link then goes too,
+        the long grace is not for this run."""
+        pidf = os.path.join(self.d, "pid")
+        p, rid, st, ts = self.start(["/bin/sh", "-c", "trap '' INT; echo $$ > %s; sleep 60 & wait; wait" % pidf],
+                                    detach_hb_s=1, detach_grace_s=60)
+        self.wait_for(pidf)
+        time.sleep(0.2)
+        with open(pidf) as f:
+            pid = int(f.read())
+        p.stdin.write(b".INT\n")
+        p.stdin.flush()
+        time.sleep(0.5)
+        p.kill()
+        p.wait()
+        self.until(lambda: not self.alive(pid), 15, "the cancel after detach_hb_s")
+
+    def attach_kill(self, rid):
+        js = json.dumps({"nonce": self.nonce, "attach": rid, "out_off": 0, "err_off": 0, "kill": 1}).encode()
+        r = subprocess.run(["/usr/bin/perl", RUNNER], input=b"%d\n" % len(js) + js, capture_output=True,
+                           env=self.env(), timeout=60)
+        return Result(r.returncode, r.stdout.decode(), r.stderr.decode())
+
+    def test_a_kill_attach_stops_the_command_and_says_so_only_once_the_keeper_took_it(self):
+        pidf = os.path.join(self.d, "pid")
+        p, rid, st, ts = self.start(["/bin/sh", "-c", "echo $$ > %s; exec sleep 60" % pidf], detach_grace_s=600)
+        self.wait_for(pidf)
+        time.sleep(0.2)
+        with open(pidf) as f:
+            pid = int(f.read())
+        p.kill()
+        p.wait()
+        t0 = time.time()
+        r = self.attach_kill(rid)
+        self.assertEqual(r.rc, 0, r.err)
+        self.assertIn(self.nonce + " KILLED", r.err)
+        self.assertLess(time.time() - t0, 10)
+        self.until(lambda: not self.alive(pid), 15, "the command's end")
+        self.until(lambda: os.path.exists(self.sp(rid, "end")), 20, "the keeper's end")
+        self.until(lambda: "outcome=interrupted rc=" in (self.runs_log() or [""])[-1], 15, "the run log")
+        r = self.attach_kill(rid)                   # it already ended: nothing runs under that id
+        self.assertEqual(r.rc, 0, r.err)
+        self.assertIn(self.nonce + " KILLED", r.err)
+        r = self.attach_kill(str(uuid.uuid4()))     # no record: not confirmed
+        self.assertNotEqual(r.rc, 0)
+        self.assertNotIn(" KILLED", r.err)
+
+    def test_a_forged_kill_answer_is_never_taken_for_the_keepers(self):
+        pidf = os.path.join(self.d, "pid")
+        p, rid, st, ts = self.start(["/bin/sh", "-c", "echo $$ > %s; exec sleep 60" % pidf], detach_grace_s=600)
+        self.wait_for(pidf)
+        time.sleep(0.2)
+        with open(os.path.join(self.root, "slots", "0.who")) as f:
+            kpid = int(f.read().split()[2])
+        os.kill(kpid, signal.SIGSTOP)                # a keeper that cannot answer (yet)
+        self.addCleanup(lambda: self.alive(kpid) and os.kill(kpid, signal.SIGCONT))
+        with open(self.sp(rid, "ctl"), "a") as f:
+            f.write("KILLED\nKILLED %s\n" % ("0" * 64))  # what the command could write there
+        r = self.attach_kill(rid)
+        os.kill(kpid, signal.SIGCONT)
+        self.assertNotEqual(r.rc, 0, r.err)
+        self.assertIn(self.nonce + " NOKILL", r.err)
+        self.until(lambda: not self.alive(int(open(pidf).read())), 20, "the KILL taken after all")
+
+    def test_a_kill_after_the_main_process_exited_skips_the_exit_grace(self):
+        kid = os.path.join(self.d, "kid")
+        p, rid, st, ts = self.start(["/bin/sh", "-c", "sleep 60 & echo $! > %s; exit 0" % kid],
+                                    detach_grace_s=600, exit_grace=40)
+        self.wait_for(kid)
+        time.sleep(0.5)
+        with open(kid) as f:
+            pid = int(f.read())
+        p.kill()
+        p.wait()
+        t0 = time.time()
+        self.assertEqual(self.attach_kill(rid).rc, 0)
+        self.until(lambda: not self.alive(pid), 20, "the leftover's end")
+        self.assertLess(time.time() - t0, 20)
+
+    def beat_until(self, p, path):
+        """Heartbeats like a client's (the setup must not see a silent one) until `path` exists."""
+        def beat():
+            while not os.path.exists(path):
+                try:
+                    p.stdin.write(b".")
+                    p.stdin.flush()
+                except (OSError, ValueError):
+                    return
+                time.sleep(0.2)
+        threading.Thread(target=beat, daemon=True).start()
+
+    def test_a_follower_whose_client_went_silent_leaves_the_keeper_running(self):
+        pidf = os.path.join(self.d, "pid")
+        p, rid, st, ts = self.start(["/bin/sh", "-c", "echo $$ > %s; exec sleep 60" % pidf],
+                                    hb_timeout=1, detach_grace_s=600)
+        self.beat_until(p, pidf)
+        self.wait_for(pidf)
+        self.assertEqual(p.wait(15), 141)            # stdin open, nothing on it: that client is gone
+        with open(pidf) as f:
+            self.assertTrue(self.alive(int(f.read())))
+
+    def test_a_numbered_int_sent_again_on_a_new_link_interrupts_once(self):
+        ints, ready = os.path.join(self.d, "ints"), os.path.join(self.d, "ready")
+        p, rid, st, ts = self.start(["/bin/sh", "-c", "trap 'echo i >> %s' INT; touch %s; "
+                                     "while :; do sleep 0.1; done" % (ints, ready)], detach_grace_s=600)
+        self.wait_for(ready)
+        p.stdin.write(b"INT 1\n")
+        p.stdin.flush()
+        self.until(lambda: os.path.exists(ints), 10, "the first INT")
+        with open(self.sp(rid, "ctl"), "a") as f:
+            f.write("INT 1\n")                     # what a reattached follower relays for the same Ctrl-C
+        time.sleep(1.0)
+        self.assertEqual(open(ints).read(), "i\n")
+        p.stdin.write(b"INT\n")                     # an old client's plain INT still counts every time
+        p.stdin.flush()
+        self.until(lambda: open(ints).read() == "i\ni\n", 10, "the plain INT")
+
+    def test_a_client_that_sent_kill_gets_its_exit_even_past_hb_timeout(self):
+        ready = os.path.join(self.d, "ready")
+        p, rid, st, ts = self.start(["/bin/sh", "-c", "trap 'sleep 3; exit 7' TERM; touch %s; "
+                                     "while :; do sleep 0.1; done" % ready], hb_timeout=1, detach_grace_s=600)
+        self.beat_until(p, ready)
+        self.wait_for(ready)
+        p.stdin.write(b".KILL\n")
+        p.stdin.flush()
+        p.stdin.close()                              # no heartbeat after a KILL: it waits for EXIT
+        self.assertEqual(p.wait(30), 7)
+        for t in ts:
+            t.join(5)
+        self.assertIn((self.nonce + " EXIT 7").encode(), st["err"])
+
+    def test_a_kill_the_follower_could_not_relay_still_ends_the_follow(self):
+        """KILL lands in <id>.ctl or the follower leaves like any idle one (the client's kill attach is
+        next); it never waits on a keeper that never heard it."""
+        ready = os.path.join(self.d, "ready")
+        p, rid, st, ts = self.start(["/bin/sh", "-c", "touch %s; exec sleep 60" % ready],
+                                    hb_timeout=1, detach_grace_s=600)
+        self.beat_until(p, ready)
+        self.wait_for(ready)
+        os.unlink(self.sp(rid, "ctl"))
+        os.symlink(os.path.join(self.d, "elsewhere"), self.sp(rid, "ctl"))   # the command can do this
+        p.stdin.write(b".KILL\n")
+        p.stdin.flush()
+        p.stdin.close()
+        self.assertEqual(p.wait(15), 141)
+
+    def test_a_kill_line_with_go_in_the_same_read_starts_nothing(self):
+        marker = os.path.join(self.d, "ran")
+        p, rid, st, ts = self.start(["/bin/sh", "-c", "touch %s" % marker], go=False)
+        self.until(lambda: (self.nonce + " READY").encode() in st["err"], what="READY")
+        p.stdin.write(b"GO\nKILL\n")
+        p.stdin.flush()
+        self.assertEqual(p.wait(20), 130, st["err"])
+        for t in ts:
+            t.join(5)
+        self.assertNotIn(b" STARTED", st["err"])                   # the stop won before any spawn
+        self.assertFalse(os.path.exists(marker))
+
+    def test_results_are_held_until_the_client_could_return(self):
+        """.rc / .norun are written future-dated to the client's last heartbeat + detach_grace_s + 10 min:
+        every sweeper (old ones too) keeps a file whose result is younger than 10 min."""
+        p, rid, st, ts = self.start(["/bin/sh", "-c", "exit 0"], detach_grace_s=1000)
+        self.assertEqual(p.wait(30), 0)
+        self.until(lambda: not self.keeper_holds(rid), 20, "the keeper's end")
+        self.assertGreater(os.stat(self.sp(rid, "rc")).st_mtime, time.time() + 1000 + 500)
+        q, rid2, st2, ts2 = self.start(["true"], go=False, detach_grace_s=1000)
+        self.until(lambda: (self.nonce + " READY").encode() in st2["err"], what="READY")
+        q.stdin.close()
+        self.assertEqual(q.wait(20), 130)
+        self.assertGreater(os.stat(self.sp(rid2, "norun")).st_mtime, time.time() + 1000 + 500)
+        # and a later run's sweep keeps both
+        r, rid3, st3, ts3 = self.start(["true"])
+        self.assertEqual(r.wait(30), 0)
+        self.until(lambda: not self.keeper_holds(rid3), 20, "the third run's end")
+        self.assertTrue(os.path.exists(self.sp(rid, "out")) and os.path.exists(self.sp(rid2, "norun")))
+
+    def test_runs_log_away_s_counts_the_seconds_without_a_client(self):
+        go2 = os.path.join(self.d, "go2")
+        started = os.path.join(self.d, "started")
+        p, rid, st, ts = self.start(["/bin/sh", "-c", "touch %s; while [ ! -e %s ]; do sleep 0.05; done"
+                                     % (started, go2)], hb_timeout=1, detach_grace_s=60)
+        self.beat_until(p, started)
+        self.until(lambda: (self.nonce + " STARTED").encode() in st["err"], what="STARTED")
+        p.kill()
+        p.wait()
+        time.sleep(3)
+        os.utime(self.sp(rid, "hb"))                # the client is back (a reattach's heartbeat)
+        time.sleep(0.5)
+        open(go2, "w").close()
+        self.until(lambda: os.path.exists(self.sp(rid, "end")), 20, "the keeper's end")
+        self.until(lambda: rid in (self.runs_log() or [""])[-1], 15, "the run log")
+        away = float(re.search(r" away_s=([\d.]+)$", self.runs_log()[-1]).group(1))
+        self.assertGreaterEqual(away, 2.5)
+        self.assertLess(away, 6)
+        self.assertEqual(self.run_runner(["true"]).rc, 0)
+        self.assertRegex(self.runs_log()[-1], r" away_s=-$")      # no run_id: no keeper, nothing to count
+
     def test_keeper_measures_the_commands_cpu(self):
         """A detached run's keeper supervises the command, so it takes the cpu_s reading."""
         p, rid, st, ts = self.start(["/usr/bin/perl", "-e", DEMAND])
         self.assertEqual(p.wait(60), 0, st["err"])
         self.until(lambda: "outcome=rc=0" in (self.runs_log() or [""])[-1], 15, "the run log")
-        m = re.search(r" cpu_s=([\d.]+)$", self.runs_log()[-1])
+        m = re.search(r" cpu_s=([\d.]+) away_s=\S+$", self.runs_log()[-1])
         self.assertTrue(m, self.runs_log()[-1])
         self.assertGreaterEqual(float(m.group(1)), 0.5)
 
@@ -2064,12 +2299,16 @@ class DetachedRuns(RunnerTest):
         d = os.path.join(self.root, "spool")
         os.makedirs(d)
         now = time.time()
-        ids = {k: str(uuid.uuid4()) for k in ("old", "ended", "fresh", "live")}
+        ids = {k: str(uuid.uuid4()) for k in ("old", "ended", "fresh", "live", "held", "side", "side_new")}
+        exts = {"held": ("out", "err", "rc"), "side": ("st", "zz.tmp"), "side_new": ("st",)}
         for k, rid in ids.items():
-            for ext in ("out", "err", "hb", "ctl", "lock") + (("rc",) if k in ("ended", "fresh") else ()):
+            for ext in exts.get(k, ("out", "err", "hb", "ctl", "lock") + (("rc",) if k in ("ended", "fresh") else ())):
                 path = os.path.join(d, "%s.%s" % (rid, ext))
                 wfile(path, "")
-                age = {"old": 7200, "ended": 900, "fresh": 60, "live": 7200}[k]
+                age = {"old": 7200, "ended": 900, "fresh": 60, "live": 7200, "held": 7200, "side": 7200,
+                       "side_new": 60}[k]
+                if k == "held" and ext == "rc":
+                    age = -1800                     # future-dated: its client may still come back
                 os.utime(path, (now - age, now - age))
         lk = open(os.path.join(d, ids["live"] + ".lock"))
         fcntl.flock(lk, fcntl.LOCK_EX)              # a keeper still holds it
@@ -2078,7 +2317,7 @@ class DetachedRuns(RunnerTest):
         self.assertEqual(p.wait(30), 0)
         self.until(lambda: not os.path.exists(os.path.join(d, ids["old"] + ".out")), 10, "the sweep")
         left = set(n.split(".")[0] for n in os.listdir(d))
-        self.assertEqual(left, {ids["fresh"], ids["live"], rid})
+        self.assertEqual(left, {ids["fresh"], ids["live"], ids["held"], ids["side_new"], rid})
 
     def test_docker_scope_only_this_runs_objects(self):
         objs = os.path.join(self.d, "objs")
@@ -2140,7 +2379,7 @@ class DetachedRuns(RunnerTest):
         line = self.runs_log()[-1]
         self.assertRegex(line, r"^\S+ repo=\S+ wt=\S+ sha=\S+ outcome=rc=0 prepare_s=\S+ cmd_s=\S+ "
                                r"argv=/bin/sh -c exit 0\trun=%s owner=session:abc-1 cls=heavy "
-                               r"wait_s=(\d+\.\d) exit_reason=pass setup=(warm|cold) pred_s=- client=- pv=- node=20 lock_s=\S+ slot_s=[\d.]+ spred_s=\S+ cpu_s=\S+$" % rid)
+                               r"wait_s=(\d+\.\d) exit_reason=pass setup=(warm|cold) pred_s=- client=- pv=- node=20 lock_s=\S+ slot_s=[\d.]+ spred_s=\S+ cpu_s=\S+ away_s=\S+$" % rid)
         self.assertGreaterEqual(float(re.search(r"wait_s=(\S+)", line).group(1)), 2.5)
         # rd_pool's probe (perl, as on a worker): the command's evidence without the v2 fields
         import rd_pool
@@ -2170,14 +2409,14 @@ class DetachedRuns(RunnerTest):
         node missing / unparseable, or the run never took a slot."""
         r = self.run_runner(["/bin/sh", "-c", "node -v"])
         self.assertEqual((r.rc, r.out), (0, "v20.0.0\n"), r.err)
-        self.assertRegex(self.runs_log()[-1], r"\trun=.* pv=- node=20 lock_s=\S+ slot_s=[\d.]+ spred_s=\S+ cpu_s=\S+$")
+        self.assertRegex(self.runs_log()[-1], r"\trun=.* pv=- node=20 lock_s=\S+ slot_s=[\d.]+ spred_s=\S+ cpu_s=\S+ away_s=\S+$")
         wfile(os.path.join(self.bin, "node"), "#!/bin/sh\necho not-a-version\n")
         r = self.run_runner(["/bin/sh", "-c", "exit 0"])
         self.assertEqual(r.rc, 0, r.err)
-        self.assertRegex(self.runs_log()[-1], r"exit_reason=pass .* node=- lock_s=\S+ slot_s=[\d.]+ spred_s=\S+ cpu_s=\S+$")
+        self.assertRegex(self.runs_log()[-1], r"exit_reason=pass .* node=- lock_s=\S+ slot_s=[\d.]+ spred_s=\S+ cpu_s=\S+ away_s=\S+$")
         r = self.run_runner(["/bin/sh", "-c", "exit 0"], cls="BAD")         # refused before any slot
         self.assertEqual(r.rc, 65, r.err)
-        self.assertRegex(self.runs_log()[-1], r"exit_reason=refused .* node=- lock_s=\S+ slot_s=[\d.]+ spred_s=\S+ cpu_s=\S+$")
+        self.assertRegex(self.runs_log()[-1], r"exit_reason=refused .* node=- lock_s=\S+ slot_s=[\d.]+ spred_s=\S+ cpu_s=\S+ away_s=\S+$")
 
     def hung_node(self):
         """A fake node that hangs with descendants: its own pid and two children's go to files."""
@@ -2211,7 +2450,7 @@ class DetachedRuns(RunnerTest):
         r = self.run_runner(["/bin/sh", "-c", "echo ran"], env_extra={"RR_NODE_V_S": "1"})
         self.assertEqual((r.rc, r.out), (0, "ran\n"), r.err)
         self.assertLess(time.monotonic() - t0, 30)
-        self.assertRegex(self.runs_log()[-1], r"exit_reason=pass .* node=- lock_s=\S+ slot_s=[\d.]+ spred_s=\S+ cpu_s=\S+$")
+        self.assertRegex(self.runs_log()[-1], r"exit_reason=pass .* node=- lock_s=\S+ slot_s=[\d.]+ spred_s=\S+ cpu_s=\S+ away_s=\S+$")
         self.assert_all_gone(pids)
 
     def test_a_signal_during_the_node_probe_leaves_nothing_behind(self):
@@ -2231,7 +2470,7 @@ class DetachedRuns(RunnerTest):
             self.skipTest("a node on the system PATH")
         r = self.run_runner(["/bin/sh", "-c", "echo ran"])
         self.assertEqual((r.rc, r.out), (0, "ran\n"), r.err)
-        self.assertRegex(self.runs_log()[-1], r"exit_reason=pass .* node=- lock_s=\S+ slot_s=[\d.]+ spred_s=\S+ cpu_s=\S+$")
+        self.assertRegex(self.runs_log()[-1], r"exit_reason=pass .* node=- lock_s=\S+ slot_s=[\d.]+ spred_s=\S+ cpu_s=\S+ away_s=\S+$")
 
     def test_norun_only_from_the_runners_signed_record_else_gone(self):
         # no record of the run at all (never here, or its spool was swept): it may have run -> GONE

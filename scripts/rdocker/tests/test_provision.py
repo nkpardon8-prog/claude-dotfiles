@@ -1184,18 +1184,23 @@ elif a[:2] == ["container", "create"]:
         d = os.path.join(self.rr, "spool")
         os.makedirs(d)
         now = time.time()
-        ids = {k: str(uuid.uuid4()) for k in ("old", "ended", "fresh", "live")}
+        ids = {k: str(uuid.uuid4()) for k in ("old", "ended", "fresh", "live", "held", "side", "side_new")}
+        exts = {"held": ("out", "err", "rc"), "side": ("st", "zz.tmp"), "side_new": ("st",)}
         for k, rid in ids.items():
-            for ext in ("out", "err", "lock") + (("rc",) if k in ("ended", "fresh") else ()):
+            for ext in exts.get(k, ("out", "err", "lock") + (("rc",) if k in ("ended", "fresh") else ())):
                 path = os.path.join(d, "%s.%s" % (rid, ext))
                 open(path, "w").close()
-                age = {"old": 7200, "ended": 900, "fresh": 60, "live": 7200}[k]
+                age = {"old": 7200, "ended": 900, "fresh": 60, "live": 7200, "held": 7200, "side": 7200,
+                       "side_new": 60}[k]
+                if k == "held" and ext == "rc":
+                    age = -1800                     # future-dated: its client may still come back
                 os.utime(path, (now - age, now - age))
         lk = open(os.path.join(d, ids["live"] + ".lock"))
         fcntl.flock(lk, fcntl.LOCK_EX)
         self.addCleanup(lk.close)
         self.prune()
-        self.assertEqual(set(n.split(".")[0] for n in os.listdir(d)), {ids["fresh"], ids["live"]})
+        self.assertEqual(set(n.split(".")[0] for n in os.listdir(d)),
+                         {ids["fresh"], ids["live"], ids["held"], ids["side_new"]})
 
 if __name__ == "__main__":
     unittest.main()
