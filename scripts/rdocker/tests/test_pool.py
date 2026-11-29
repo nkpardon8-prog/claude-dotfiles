@@ -20,6 +20,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import rdmods  # noqa: E402
 import test_run  # noqa: E402  (fixture base + fake ssh; its RunTest is not re-collected here)
+import test_measure  # noqa: E402  (the contention fixture shared with rd-measure's curve)
 
 import rd_pool  # noqa: E402
 
@@ -192,6 +193,12 @@ class PlanUnit(unittest.TestCase):
         # live speed (~/rr/speed) beats the fleet entry's
         p, _ = self.plan([worker("a", 1.0), worker("b", 0.5)], {"a": probe(), "b": probe(speed=2.0)})
         self.assertEqual(self.names(p), ["b", "a"])
+
+    def test_cont_request_follows_the_switch(self):
+        for aware, want in ((1, True), (0, False)):
+            self.cfg["rr_cont_aware"] = aware
+            _, m = self.plan([worker("a"), worker("b")], {"a": probe(), "b": probe()})
+            self.assertEqual("cont" in m.call_args[0][1], want)
 
     def test_optional_worker_never_wins_a_tie_but_wins_when_clearly_faster(self):
         """The Air (optional) vs hp: same speed -> hp first; a little faster (< 15 %) -> still hp; clearly
@@ -695,6 +702,24 @@ class ProbeSnippet(unittest.TestCase):
         os.mkfifo(f)                                         # a FIFO never blocks the probe: no fields
         self.assertNotIn("spare_busy", self.run_probe({"slots": 4}))
 
+    def test_cont_is_rd_measures_curve(self):
+        """ev.cont (the probe's Perl) equals rd-measure's per-level curve on the same runs.log: one definition,
+        pinned. Without q.cont (rr_cont_aware 0) there is none."""
+        os.makedirs(os.path.join(self.root, "log"))
+        test_run.wfile(os.path.join(self.root, "log", "runs.log"), test_measure.overlap_fixture())
+        t0 = test_measure.T0
+        req = {"slots": 4, "kinds": [list(k) for k in rd_pool.KINDS], "kind": "other", "now": t0 + 40000, "days": 30,
+               "cont": [rd_pool.CONT_RUN_MIN_S, rd_pool.CONT_KEY_MIN, rd_pool.CONT_ROWS]}
+        got = {int(k): v for k, v in self.run_probe(req)["ev"]["cont"].items()}
+        want = test_measure.m.contention(test_measure.rows(test_measure.overlap_fixture()), t0, t0 + 40000)["hp"]["curve"]
+        self.assertEqual(sorted(got), sorted(want))
+        for n in want:
+            self.assertEqual(got[n][0], want[n][0])
+            self.assertAlmostEqual(got[n][1], want[n][1])
+        self.assertEqual(sorted(want), sorted(test_measure.WANT_CURVE))
+        del req["cont"]
+        self.assertNotIn("cont", self.run_probe(req)["ev"])
+
     def test_slots_cap_fails_closed_and_rr_proc_needs_the_harness(self):
         """Round-3: slots.cap is read by the share-spec slots_cap_read, the runner's own rule - one number caps
         the slots, a planted symlink is ignored, anything else (too long, garbage) = 0: nothing admitted. And
@@ -772,12 +797,101 @@ class ProbeSnippet(unittest.TestCase):
         self.assertEqual(self.run_probe(dict(req, slug="../x"))["warm_git"], 0)   # never a path
 
 
+# nickmbp's measured slowdown at 1..7 jobs (research section 5: 1.9x at 5, 3.8x at 7)
+CURVE7 = {str(n): [5, x] for n, x in zip(range(1, 8), (1.0, 1.0, 1.2, 1.5, 1.9, 2.6, 3.8))}
+
+
+class ContentionAware(unittest.TestCase):
+    """Learned concurrency: slowdown() / knee() / apply_curve() and score()'s one contention factor."""
+    JOB = rd_pool.classify(["npx", "vitest", "run"])
+
+    def host(self, name="a", busy=0, cont=None, sig=100.0, load=0.0, ncpu=16, **cfg):
+        h = rd_pool.Host(name, dict({"rr_slots": 8, "rr_slots_base": 2}, **cfg), {"speed": 1.0})
+        e = {"sig": [sig] * 5, "kind": [0, None], "pk": {}, "rows": []}
+        if cont:
+            e["cont"] = cont
+        h.probe, h.rtt = dict(probe(slots_cap=8, slots_busy=busy, load=load, ncpu=ncpu, mem_mb=64000), ev=e), 0.0
+        return h
+
+    def score(self, h):
+        rd_pool.score(h, self.JOB, rd_common.DEFAULTS)
+        return h
+
+    def test_curve_fit_and_knee(self):
+        """Throughput n / slowdown on 1.0/1.0/1.2/1.5/1.9/2.6/3.8 is 1, 2, 2.5, 2.67, 2.63, 2.31, 1.84: base 3
+        (4 jobs gain under 10 % over 3), top 5 (the largest within 90 % of the best). Past the data the
+        slowdown is proportional; a dip is lifted (more jobs never faster); a level under CONT_MIN runs is no
+        evidence; no curve = 1.0."""
+        pts = rd_pool.cont_points(CURVE7)
+        self.assertEqual(rd_pool.knee(lambda n: rd_pool.curve_slowdown(pts, n), 8), (3, 5))
+        self.assertAlmostEqual(rd_pool.curve_slowdown(pts, 8), 3.8 * 8 / 7)
+        self.assertAlmostEqual(rd_pool.curve_slowdown(rd_pool.cont_points({"1": [5, 1.0], "3": [5, 2.0]}), 2), 1.5)
+        self.assertEqual(rd_pool.cont_points({"1": [5, 1.2], "2": [9, 1.0], "3": [4, 9.0]}), [(1, 1.2), (2, 1.2)])
+        self.assertEqual(rd_pool.curve_slowdown([], 7), 1.0)
+        self.assertEqual(rd_pool.knee(lambda n: 1.0, 1), (1, 1))
+
+    def test_learned_base_and_ceiling_reach_the_slot_rule(self):
+        h = self.score(self.host(cont=CURVE7))
+        self.assertEqual((h.cfg["rr_slots_base"], h.cfg["rr_conc_max"]), (3, 5))
+        self.assertEqual(rd_pool.slot_cap(h), 5)
+        self.assertEqual(rd_pool.slot_rule(h)[:2], (3, 5))
+        h = self.score(self.host(cont=CURVE7, busy=5))
+        self.assertEqual((h.free, h.state), (0, "busy"))                 # at its ceiling: queued, not free
+        for h in (self.score(self.host()), self.score(self.host(cont=CURVE7, rr_cont_aware=0))):
+            self.assertEqual(h.cfg["rr_slots_base"], 2)                  # no curve / switch off: today's base...
+            self.assertNotIn("rr_conc_max", h.cfg)                       # ...and today's cap
+            self.assertEqual(rd_pool.slot_cap(h), 8)
+        h = self.host(cont={"1": [5, 1.0], "2": [5, 3.0]}, rr_slots=4)   # base never under 2, top never over max_slots
+        rd_pool.apply_curve(h)
+        self.assertEqual((h.cfg["rr_slots_base"], h.cfg["rr_conc_max"]), (2, 1))
+        h = self.host(cont={"1": [5, 1.0]}, rr_slots=4)
+        rd_pool.apply_curve(h)
+        self.assertEqual((h.cfg["rr_slots_base"], h.cfg["rr_conc_max"]), (2, 4))
+
+    def test_score_prices_the_concurrency_the_job_joins(self):
+        """A worker at 4 of its 5 with the curve runs this job at 5 jobs (1.9x): an empty slower worker that
+        finishes sooner ranks first; when the loaded one still wins, it ranks first."""
+        for b_sig, first in ((150.0, "b"), (250.0, "a")):
+            a = self.score(self.host("a", busy=4, cont=CURVE7, sig=100.0))
+            b = self.score(self.host("b", sig=b_sig))
+            self.assertEqual((a.state, b.state), ("free", "free"))
+            self.assertAlmostEqual(a.run_s, 190.0)
+            self.assertEqual(min((a, b), key=lambda h: h.eta).name, first)
+
+    def test_one_factor_the_worst_source_never_a_product(self):
+        """f is the larger of the curve and the load evidence, never their product: overloaded (2.0 per CPU: no
+        spare room, so 2 held of base 3) joining at 3 jobs (1.2x) runs at 2.0 / cpu_share (the overload
+        factor), not 1.2 x that; at 5 jobs on an idle worker the curve's 1.9 wins over cpu_share's 1.0."""
+        h = self.score(self.host(busy=2, cont=CURVE7, load=32.0, ncpu=16))
+        share = rd_pool.cpu_share(32.0, 16, self.JOB["cls"])
+        self.assertTrue(h.overloaded)
+        self.assertAlmostEqual(rd_pool.slowdown(h, 3), 1.2)
+        self.assertAlmostEqual(h.run_s, 100.0 * 2.0 / share)
+        self.assertAlmostEqual(self.score(self.host(busy=4, cont=CURVE7)).run_s, 190.0)
+        # a learned ceiling of 1 that leaves no free slot keeps the load term (the older run had a free slot)
+        one = {str(n): [5, x] for n, x in zip(range(1, 8), (1.0, 2.5, 3.8, 5.0, 6.2, 7.5, 8.8))}
+        on, old = (self.score(self.host(busy=1, cont=one, load=32.0, ncpu=16, rr_cont_aware=a)) for a in (1, 0))
+        self.assertEqual((on.state, old.overloaded), ("busy", True))
+        self.assertGreaterEqual(on.run_s, old.run_s)
+        low = [self.host(load=7.2, ncpu=8, busy=2, rr_overload_ratio=0.8, rr_cont_aware=a, rr_slots_base=2)
+               for a in (1, 0)]                                        # a threshold under 1 never lowers it
+        on, old = (self.score(h) for h in low)
+        self.assertGreaterEqual(on.run_s, old.run_s)
+        for load in (32.0, 96.0):                                      # no curve: never below the older hold-off
+            on, old = (self.score(self.host(load=load, ncpu=8, rr_cont_aware=a)) for a in (1, 0))
+            self.assertTrue(on.overloaded)
+            self.assertAlmostEqual(on.run_s, old.run_s)
+        off = self.score(self.host(busy=1, cont=CURVE7, load=32.0, ncpu=16, rr_cont_aware=0))   # base 2: 1 free
+        self.assertTrue(off.overloaded)
+        self.assertAlmostEqual(off.run_s, 100.0 / share * 2.0)            # the switch: the constant-base formula exactly
+
+
 class HpCap(unittest.TestCase):
-    """hp's measured cap (2026-11-24: at 7-8 concurrent jobs every job ran 1.89x slower; 5 -> 8 slots added
-    ~15 % throughput for +30 % per-job latency): fleet.json's 6 slots / 6 heavy ride in every request header
-    (host_for: pool, --host and warm plans alike), win over hp's rd-tune slots.cap (8), and the placement's
-    queue estimate counts 6. Its heavy_slots 6 is only a ceiling (2026-11-25): hp's live RAM decides (24 GB
-    -> 2, 32 GB -> 3), so its RAM upgrade needs no fleet edit."""
+    """hp's fleet cap: fleet.json's 8 slots / 6 heavy ride in every request header (host_for: pool, --host and
+    warm plans alike), win over a lower rd-tune slots.cap, and the placement's queue estimate counts them. The
+    contention cap is hp's learned ceiling now (rd_pool.apply_curve: conc_max), so max_slots is only the
+    fleet ceiling. Its heavy_slots 6 is only a ceiling too: hp's live RAM decides (24 GB -> 2, 32 GB -> 3), so
+    its RAM upgrade needs no fleet edit."""
     setUp, run_probe = ProbeSnippet.setUp, ProbeSnippet.run_probe     # same fake ~/rr + /proc
 
     def hp(self):
@@ -786,15 +900,15 @@ class HpCap(unittest.TestCase):
 
     def test_the_fleet_cap_reaches_the_worker_and_beats_its_slots_cap(self):
         hp = self.hp()
-        self.assertEqual((hp["max_slots"], hp["heavy_slots"]), (6, 6))
+        self.assertEqual((hp["max_slots"], hp["heavy_slots"]), (8, 6))
         h = rd_pool.host_for(dict(rd_common.DEFAULTS), hp)
-        self.assertEqual(h.cfg["rr_slots"], 6)
-        test_run.wfile(os.path.join(self.root, "slots.cap"), "8\n")       # hp's rd-tune MAX_SLOTS
+        self.assertEqual(h.cfg["rr_slots"], 8)
+        test_run.wfile(os.path.join(self.root, "slots.cap"), "10\n")      # a higher rd-tune cap never raises it
         # 24 GB today (as Linux reads it: a little under), 32 GB after the upgrade, 48 GB some day
         for kb, heavy in ((24411000, 2), (25165824, 2), (32800000, 3), (33554432, 3), (50331648, 5)):
             test_run.wfile(os.path.join(self.d, "proc", "meminfo"), "MemTotal: %d kB\nMemAvailable: 16777216 kB\n" % kb)
             o = self.run_probe({"slots": h.cfg["rr_slots"], "heavy_slots": hp["heavy_slots"]})
-            self.assertEqual((int(o["slots_cap"]), int(o["heavy_cap"])), (6, heavy), kb)
+            self.assertEqual((int(o["slots_cap"]), int(o["heavy_cap"])), (8, heavy), kb)
         # the job's need_gb rides in the request: the probe's cap is the runner's (32 GB, a 12 GB job: 2)
         test_run.wfile(os.path.join(self.d, "proc", "meminfo"), "MemTotal: 33554432 kB\nMemAvailable: 16777216 kB\n")
         o = self.run_probe({"slots": 6, "heavy_slots": 6, "need_gb": 12})
@@ -806,25 +920,25 @@ class HpCap(unittest.TestCase):
         # the planner sends both (rd_pool.heavy_fields)
         self.assertEqual(rd_pool.heavy_fields(h), {"heavy_slots": 6, "mem_gb": 32})
 
-    def test_placement_and_queue_estimate_use_six_slots(self):
+    def test_placement_and_queue_estimate_use_the_fleet_slots(self):
         hp = self.hp()
         pu = PlanUnit("setUp")
         pu.setUp()
         self.addCleanup(pu.doCleanups)
 
         def hp_probe(busy):
-            return dict(probe(slots_cap=6, slots_busy=busy, heavy_cap=3, ncpu=8, mem_mb=16000),
+            return dict(probe(slots_cap=8, slots_busy=busy, heavy_cap=3, ncpu=8, mem_mb=16000),
                         held=[[i, 30] for i in range(busy)], ages=[30] * busy, waiting=0)
         machines = [hp, worker("b", 0.3)]
-        p, m = pu.plan(machines, {"rd-hp": hp_probe(5), "b": probe(slots_busy=2)})
+        p, m = pu.plan(machines, {"rd-hp": hp_probe(7), "b": probe(slots_busy=2)})
         reqs = {c.args[0].name: c.args[1] for c in m.call_args_list}
-        self.assertEqual((reqs["hp"]["slots"], reqs["hp"]["heavy_slots"]), (6, 6))   # the header the runner caps on
+        self.assertEqual((reqs["hp"]["slots"], reqs["hp"]["heavy_slots"]), (8, 6))   # the header the runner caps on
         self.assertEqual((reqs["hp"]["mem_gb"], reqs["hp"]["need_gb"]), (32, 2))     # its RAM fallback, the job's need
         h = next(x for x in p.hosts if x.name == "hp")
-        self.assertEqual((h.state, h.queue_s), ("free", 0.0))                         # 5 of 6 held: one open
-        p, _ = pu.plan(machines, {"rd-hp": hp_probe(6), "b": probe(slots_busy=2)})
+        self.assertEqual((h.state, h.queue_s), ("free", 0.0))                         # 7 of 8 held: one open
+        p, _ = pu.plan(machines, {"rd-hp": hp_probe(8), "b": probe(slots_busy=2)})
         h = next(x for x in p.hosts if x.name == "hp")
-        self.assertEqual(h.state, "busy")                                             # 6 of 6: it queues
+        self.assertEqual(h.state, "busy")                                             # 8 of 8: it queues
         self.assertGreater(h.queue_s, 0.0)
 
 

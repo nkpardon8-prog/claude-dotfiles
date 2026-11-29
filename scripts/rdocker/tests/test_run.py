@@ -540,7 +540,7 @@ class RunTest(RunBase):
         self.assertIn("ControlMaster=no", att[0])
         runs = self.read(os.path.join(self.home, "rr", "log", "runs.log")).splitlines()
         self.assertRegex(runs[-1], r"outcome=rc=6 .*\trun=[0-9a-f-]{36} owner=\S+ cls=normal "
-                                   r"wait_s=\d+\.\d exit_reason=fail setup=\S+ pred_s=\S+ client=\S+ pv=\S+ node=\S+ lock_s=[\d.]+ slot_s=[\d.]+ spred_s=\S+ cpu_s=\S+ away_s=\S+$")
+                                   r"wait_s=\d+\.\d exit_reason=fail setup=\S+ pred_s=\S+ client=\S+ pv=\S+ node=\S+ lock_s=[\d.]+ slot_s=[\d.]+ spred_s=\S+ cpu_s=\S+ away_s=\S+ peak_mb=\S+ wgate=\S+$")
 
     def test_runner_header_carries_a_uuid4_run_id_and_the_180s_tolerance(self):
         class H:
@@ -556,12 +556,17 @@ class RunTest(RunBase):
             self.assertRegex(h["run_id"], r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
             self.assertEqual((h["detach_hb_s"], h["detach_grace_s"], h["job_cls"]), (180, 2700, "normal"))
         self.assertNotEqual(hs[0]["run_id"], hs[1]["run_id"])
+        self.assertNotIn("conc_max", hs[0])                              # no learned ceiling: none sent
+        self.assertEqual(hs[0]["slots_base"], 2)
+        H.cfg = dict(H.cfg, rr_slots_base=3, rr_conc_max=5)              # rd_pool.apply_curve's
+        h = json.loads(rd_run.runner_frames(H, wt, ["true"], {}, [], b"", [], [], job, False)[0][3])
+        self.assertEqual((h["slots_base"], h["conc_max"]), (3, 5))
         self.assertIn("ControlMaster=no", rd_run.ssh_opts(mux=False))
         self.assertNotIn("ControlMaster=auto", rd_run.ssh_opts(mux=False))
 
     def test_a_pool_heavy_job_carries_its_heavy_cap_fields(self):
-        """A pool job sends cls / need_gb / heavy_slots / mem_gb (the runner's RAM-sized heavy cap and its
-        mem_gb fallback); --host / a one-worker fleet (pool False) keeps the plain slot logic (known gap)."""
+        """A job on a fleet worker sends cls / need_gb / heavy_slots / mem_gb (the runner's RAM-sized heavy cap and
+        its mem_gb fallback), in a pool or not (--host hp); a host with no fleet entry keeps the plain slot logic."""
         class H:
             cfg = dict(rd_common.DEFAULTS, host="x")
             entry = {"name": "hp", "heavy_slots": 6, "mem_gb": 32}
@@ -570,7 +575,13 @@ class RunTest(RunBase):
         h = json.loads(rd_run.runner_frames(H, wt, ["true"], {}, [], b"", [], [], heavy, True)[0][3])
         self.assertEqual((h["cls"], h["need_gb"], h["heavy_slots"], h["mem_gb"]), ("heavy", 8, 6, 32))
         h = json.loads(rd_run.runner_frames(H, wt, ["true"], {}, [], b"", [], [], heavy, False)[0][3])
-        self.assertNotIn("heavy_slots", h)                              # base behaviour (deferred gap)
+        self.assertEqual((h["cls"], h["need_gb"], h["heavy_slots"]), ("heavy", 8, 6))   # --host hp: its fleet entry
+
+        class Bare:                                                      # a host with no fleet entry
+            cfg = dict(rd_common.DEFAULTS, host="x")
+            entry = None
+        h = json.loads(rd_run.runner_frames(Bare, wt, ["true"], {}, [], b"", [], [], heavy, False)[0][3])
+        self.assertFalse({"cls", "need_gb", "heavy_slots", "mem_gb"} & set(h))   # the plain slot logic
         H.entry = dict(H.entry, mem_gb=1e20)                            # never on the wire in exponent form
         h = json.loads(rd_run.runner_frames(H, wt, ["true"], {}, [], b"", [], [], heavy, True)[0][3])
         self.assertNotIn("mem_gb", h)
@@ -1212,7 +1223,7 @@ class WorktreeLanes(RunBase):
         self.assertGreaterEqual(max(locks), 1.0)                            # the 4th's lane wait
         self.assertEqual(len(__import__("re").findall(r" slot_s=[\d.]+", route)), 4, route)
         runs = self.read(os.path.join(self.home, "rr", "log", "runs.log"))
-        self.assertEqual(len(__import__("re").findall(r" node=\S+ lock_s=[\d.]+ slot_s=[\d.]+ spred_s=\S+ cpu_s=\S+ away_s=\S+\n", runs)), 4, runs)
+        self.assertEqual(len(__import__("re").findall(r" node=\S+ lock_s=[\d.]+ slot_s=[\d.]+ spred_s=\S+ cpu_s=\S+ away_s=\S+ peak_mb=\S+ wgate=\S+\n", runs)), 4, runs)
 
     def holder(self, mode="one", wait=30, tag="h", fleet="/nonexistent"):
         out, release = os.path.join(self.d, "out-" + tag), os.path.join(self.d, "rel-" + tag)
@@ -1420,7 +1431,7 @@ class WorktreeLanes(RunBase):
         self.assertGreaterEqual(float(re.search(r" slot_s=([\d.]+)", route).group(1)), 1.0, route)
         self.assertLess(float(re.search(r"\tlock_s=([\d.]+)", route).group(1)), 1.0, route)
         runs = self.read(os.path.join(self.home, "rr", "log", "runs.log"))
-        m = re.search(r" wait_s=([\d.]+) .* lock_s=([\d.]+) slot_s=([\d.]+) spred_s=\S+ cpu_s=\S+ away_s=\S+\n", runs)
+        m = re.search(r" wait_s=([\d.]+) .* lock_s=([\d.]+) slot_s=([\d.]+) spred_s=\S+ cpu_s=\S+ away_s=\S+ peak_mb=\S+ wgate=\S+\n", runs)
         self.assertGreaterEqual(float(m.group(3)), 1.0, runs)
         self.assertLess(float(m.group(2)), 1.0, runs)
         self.assertGreaterEqual(float(m.group(1)), float(m.group(3)))      # wait_s keeps its meaning (both)

@@ -27,6 +27,10 @@ runs.log (see "evidence" below; 2026-11-11, replacing a bench-speed scalar and c
             no eta, tried last; a Mac under memory pressure = state "paused", the same)
     overload: load1 / ncpu >= rr_overload_ratio (1.5) at probe time => "busy" even with a free
             slot, and run x= load1 / ncpu (a worker already oversubscribed is held off, not piled on)
+    contention (rr_cont_aware, on by default): run = Model.predict x f / mem_factor with ONE factor
+            f = max(slowdown at the concurrency the job would join, 1 / cpu_share - x load1 / ncpu when
+            overloaded): the curve never multiplies the load evidence. The same curve sets the
+            worker's base slots and its ceiling (apply_curve: the runner's slots_base / conc_max)
 Each job logs its prediction (runs.log pred_s, the evidence run seconds), so it can be checked.
 
 Eligibility (eligibility(); fleet.json per worker, a missing field = no limit) is decided BEFORE any
@@ -107,6 +111,17 @@ HOLDER_COST_S = 60.0         # a slot holder's run at speed 1.0 when the worker 
 QUEUE_OVERRUN_X = 1.3
 QUEUE_AGE_K = 1.0
 SPARE_GAP_S = 60.0           # rr_spare_gap_s: spare slots grow one per this many s (rr_runner.pl spare_gate)
+# Learned concurrency (ev.cont; rr_cont_aware, 0 = the constant base and no ceiling): a completed run of
+# CONT_RUN_MIN_S+ whose command ran CONT_KEY_MIN+ times there gets the mean slots held during it (rounded)
+# and its run time over that command's median there; slowdown() trusts a level with CONT_MIN+ runs. The
+# probe keeps the last CONT_ROWS such runs. knee(): base = the last n still gaining rr_knee_gain of
+# throughput (n / slowdown) over n - 1, top = the largest n within KNEE_TOP of the best throughput.
+CONT_MIN = 5
+CONT_RUN_MIN_S = 5.0
+CONT_KEY_MIN = 3
+CONT_ROWS = 2000
+KNEE_GAIN = 0.10
+KNEE_TOP = 0.9
 # a worker whose 1-min load per CPU thread is at least this at probe time counts as busy (its free
 # slot notwithstanding) and its run estimate grows by load/ncpu (rr_overload_ratio; 0 = off).
 # 2026-11-10: the WSL laptop (8 threads, 4 slots) reached load1 19 while still being sent jobs
@@ -743,6 +758,10 @@ $o{rcache} = rcache($R, $q->{rcache}) if ref $q->{rcache} eq "HASH";
 #   scold this repo's (q.slug) cold prepare seconds here (an install ran), newest last (<= 10)
 #   sover cold prepares that logged the setup estimate (spred_s, 2026-11-21): actual / estimate, newest
 #         last (<= 5), any repo - setup_s's overrun factor
+#   cont  {n: [runs, median ratio]} (q.cont = [min cmd_s, runs per command, last rows]; rd_pool CONT_*): each
+#         completed (rc 0/1) run of min+ s whose command (repo TAB argv) has that many such runs: the mean
+#         slots held during its command (started runs + warms, prepare included; rounded, at least 1) and
+#         its cmd_s over that command's median - rd-measure's contention curve, the same definition
 #   jobs[].med  the median of a running job's own command (in its repo) here
 #   jobs[].hmed the median slot hold (prepare + command) of that command here (queue estimate)
 if (ref $q->{kinds} eq "ARRAY" && defined $q->{kind}) {
@@ -764,7 +783,9 @@ if (ref $q->{kinds} eq "ARRAY" && defined $q->{kind}) {
         my @l = do { local $/ = "\n"; <$lf> }; shift @l if $sz > $max;
         unshift @text, @l;
     }
-    my (@rows, %by, %byh, @kc, @ka, @isa, @miss, @scold, @sover);
+    my (@rows, %by, %byh, @kc, @ka, @isa, @miss, @scold, @sover, @busy, @cq);
+    my ($cmin, $ckey, $crows) = map { ($_ // "") =~ /^\d+(\.\d+)?$/ ? $_ : undef } @{ ref $q->{cont} eq "ARRAY" ? $q->{cont} : [] }[0 .. 2];
+    undef $crows unless defined $cmin && defined $ckey;
     my $slug = $q->{slug} // "";
     my $js = $q->{sig} // "";
     my $mx = ($q->{miss_x} // "") =~ /^\d+(\.\d+)?$/ ? $q->{miss_x} : 5;
@@ -787,6 +808,11 @@ if (ref $q->{kinds} eq "ARRAY" && defined $q->{kind}) {
         my $cold = ($kv{setup} // "") eq "cold" ? 1 : ($kv{setup} // "") =~ /^(warm|clone)$/ ? 0
                  : defined $p ? ($p > 15 ? 1 : 0) : undef;     # rows before setup= : > 15 s means an install ran
         push @rows, [$code, $p, $cold];
+        if (defined $crows) {
+            my $run = $out =~ /^(?:(?:timeout|lost|interrupted) )?rc=\d+$/;
+            push @busy, [$t - ($run && $cs =~ /^\d+(\.\d+)?$/ ? $cs : 0) - ($p // 0), 1], [$t, -1] if $run || $out eq "warm";
+            push @cq, [$t - $cs, $t, "$repo\t$argv", $cs + 0] if $out =~ /^rc=[01]$/ && $cs =~ /^\d+(\.\d+)?$/ && $cs >= $cmin;
+        }
         if (($cold // 0) && defined $p) {
             push @scold, $p if $slug ne "" && $repo eq $slug;
             push @sover, $p / $kv{spred_s} if ($kv{spred_s} // "") =~ /^\d+(\.\d+)?$/ && $kv{spred_s} > 0;
@@ -821,6 +847,27 @@ if (ref $q->{kinds} eq "ARRAY" && defined $q->{kind}) {
     $ev{isa} = \@isa if @isa;
     $ev{scold} = [@scold > 10 ? @scold[-10 .. -1] : @scold] if @scold;
     $ev{sover} = [@sover > 5 ? @sover[-5 .. -1] : @sover] if @sover;
+    if (@cq) {
+        # slot-seconds busy up to x: a sorted step function, one binary search per run
+        my (@ts, @ar, @lv); my ($area, $lvl, $prev) = (0, 0);
+        for my $e (sort { $a->[0] <=> $b->[0] || $a->[1] <=> $b->[1] } @busy) {
+            $area += $lvl * ($e->[0] - $prev) if defined $prev;
+            $lvl += $e->[1]; push @ts, $e->[0]; push @ar, $area; push @lv, $lvl; $prev = $e->[0];
+        }
+        my $at = sub { my ($x, $l, $h) = ($_[0], 0, scalar @ts);
+            while ($l < $h) { my $m = ($l + $h) >> 1; if ($ts[$m] <= $x) { $l = $m + 1 } else { $h = $m } }
+            $l ? $ar[$l - 1] + $lv[$l - 1] * ($x - $ts[$l - 1]) : 0 };
+        splice(@cq, 0, @cq - $crows) if @cq > $crows;
+        my (%ck, %lev);
+        push @{ $ck{$_->[2]} }, $_->[3] for @cq;
+        my %cm = map { ($_ => $med->(@{ $ck{$_} })) } grep { @{ $ck{$_} } >= $ckey } keys %ck;
+        for my $c (@cq) {
+            my $m = $cm{$c->[2]} or next;
+            my $n = int(($at->($c->[1]) - $at->($c->[0])) / $c->[3] + 0.5);
+            push @{ $lev{$n < 1 ? 1 : $n} }, $c->[3] / $m;
+        }
+        $ev{cont} = { map { ($_ => [scalar @{ $lev{$_} }, $med->(@{ $lev{$_} })]) } keys %lev } if %lev;
+    }
     my @all = map { @$_ } values %by;
     $ev{all} = [scalar @all, $med->(@all)];
     my @hold = map { @$_ } values %byh;
@@ -1447,6 +1494,79 @@ def cpu_share(load, ncpu, cls):
     return min(1.0, max(idle, ncpu * want / (load + want)) / want)
 
 
+def cont_points(cont):
+    """ev.cont (or rd-measure's curve) {n: [runs, median ratio]} -> the monotone fit [(n, slowdown)] over the
+    levels with CONT_MIN+ runs: more jobs at once are never faster (noise at a low level lifts the rest)."""
+    pts = []
+    for k, v in (cont or {}).items():
+        n = _num(k)
+        if n is None or n < 1 or not isinstance(v, list) or len(v) < 2:
+            continue
+        r = _num(v[1])
+        if _num(v[0], 0) >= CONT_MIN and r is not None and r > 0:
+            pts.append((int(n), r))
+    out = []
+    for n, r in sorted(pts):
+        out.append((n, max(r, out[-1][1]) if out else r))
+    return out
+
+
+def curve_slowdown(pts, n):
+    """x of the usual run time at n jobs at once on the fit: 1.0 without evidence, the lowest level's below it,
+    linear between levels, proportional past the highest (pessimistic: no more throughput)."""
+    if not pts:
+        return 1.0
+    if n <= pts[0][0]:
+        return pts[0][1]
+    if n >= pts[-1][0]:
+        return pts[-1][1] * n / pts[-1][0]
+    for (n0, s0), (n1, s1) in zip(pts, pts[1:]):
+        if n <= n1:
+            return s0 + (s1 - s0) * (n - n0) / (n1 - n0)
+
+
+def slowdown(host, n):
+    return curve_slowdown(cont_points(ev(host).get("cont")), n)
+
+
+def knee(curve_fn, cap, gain=KNEE_GAIN):
+    """-> (base, top) over 1 .. cap (see CONT_MIN); shared by apply_curve and rd-measure."""
+    cap = max(1, int(cap))
+    thr = {n: n / curve_fn(n) for n in range(1, cap + 1)}
+    base = next((n for n in range(2, cap + 1) if thr[n] < thr[n - 1] * (1 + gain)), cap + 1) - 1
+    best = max(thr.values())
+    top = max(n for n in thr if thr[n] >= KNEE_TOP * best)
+    return max(1, base), top
+
+
+def cont_aware(host):
+    return _num((host.cfg or {}).get("rr_cont_aware"), 1) != 0
+
+
+def apply_curve(host):
+    """The worker's learned base slots and ceiling into its cfg (the runner header's slots_base / conc_max):
+    base clamped to 2 .. fleet max_slots, top never above max_slots. No curve, or rr_cont_aware 0: unchanged."""
+    cfg = host.cfg
+    if cfg is None or not cont_aware(host):
+        return
+    pts = cont_points(ev(host).get("cont"))
+    ms = _num(cfg.get("rr_slots"))
+    if not pts or ms is None or ms < 1:
+        return
+    cap = int(ms)
+    base, top = knee(lambda n: curve_slowdown(pts, n), cap, _num(cfg.get("rr_knee_gain"), KNEE_GAIN))
+    cfg["rr_slots_base"] = max(min(2, cap), min(base, cap))
+    cfg["rr_conc_max"] = top
+
+
+def slot_cap(host):
+    """The slots the runner may hand out at all: the probe's slots_cap (share level, slots.cap) lowered by the
+    learned ceiling (cfg rr_conc_max), as the runner's share_gate applies the header's conc_max."""
+    cap = max(0, int(_num((host.probe or {}).get("slots_cap"), 1)))
+    cm = _num((host.cfg or {}).get("rr_conc_max"))
+    return min(cap, int(cm)) if cm is not None and cm >= 1 else cap
+
+
 def holder_typ(host):
     """A slot holder's (or waiter's) typical slot hold here (not yet x QUEUE_OVERRUN_X): the worker's median
     completed hold (prepare + command; probe ev.hold), else its median command (ev.all), else the default."""
@@ -1488,7 +1608,7 @@ def slot_rule(host):
     while the worker has spare room, and inside the spare growth gap only up to `limit` held in all (the
     stamped busy count; a refill, never a growth). growth_s: seconds until the gap lets one more spare
     slot in (None: no gap running, or nothing left to grow into)."""
-    cap = max(0, int(_num((host.probe or {}).get("slots_cap"), 1)))
+    cap = slot_cap(host)
     base = _num((host.cfg or {}).get("rr_slots_base"))
     if base is None or base < 1 or base >= cap:
         return cap, cap, None
@@ -1524,7 +1644,7 @@ def slot_releases(host, job, now=None):
     def left(c, age):
         return max(k * age, c - age)
     base, n_open, _ = slot_rule(host)
-    cap = max(0, int(_num(p.get("slots_cap"), 1)))
+    cap = slot_cap(host)
     jobs = [j for j in p.get("jobs") or [] if isinstance(j, dict)]
 
     def own_left(j):                     # a holder whose own command has a median here: its end, else None
@@ -1544,8 +1664,9 @@ def slot_releases(host, job, now=None):
             ends.append((i, e if e is not None else left(typ, age) if age is not None else typ / 2.0))
         # only the holders of open slots free one for us (the runner tries slots 0 .. open-1): free base
         # slots with the spare ones held is a free worker; a spare holder's end opens nothing while the
-        # room is shut. The heavy lock is any holder's, open slot or not.
+        # room is shut. The heavy lock is any holder's, open slot or not - one past the learned ceiling too.
         rel_all = sorted(e for _, e in ends)
+        ends = [(i, e) for i, e in ends if i < cap]   # past the ceiling: never a regular slot for us
         if n_open <= base:
             rel = sorted(e for i, e in ends if i < n_open)
             free = n_open - len(rel)
@@ -1590,7 +1711,7 @@ def queue_wait(host, job, ahead=None, now=None):
         # inside the spare growth gap: one more spare slot when it ends, then one per gap up to the cap
         # (a heavy job also needs a heavy slot: its estimate keeps to the holders' ends, pessimistic)
         gap = _num((host.cfg or {}).get("rr_spare_gap_s"), SPARE_GAP_S)
-        cap = max(0, int(_num((host.probe or {}).get("slots_cap"), 1)))
+        cap = slot_cap(host)
         heap += [grow + k * gap for k in range(cap - lim)]
     if not heap:
         return None
@@ -1612,7 +1733,11 @@ def score(host, job, cfg=None, model=None):
         queue = 0 with more open slots of the job's kind (open_slots: the share/slots.cap cap, only
                 rr_slots_base of it without spare room) than runs already waiting there (probe "waiting"),
                 else queue_wait: when a slot frees after those waiters got theirs
-        overloaded (load1 / ncpu >= rr_overload_ratio): busy with queue 0, run x= load1 / ncpu
+        overloaded (load1 / ncpu >= rr_overload_ratio): busy with queue 0
+        run = Model.predict / (cpu_share x mem_factor), x load1 / ncpu when overloaded; with
+            rr_cont_aware (default) the larger of that and Model.predict x slowdown at
+            min(busy + waiting + 1, slot_cap) / mem_factor
+    The worker's learned base and ceiling (apply_curve) are set first, so the slot counts follow them.
     """
     cfg = cfg or {}
     p = host.probe
@@ -1627,6 +1752,7 @@ def score(host, job, cfg=None, model=None):
     if p.get("paused"):                  # a Mac whose own apps need the memory now: its runner refuses
         host.state = "paused"
         return None, 0
+    apply_curve(host)
     # the runs already waiting there take the open slots first (2026-11-23: ethanair, share medium = 3 slots,
     # read as free with 18 runs waiting, so every client kept sending it more)
     free, _ = slot_releases(host, job)
@@ -1643,22 +1769,30 @@ def score(host, job, cfg=None, model=None):
     load, ncpu = _num(p.get("load1"), 0.0), _num(p.get("ncpu"), 1.0) or 1.0
     model = model or Model([host], job, cfg)
     host.pred_s, host.src = model.predict(host)
+    per_cpu = load / ncpu
+    over = _num(cfg.get("rr_overload_ratio"), OVERLOAD_RATIO)
+    loaded = over > 0 and per_cpu >= over
+    overloaded = free > 0 and loaded
+    aware = cont_aware(host)
     host.eff = max(0.01, cpu_share(load, ncpu, job["cls"]) * mem_factor(mem, job["need_gb"]))
-    host.run_s = host.pred_s / host.eff
-    host.run_hi = model.predict_hi(host, host.pred_s, host.src) / host.eff
+    # the load evidence's run multiplier; the learned curve replaces it only when worse (max, never a
+    # product). The overload term stays whole: load / ncpu alone never beats 1 / cpu_share once load > ncpu.
+    # Aware, it follows the load alone: a learned ceiling that takes the free slot must not drop it.
+    x = (max(1.0, per_cpu) if aware and loaded else per_cpu if overloaded else 1.0) / host.eff
+    if aware:
+        n_after = max(1, min(int(_num(p.get("slots_busy"), 0)) + waiting + 1, slot_cap(host)))
+        x = max(x, slowdown(host, n_after) / max(0.01, mem_factor(mem, job["need_gb"])))
+    host.run_s = host.pred_s * x
+    host.run_hi = model.predict_hi(host, host.pred_s, host.src) * x
     host.setup_s = setup_s(host)
     # rd_run sends it as spred_s (runs.log), setup_over's reference - only for a placement that expected a
     # cold setup: a warm estimate whose run then installed (a lockfile the probe did not see) is a warm
     # misprediction, and would inflate the worker's cold factor
     host.setup_base = setup_base(host) if not p.get("warm_deps") else None
-    per_cpu = load / ncpu
-    over = _num(cfg.get("rr_overload_ratio"), OVERLOAD_RATIO)
-    if free > 0 and over > 0 and per_cpu >= over:
+    if overloaded:
         # oversubscribed: held off like a busy worker (ranked after the free ones), its compute
-        # slower in proportion to the overload, so it only gets a job when it still finishes first
+        # slower in proportion to the overload (x above), so it only gets a job when it still finishes first
         host.overloaded = True
-        host.run_s *= per_cpu
-        host.run_hi *= per_cpu
         host.state, host.queue_s = "busy", 0.0
     elif free > 0:
         host.state, host.queue_s = "free", 0.0
@@ -1830,6 +1964,8 @@ def plan(cfg, job, slug="", deps=(), force=None, probe=None, rcache=None, fresh=
            "kinds": [list(k) for k in KINDS],
            "days": int(_num(cfg.get("rr_history_days"), EV_DAYS)), "rows": int(_num(cfg.get("rr_history_rows"), EV_ROWS)),
            "isa_days": isa_days(cfg), "miss_x": _num(cfg.get("rr_miss_x"), MISS_X)}
+    if _num(cfg.get("rr_cont_aware"), 1) != 0:
+        req["cont"] = [CONT_RUN_MIN_S, CONT_KEY_MIN, CONT_ROWS]
 
     def req_for(h):
         r = dict(req, slots=h.cfg.get("rr_slots", 1))
@@ -1967,7 +2103,7 @@ def shard_assign(cfg, plan, job, n=None):
     fastest = min(run(h) for h in elig)
     elig = [h for h in elig if run(h) <= SHARD_SLOW_X * fastest]
     slots = lambda h: max(1, int(h.free if h.free is not None else                 # noqa: E731  score()'s count;
-                                 _num((h.probe or {}).get("slots_cap"), 1) - _num((h.probe or {}).get("slots_busy"), 0)))
+                                 slot_cap(h) - _num((h.probe or {}).get("slots_busy"), 0)))
     if not n:
         if len(elig) < 2:
             return None

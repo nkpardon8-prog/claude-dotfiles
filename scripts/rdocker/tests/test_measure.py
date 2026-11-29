@@ -40,6 +40,28 @@ def rows(text, w="hp"):
     return m.parse_runs(text, w)
 
 
+def warm(end, held):
+    """A warm row: a slot held `held` s up to `end` (busy, never a completed run)."""
+    return "%s repo=other.1 wt=w9 sha=s1 outcome=warm prepare_s=%s cmd_s=- argv=-\trun=- owner=- cls=normal\n" % (
+        stamp(end), held)
+
+
+def overlap_fixture():
+    """`npx tsc --noEmit` five times alone (60 s), five times beside one warm holder (66 s), five times beside
+    two (96 s): the command's median is 66, so the curve is {1: 60/66, 2: 1.0, 3: 96/66}."""
+    txt = ""
+    for lvl, cmd in ((1, 60.0), (2, 66.0), (3, 96.0)):
+        for i in range(5):
+            t = T0 + (lvl * 10 + i) * 1000
+            txt += line(t, cmd=cmd, prep=0.0, run="c%d%d" % (lvl, i))
+            for _ in range(lvl - 1):
+                txt += warm(t + 10, cmd + 30)
+    return txt
+
+
+WANT_CURVE = {1: [5, 60 / 66.0], 2: [5, 1.0], 3: [5, 96 / 66.0]}
+
+
 class Parse(unittest.TestCase):
     def test_utc_and_local_stamps_are_the_same_instant(self):
         a, b = rows(line(T0, utc=True)), rows(line(T0))
@@ -151,6 +173,52 @@ class Interrupted(unittest.TestCase):
 
 
 class Contention(unittest.TestCase):
+    def test_curve_per_level_and_its_knee(self):
+        """The per-level curve (rd_pool's ev.cont rule) of a known 3-level overlap, and rd_pool.knee on it with
+        the worker's max_slots: base 2 (3 jobs gain 3 % over 2), top = max_slots (no evidence past 3:
+        flat throughput, still within 90 % of the best)."""
+        fleet = {"machines": [{"name": "hp", "roles": ["worker"], "max_slots": 6}]}
+        c = m.contention(rows(overlap_fixture()), T0, T0 + 40000, fleet)["hp"]
+        self.assertEqual(sorted(c["curve"]), [1, 2, 3])
+        for n, (k, r) in WANT_CURVE.items():
+            self.assertEqual(c["curve"][n][0], k)
+            self.assertAlmostEqual(c["curve"][n][1], r)
+        self.assertEqual(c["knee"], [2, 6])
+
+    def test_old_rows_and_new_fields_both_parse(self):
+        old = rows(line(T0))[0]
+        self.assertEqual((old["peak"], old["cpu"], old["wgate"]), (None, None, None))
+        new = rows(line(T0).rstrip("\n") + " cpu_s=20.0 away_s=- peak_mb=812 wgate=gap\n")[0]
+        self.assertEqual((new["peak"], new["cpu"], new["wgate"], new["cls"]), (812.0, 20.0, "gap", "normal"))
+
+    def test_peak_table_and_waits_by_wgate(self):
+        txt = "".join(line(T0 + i * 100, cmd=10.0, slot=30.0 if i < 2 else 0.0).rstrip("\n")
+                      + " cpu_s=%s away_s=- peak_mb=%d wgate=%s\n" % (5.0 * (i + 1), 100 * (i + 1), "full" if i < 2 else "-")
+                      for i in range(4))
+        txt += line(T0 + 900, slot=60.0)                                   # an old row: no wgate
+        rs = rows(txt)
+        pk = m.peaks(rs, T0 - 1, T0 + 1000)["dentall | npx tsc --noEmit"]
+        self.assertEqual((pk["n"], pk["peak_p50"], pk["peak_p90"]), (4, 300.0, 400.0))
+        self.assertAlmostEqual(pk["cores_p50"], 1.5)
+        self.assertEqual(m.wgates(rs, T0 - 1, T0 + 1000), {"full": {"n": 2, "slot_min": 1.0},
+                                                          "(none)": {"n": 1, "slot_min": 1.0}})
+
+    def test_eligible_idle_ignores_a_heavy_waiter_while_only_a_mini_is_idle(self):
+        """hp (takes heavy) full, the mini (light / normal only) online and idle: a waiting heavy job is raw
+        idle-while-waiting but not eligible; a waiting normal job is both. A worker at its knee top is no room."""
+        fleet = {"machines": [{"name": "hp", "roles": ["worker"], "max_slots": 2, "speed": 1.0},
+                              {"name": "mini", "roles": ["worker"], "max_slots": 2, "speed": 1.0,
+                               "classes": ["light", "normal"]}]}
+        hp = rows(line(T0 + 600, cmd=900.0, prep=0.0, run="a") + line(T0 + 600, cmd=900.0, prep=0.0, run="b"), "hp")
+        mini = rows(line(T0 - 300, cmd=10.0, run="m"), "mini")
+        lo, hi = T0 - 240, T0 + 360
+        for cls, elig in (("heavy", 0), ("normal", 10)):
+            waiter = rows(line(T0 + 700, cmd=10.0, prep=0.0, cls=cls, slot=900.0, run="w"), "hp")
+            tl = m.timeline(hp + mini + waiter, fleet, lo, hi)
+            self.assertEqual((tl["idle_while_waiting_min"], tl["eligible_idle_while_waiting_min"]), (10, elig), cls)
+        tl = m.timeline(hp + mini + waiter, fleet, lo, hi, {"mini": 0})
+        self.assertEqual(tl["eligible_idle_while_waiting_min"], 0)
+
     def test_same_command_slower_when_the_worker_is_full(self):
         txt, k = "", 0
         for i in range(4):                                # alone: 60 s each

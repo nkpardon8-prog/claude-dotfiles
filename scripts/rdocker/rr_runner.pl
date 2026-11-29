@@ -8,9 +8,11 @@
 #   "<len>\n" + <len> bytes of UTF-8 JSON header
 #       {nonce, repo_slug, wt12, sha, relcwd, argv[], env{}, deleted[], tar_len,
 #        stamps{dirs[], npm_args[]}, slots, wait_min, keep_containers_on_fail,
-#        optional env_files[], hb_timeout, slots_base, spare_min_free_pct, spare_max_load, spare_gap_s,
+#        optional env_files[], hb_timeout, slots_base, conc_max, spare_min_free_pct, spare_max_load, spare_gap_s,
 #        cls, need_gb, heavy_slots, outputs[], owner{id, name, client}, timeout_s, exit_grace,
 #        wait_every}
+#   conc_max: the worker's learned concurrency ceiling (rd_pool.apply_curve), applied like slots.cap after the
+#   share level scales `slots` (share_gate, cpu_share).
 #   cls=heavy + heavy_slots: a heavy job also holds one of $ROOT/slots/heavy-<i> (flock); heavy_slots is the
 #   fleet ceiling, lowered to what the live RAM holds (ram_heavy_cap) and then by the share level;
 #   need_gb: a slot is only taken while at least that much memory is available (re-checked here,
@@ -167,6 +169,8 @@ my $UUID = qr/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{1
 my ($run_id, $spool_fh, @kstat);      # spool lock (held by runner, then keeper); keeper's status lines
 my ($ctl_off, $killed, $touched) = (0, 0, 0);
 my $away;                             # runs.log away_s (keeper only; undef = no keeper)
+my $peak_mb;                          # runs.log peak_mb: the command's largest process (peak_end; undef = `-`)
+my $wgate;                            # runs.log wgate: what the slot wait last waited on (take_slot; undef = `-`)
 my $kill_sent = 0;                    # (follower) its client sent KILL: it drains to EXIT, no idle cutoff
 my $mirror_fh;                        # w/.<mirror>.lock: held while this run may touch the mirror   # <id>.ctl bytes read; KILL seen; last spool touch
 my $FOLLOW_STALL_S = 600;             # a follower whose client reads nothing this long gives up
@@ -259,12 +263,13 @@ sub main {
     $started = 1;
     $t_spawn = time;
     return detach($argv, \%env, $cwd) if defined $run_id;
-    my $c0 = child_cpu();
+    my ($c0, @r0) = (child_cpu(), rusage_children());
     my ($pid, $o_r, $e_r) = spawn($argv, \%env, $cwd, 'RELAY');
     status('STARTED');
     my $rc = supervise($pid, relay => [[$o_r, \*STDOUT], [$e_r, \*STDERR]],
                        grace => num_or($h{exit_grace}, 10), timeout => num_or($h{timeout_s}, 0));
     cpu_end($c0);
+    peak_end(\@r0);
     # the command called docker (the shim left its marker): the laptop never caches such a result
     status('DOCKER') if !$lost && -e "$tmp/docker.used";
     # the command's own exit code, the moment it ends (before cleanup): a link that dies after this
@@ -783,7 +788,7 @@ sub cpu_share {
     my $threads = logical_cpus() // return undef;
     my $c = $caps // caps_of(share_now());
     my $n = $c->{slots} || 1;
-    my $cap = slots_cap();
+    my $cap = min_defined(slots_cap(), conc_max());
     $n = $cap if defined $cap && $cap >= 1 && $cap < $n;
     my $share = int(($c->{cores} // $threads) / $n) || 1;
     $share < $threads ? $share : undef;
@@ -1037,7 +1042,8 @@ sub timeout_field {
 }
 
 # The slots, heavy slots and RAM cap the share level allows now (re-read on every pass of the slot wait:
-# a level change counts at once), the memory guard first. Sets $caps; -> (slots, base slots).
+# a level change counts at once), the memory guard first. Sets $caps; -> (slots, base slots, whether
+# slots.cap or conc_max lowered the slots).
 sub share_gate {
     my $sp = share_now();
     share_off() if $sp->{level} eq 'off';    # also switched off while we waited: move on now
@@ -1061,12 +1067,16 @@ sub share_gate {
         fail("$why: no heavy job here", 73);
     }
     my $n = $caps->{slots};
-    my $cap = slots_cap();
-    $n = $cap if defined $cap && $cap < $n;    # 0 = drained: wait (then 73) like a full mini
+    my $lim = min_defined(slots_cap(), conc_max());
+    my $capped = defined $lim && $lim < $n;
+    $n = $lim if $capped;    # slots.cap 0 = drained: wait (then 73) like a full mini
     my $base = defined $h{slots_base} && $h{slots_base} =~ /^\d+$/ && $h{slots_base} >= 1
         && $h{slots_base} < $n ? $h{slots_base} : $n;
-    ($n, $base);
+    ($n, $base, $capped);
 }
+# The header's conc_max (a positive whole number), else undef.
+sub conc_max { my $c = $h{conc_max}; defined $c && $c =~ /^\d{1,4}$/ && $c >= 1 ? $c + 0 : undef }
+sub min_defined { my ($m) = sort { $a <=> $b } grep { defined } @_; $m }
 
 # Spare slots grow one at a time (2026-11-25). load1 lags a burst by about a minute, so every run arriving
 # at once saw room and took a spare slot (nickmbp ran 8 jobs at load 31.8 on 18 threads). A spare index
@@ -1130,19 +1140,20 @@ sub take_slot {
     my ($said, @held);
     while (1) {
         $h{heavy_slots} = $heavy0;
-        my ($n, $base) = share_gate();
+        my ($n, $base, $capped) = share_gate();
         my $spare = $base < $n && spare_room();
         my $heavy_ok = take_heavy($dir);
         my $gate = $heavy_ok && mem_ok();
         if (!$gate && $heavy_fh) { close $heavy_fh; undef $heavy_fh }
         my @try = $gate ? (0 .. ($spare ? $n : $base) - 1) : ();
         @held = () if @try;
-        my $sg;    # spare_gate's answer, once this pass reaches the spare indexes (held over all of them)
+        my ($sg, $gapped);    # spare_gate's answer, once this pass reaches the spare indexes (held over all of them)
         for my $i (@try) {
             if ($i >= $base && !$sg) {
                 $sg = spare_gate($dir, $n, $deadline);
                 if (!$sg) {    # inside the growth gap with no refill left: no spare slot this pass
                     push @held, grep { slot_held("$dir/$_") } $i .. $n - 1;
+                    $gapped = 1;
                     last;
                 }
             }
@@ -1152,6 +1163,7 @@ sub take_slot {
             if ($got && $sg && !spare_recheck($dir, $n, $sg)) {    # over the refill limit after all
                 close $fh;                                         # give it back: no spare slot this pass
                 push @held, grep { slot_held("$dir/$_") } $i .. $n - 1;
+                $gapped = 1;
                 last;
             }
             if ($got) {
@@ -1174,6 +1186,8 @@ sub take_slot {
         }
         close $sg->{fh} if $sg && $sg->{fh};
         if ($heavy_fh) { close $heavy_fh; undef $heavy_fh }
+        $wgate = !$gate ? ($heavy_ok ? 'mem' : 'heavy') : $gapped ? 'gap' : $base < $n && !$spare ? 'spare'
+               : $capped ? 'cap' : 'full';
         $waitf //= join_waiters();
         if (!defined $said || time - $said >= $every) {
             $said = time;
@@ -1248,7 +1262,7 @@ sub end_node_probe {    # KILL the probe's whole group (descendants too) and rea
 # command's reaped descendants: POSIX times() right before and after its supervise, in the process that
 # supervises it (this runner, or the keeper of a detached run) - prepare steps are outside it; no subprocess.
 # A LOWER bound: what is never reaped here (orphans re-parented away, setsid children, Docker containers) is
-# not counted. Unreadable = `-`. (peak_mb: deferred to Phase 2 - live ps sampling removed.)
+# not counted. Unreadable = `-`.
 # (declared only: main() runs before any file-level assignment down here)
 my $cpu_s;
 sub child_cpu {
@@ -1260,6 +1274,37 @@ sub cpu_end {
     my ($c0) = @_;
     my $c1 = child_cpu();
     $cpu_s = $c1 - $c0 if defined $c0 && defined $c1 && $c1 >= $c0;
+}
+# getrusage(RUSAGE_CHILDREN) with no module: Perl has no binding, BSD::Resource is not on the workers.
+# -> (user + system s, ru_maxrss MB) or () on an unknown platform or a failed call. The number and the
+# struct are the kernel's, so they follow perl's own platform ($^O), never the RR_OS test override. Both
+# platforms start struct rusage with two struct timeval (darwin: 8-byte tv_sec + 4-byte tv_usec + 4 pad;
+# linux x86_64: two 8-byte fields - the usec fits the low half) and then a 64-bit ru_maxrss (darwin bytes,
+# linux KB). RR_RUSAGE_NR (RR_TEST=1) forces a wrong call: peak_end's times() check must catch it.
+sub rusage_children {
+    my $t = test_env('RR_RUSAGE_NR');
+    my $nr = defined $t ? ($t =~ /^\d{1,4}$/ ? $t + 0 : undef)
+           : $^O eq 'darwin' ? 117 : $^O eq 'linux' && (POSIX::uname())[4] eq 'x86_64' ? 98 : undef;
+    return () unless $nr;
+    my $b = "\0" x 256;
+    my $rc = eval { syscall($nr, -1, $b) };
+    return () unless defined $rc && $rc == 0;
+    my ($us, $uu, $ss, $su, $mx) = unpack 'q< l< x4 q< l< x4 q<', $b;
+    ($us + $uu / 1e6 + $ss + $su / 1e6, $^O eq 'darwin' ? $mx / 1048576 : $mx / 1024);
+}
+# runs.log peak_mb, after the command's supervise ($r0 = rusage_children() taken beside child_cpu before it).
+# maxrss over children is the largest single process, never a sum. The keeper is a fresh fork (zero child
+# usage), so it sees the command alone; the attached runner has the prepare's npm children in the max
+# already, so only a new max counts. `-` when the decoded CPU disagrees with times() (by more than 0.5 s and
+# 5 %: a wrong syscall number or layout), and after Docker or a pg lane (that memory is outside the tree).
+sub peak_end {
+    my ($r0) = @_;
+    my @r = rusage_children() or return;
+    my $c = child_cpu() // return;
+    my $d = abs($r[0] - $c);
+    return if !@$r0 || ($d > 0.5 && $d > 0.05 * $c);
+    return if -e "$tmp/docker.used" || $h{pg_lane};
+    $peak_mb = int $r[1] if $r[1] > $r0->[1];
 }
 
 sub run_cmd {    # internal tool; its stdout goes to $out (default: our stderr, never the command's stdout)
@@ -2215,11 +2260,12 @@ sub detach {
         open STDERR, '>&', $sp{err};      # our own notes ("rrun-runner: ...") go out with its stderr
         ($stdin_open, $last_hb, $touched, $away) = (0, time, time, 0);
         write_slot_files() if $who;      # the slot's pid is ours now
-        my $c0 = child_cpu();
+        my ($c0, @r0) = (child_cpu(), rusage_children());
         my ($pid, $o_r, $e_r) = spawn($argv, $env, $cwd, 'RELAY');
         my $rc = supervise($pid, relay => [[$o_r, $sp{out}], [$e_r, $sp{err}]],
                            grace => num_or($h{exit_grace}, 10), timeout => num_or($h{timeout_s}, 0));
         cpu_end($c0);
+        peak_end(\@r0);
         open STDERR, '>', '/dev/null';    # the spool is final: nothing after the result
         close $_ for values %sp;
         write_rc($rc);
@@ -2439,6 +2485,10 @@ sub finish {
 # spred_s, rd_pool.setup_base) - rd_pool's probe compares a cold prepare_s with it (ev.sover).
 # Then (2026-11-25) "cpu_s=<s|->": the command's measured CPU (a lower bound; see child_cpu above), `-` when
 # not measured. Then "away_s=<s|->": a detached run's seconds without a client (away_add), `-` without a keeper.
+# Then "peak_mb=<MB|->": the command's largest process (peak_end), `-` when not measured. Then
+# "wgate=full|spare|gap|heavy|mem|cap|-": what the slot wait last waited on (take_slot): every slot held,
+# no spare room (load / free memory), the spare growth gap, no heavy slot, need_gb not free, slots.cap /
+# conc_max; `-` when it never waited.
 # Truthful labels (2026-11-11; every reader - rd_pool's PROBE, rd-doctor, rd-steward, the reporter -
 # accepts them): before GO, a client that left is `abandoned-setup` (it gave up or was killed during
 # the prepare or the slot wait), or `moved` when it said MOVE first (a deliberate re-plan elsewhere);
@@ -2480,11 +2530,11 @@ sub log_fields {
     (my $owner = $owner_id // '-') =~ tr/ \t/__/;
     my $setup = $setup_kind // (defined $t_ready ? 'warm' : '-');
     my $lock_s = defined $h{lock_s} ? sprintf('%.1f', $h{lock_s}) : '-';
-    sprintf "\trun=%s owner=%s cls=%s wait_s=%.1f exit_reason=%s setup=%s pred_s=%s client=%s pv=%s node=%s lock_s=%s slot_s=%.1f spred_s=%s cpu_s=%s away_s=%s",
+    sprintf "\trun=%s owner=%s cls=%s wait_s=%.1f exit_reason=%s setup=%s pred_s=%s client=%s pv=%s node=%s lock_s=%s slot_s=%.1f spred_s=%s cpu_s=%s away_s=%s peak_mb=%s wgate=%s",
         $run_id // '-', $owner, $h{job_cls} // $h{cls} // '-', num_or($h{waited_s}, 0) + $slot_wait,
         exit_reason($rc), $setup, $h{pred_s} // '-', $h{client} // '-', $h{pool_version} // '-', $node_major // '-',
         $lock_s, $slot_wait, $h{spred_s} // '-', defined $cpu_s ? sprintf('%.1f', $cpu_s) : '-',
-        defined $away ? sprintf('%.1f', $away) : '-';
+        defined $away ? sprintf('%.1f', $away) : '-', $peak_mb // '-', $wgate // '-';
 }
 
 # Version guarantee (layer 2): $ROOT/pool_version holds the highest pool_version any client that ran

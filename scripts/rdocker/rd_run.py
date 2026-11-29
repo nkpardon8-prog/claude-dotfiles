@@ -3194,7 +3194,9 @@ def runner_frames(h, wt, argv, env, deps, tar, envs, deleted, job, pool, outputs
         header["repo_policy"] = policy
     if job.get("pg"):                # the run-local Postgres lane (rr_runner.pl pg_up)
         header["pg_lane"] = True
-    if pool:                     # pool-only gates (a lone host keeps the plain slot logic)
+    if cfg.get("rr_conc_max"):       # the worker's learned ceiling (rd_pool.apply_curve; slots_base above is its base)
+        header["conc_max"] = cfg["rr_conc_max"]
+    if pool or getattr(h, "entry", None):    # a fleet worker's gates, --host too (a bare host: the plain slot logic)
         header.update(cls=job["cls"], need_gb=job["need_gb"])
         header.update(rd_pool.heavy_fields(h))    # heavy_slots + mem_gb (rr_runner.pl ram_heavy_cap)
     header.update(extra)

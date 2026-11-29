@@ -43,12 +43,12 @@
         "worker"
       ],
       "speed": 1.52,
-      "max_slots": 6,
+      "max_slots": 8,
       "heavy_slots": 6,
       "mem_gb": 32,
       "enabled": true,
       "ts_key_expiry": "2027-05-09",
-      "history_since": 1794383982
+      "history_since": 1795921380
     },
     {
       "name": "nickmbp",

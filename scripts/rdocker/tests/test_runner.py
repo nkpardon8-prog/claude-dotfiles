@@ -31,6 +31,7 @@ WT = "0123456789ab"
 FAKE = r"""#!/bin/sh
 printf '%%s\n' "$(basename "$0") $*" >> '%(log)s'
 case "$(basename "$0") $1" in "npm ci"|"npx prisma") [ -n "$FAKE_NPM_FAIL" ] && { echo "npm ERR! boom" >&2; exit 3; } ;; esac
+case "$(basename "$0") $1" in "npm ci") [ -n "$FAKE_ALLOC_MB" ] && /usr/bin/perl -e '$x = "a" x ($ARGV[0] << 20)' "$FAKE_ALLOC_MB" ;; esac
 case "$(basename "$0") $1" in "npm ci") [ -n "$FAKE_BURN_CPU" ] && /usr/bin/perl -e '$t = (times)[0]; 1 while (times)[0] - $t < 1.5' ;; esac
 case "$(basename "$0") $1" in
   "npm ci")
@@ -65,6 +66,18 @@ exit 0
 
 # a command that burns ~1 s of CPU (runs.log cpu_s)
 DEMAND = "$t = (times)[0]; 1 while (times)[0] - $t < 1"
+# a command that holds about 200 MB for a second while it burns CPU (runs.log peak_mb)
+HOLD200 = "$x = 'a' x (200 << 20); $t = (times)[0]; 1 while (times)[0] - $t < 1"
+# a syscall that returns 0 and writes nothing: a wrong getrusage number / layout (RR_RUSAGE_NR)
+SYNC_NR = "36" if sys.platform == "darwin" else "162"
+
+
+def peak_of(line):
+    return re.search(r" peak_mb=(\S+) wgate=\S+$", line).group(1)
+
+
+def wgate_of(line):
+    return re.search(r" wgate=(\S+)$", line).group(1)
 
 
 def tar_of(members):
@@ -825,6 +838,24 @@ class RunnerTest(unittest.TestCase):
                              (threads, slots, cap))
             self.assertEqual(line.endswith(" [cpu_share=%s --maxWorkers]" % want), bool(want), line)
 
+    def test_conc_max_caps_slots_and_cpu_share(self):
+        """The header's conc_max (the learned ceiling) binds like slots.cap after the share level: with slots 8
+        and 3 held, no 4th slot (wgate cap); cpu_share divides the threads by 3. Not a number: ignored."""
+        cmd, _, _ = self.ran(["npx", "vitest", "run"], threads=18, slots=8, conc_max=3)
+        self.assertEqual(cmd, "npx vitest run --maxWorkers=6")
+        cmd, _, _ = self.ran(["npx", "vitest", "run"], threads=18, slots=8, conc_max="x")
+        self.assertEqual(cmd, "npx vitest run --maxWorkers=2")
+        slots = os.path.join(self.root, "slots")
+        os.makedirs(slots, exist_ok=True)
+        held = [open(os.path.join(slots, str(i)), "a") for i in range(3)]
+        self.addCleanup(lambda: [h.close() for h in held])
+        for h in held:
+            fcntl.flock(h, fcntl.LOCK_EX)
+        self.assertEqual(self.run_runner(["true"], slots=8, conc_max=3, wait_min=0.02).rc, 73)
+        self.assertEqual(wgate_of(self.runs_log()[-1]), "cap")
+        self.assertEqual(self.run_runner(["true"], slots=8, conc_max=4).rc, 0)
+
+
     def test_vitest_gets_max_workers_after_run_unless_the_caller_chose(self):
         cmd, _, line = self.ran(["npx", "vitest", "run", "src", "--bail", "--", "x"], slots=8)
         self.assertEqual(cmd, "npx vitest run --maxWorkers=2 src --bail -- x")
@@ -1226,11 +1257,11 @@ class RunnerTest(unittest.TestCase):
 
     def test_runs_log_measures_the_commands_cpu(self):
         """2026-11-25 runs.log tail `cpu_s=`: the command's reaped CPU (times() around its own supervise: the
-        prepare's 1.5 s npm ci is not in it); one that never ran has none. (peak_mb: deferred to Phase 2.)"""
+        prepare's 1.5 s npm ci is not in it); one that never ran has none."""
         r = self.run_runner(["/usr/bin/perl", "-e", DEMAND], env={"FAKE_BURN_CPU": "1"})
         self.assertEqual(r.rc, 0, r.err)
         self.assertIn("npm ci --no-audit --no-fund", " ".join(self.calls()))      # the prepare burned its 1.5 s
-        m = re.search(r" spred_s=\S+ cpu_s=([\d.]+) away_s=\S+$", self.runs_log()[-1])
+        m = re.search(r" spred_s=\S+ cpu_s=([\d.]+) away_s=\S+ peak_mb=\S+ wgate=\S+$", self.runs_log()[-1])
         self.assertTrue(m, self.runs_log()[-1])
         self.assertGreaterEqual(float(m.group(1)), 0.5)
         self.assertLess(float(m.group(1)), 2.2)                                     # prepare excluded
@@ -1238,7 +1269,57 @@ class RunnerTest(unittest.TestCase):
         with open(os.path.join(self.root, "slots", "0"), "a") as lk:
             fcntl.flock(lk, fcntl.LOCK_EX)
             self.assertEqual(self.run_runner(["true"], wait_min=0.01).rc, 73)
-        self.assertRegex(self.runs_log()[-1], r"outcome=busy .* cpu_s=- away_s=-$")
+        self.assertRegex(self.runs_log()[-1], r"outcome=busy .* cpu_s=- away_s=- peak_mb=- wgate=\S+$")
+
+    def test_runs_log_peak_mb_of_the_command_only(self):
+        """runs.log peak_mb: the command's largest process (getrusage children maxrss, checked against
+        times()); `-` when the prepare peaked higher (its npm children are already in the max), when the
+        decoded struct disagrees with times() (a wrong syscall number or layout), and after Docker."""
+        r = self.run_runner(["/usr/bin/perl", "-e", HOLD200])
+        self.assertEqual(r.rc, 0, r.err)
+        self.assertGreaterEqual(int(peak_of(self.runs_log()[-1])), 150, self.runs_log()[-1])
+        r = self.run_runner(["true"], env={"FAKE_ALLOC_MB": "300"})
+        self.assertEqual(r.rc, 0, r.err)
+        self.assertIn("npm ci --no-audit --no-fund", " ".join(self.calls()))
+        self.assertEqual(peak_of(self.runs_log()[-1]), "-")
+        r = self.run_runner(["/usr/bin/perl", "-e", HOLD200], env_extra=dict(RR_TEST="1", RR_RUSAGE_NR=SYNC_NR))
+        self.assertEqual(r.rc, 0, r.err)
+        self.assertEqual(peak_of(self.runs_log()[-1]), "-")
+        r = self.run_runner(["/bin/sh", "-c", "docker ps >/dev/null; exec /usr/bin/perl -e \"$HOLD\""],
+                            env={"HOLD": HOLD200})
+        self.assertEqual(r.rc, 0, r.err)
+        self.assertIn("%s DOCKER" % self.nonce, r.err)
+        self.assertEqual(peak_of(self.runs_log()[-1]), "-")
+
+    def test_runs_log_wgate_names_what_the_slot_wait_waited_on(self):
+        """runs.log wgate: the last reason the slot wait waited - full / spare / gap / heavy / mem / cap, `-`
+        with no wait."""
+        kw = self.spare_env()
+        slots = os.path.join(self.root, "slots")
+        self.assertEqual(self.run_runner(["true"], env_extra=kw).rc, 0)
+        self.assertEqual(wgate_of(self.runs_log()[-1]), "-")
+        with open(os.path.join(slots, "0"), "a") as lk:
+            fcntl.flock(lk, fcntl.LOCK_EX)
+            run = lambda **h: self.run_runner(["true"], wait_min=0.02, env_extra=kw, **h)  # noqa: E731
+            self.assertEqual(run(slots=1).rc, 73)
+            self.assertEqual(wgate_of(self.runs_log()[-1]), "full")
+            self.spare_stamp(1, 5)                                     # inside the growth gap, no refill left
+            self.assertEqual(run(slots=3, slots_base=1).rc, 73)
+            self.assertEqual(wgate_of(self.runs_log()[-1]), "gap")
+            busy = dict(kw, RR_PROC=self.meminfo(16 << 20))
+            wfile(os.path.join(busy["RR_PROC"], "loadavg"), "9.0 9.0 9.0 1/100 1\n")   # no spare room
+            self.assertEqual(self.run_runner(["true"], wait_min=0.02, slots=3, slots_base=1, env_extra=busy).rc, 73)
+            self.assertEqual(wgate_of(self.runs_log()[-1]), "spare")
+            self.assertEqual(run(slots=3, conc_max=1).rc, 73)
+            self.assertEqual(wgate_of(self.runs_log()[-1]), "cap")
+            self.assertEqual(run(slots=3, need_gb=60).rc, 73)
+            self.assertEqual(wgate_of(self.runs_log()[-1]), "mem")
+        with open(os.path.join(slots, "heavy-0"), "a") as hk:
+            fcntl.flock(hk, fcntl.LOCK_EX)
+            big = dict(RR_OS="linux", RR_TEST="1", RR_PROC=self.meminfo(64 << 20))
+            self.assertEqual(self.run_runner(["true"], wait_min=0.02, slots=2, heavy_slots=1, cls="heavy",
+                                             env_extra=big).rc, 73)
+            self.assertEqual(wgate_of(self.runs_log()[-1]), "heavy")
 
     def test_rr_proc_counts_only_under_the_test_harness(self):
         """Round-2/3: RR_PROC (a fake /proc) is honoured only with RR_TEST=1, so a worker's inherited
@@ -1977,7 +2058,7 @@ class DetachedRuns(RunnerTest):
         own = [ln for ln in r.err.splitlines() if ln.startswith(self.nonce)]
         self.assertEqual(own, [self.nonce + " ATTACHED", self.nonce + " EXIT 5"])
         line = self.runs_log()[-1]
-        self.assertRegex(line, r"outcome=rc=5 .*\trun=%s owner=- cls=- wait_s=\d+\.\d exit_reason=fail setup=\S+ pred_s=\S+ client=\S+ pv=\S+ node=20 lock_s=\S+ slot_s=[\d.]+ spred_s=\S+ cpu_s=\S+ away_s=\S+$" % rid)
+        self.assertRegex(line, r"outcome=rc=5 .*\trun=%s owner=- cls=- wait_s=\d+\.\d exit_reason=fail setup=\S+ pred_s=\S+ client=\S+ pv=\S+ node=20 lock_s=\S+ slot_s=[\d.]+ spred_s=\S+ cpu_s=\S+ away_s=\S+ peak_mb=\S+ wgate=\S+$" % rid)
         with open(os.path.join(self.root, "slots", "0")) as lk:
             fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)                      # slot released
         # the same run again after its end (another reattach): the rest from those offsets, then EXIT
@@ -2237,20 +2318,27 @@ class DetachedRuns(RunnerTest):
         open(go2, "w").close()
         self.until(lambda: os.path.exists(self.sp(rid, "end")), 20, "the keeper's end")
         self.until(lambda: rid in (self.runs_log() or [""])[-1], 15, "the run log")
-        away = float(re.search(r" away_s=([\d.]+)$", self.runs_log()[-1]).group(1))
+        away = float(re.search(r" away_s=([\d.]+) peak_mb=", self.runs_log()[-1]).group(1))
         self.assertGreaterEqual(away, 2.5)
         self.assertLess(away, 6)
         self.assertEqual(self.run_runner(["true"]).rc, 0)
-        self.assertRegex(self.runs_log()[-1], r" away_s=-$")      # no run_id: no keeper, nothing to count
+        self.assertRegex(self.runs_log()[-1], r" away_s=- peak_mb=")      # no run_id: no keeper, nothing to count
 
     def test_keeper_measures_the_commands_cpu(self):
         """A detached run's keeper supervises the command, so it takes the cpu_s reading."""
         p, rid, st, ts = self.start(["/usr/bin/perl", "-e", DEMAND])
         self.assertEqual(p.wait(60), 0, st["err"])
         self.until(lambda: "outcome=rc=0" in (self.runs_log() or [""])[-1], 15, "the run log")
-        m = re.search(r" cpu_s=([\d.]+) away_s=\S+$", self.runs_log()[-1])
+        m = re.search(r" cpu_s=([\d.]+) away_s=\S+ peak_mb=\S+ wgate=\S+$", self.runs_log()[-1])
         self.assertTrue(m, self.runs_log()[-1])
         self.assertGreaterEqual(float(m.group(1)), 0.5)
+
+    def test_keeper_logs_the_commands_peak_mb(self):
+        """A detached run's keeper is a fresh fork: its children's maxrss is the command's alone."""
+        p, rid, st, ts = self.start(["/usr/bin/perl", "-e", HOLD200])
+        self.assertEqual(p.wait(60), 0, st["err"])
+        self.until(lambda: "outcome=rc=0" in (self.runs_log() or [""])[-1], 15, "the run log")
+        self.assertGreaterEqual(int(peak_of(self.runs_log()[-1])), 150, self.runs_log()[-1])
 
     def test_kill_line_cancels_at_once_as_interrupted(self):
         ready = os.path.join(self.d, "ready")
@@ -2379,7 +2467,7 @@ class DetachedRuns(RunnerTest):
         line = self.runs_log()[-1]
         self.assertRegex(line, r"^\S+ repo=\S+ wt=\S+ sha=\S+ outcome=rc=0 prepare_s=\S+ cmd_s=\S+ "
                                r"argv=/bin/sh -c exit 0\trun=%s owner=session:abc-1 cls=heavy "
-                               r"wait_s=(\d+\.\d) exit_reason=pass setup=(warm|cold) pred_s=- client=- pv=- node=20 lock_s=\S+ slot_s=[\d.]+ spred_s=\S+ cpu_s=\S+ away_s=\S+$" % rid)
+                               r"wait_s=(\d+\.\d) exit_reason=pass setup=(warm|cold) pred_s=- client=- pv=- node=20 lock_s=\S+ slot_s=[\d.]+ spred_s=\S+ cpu_s=\S+ away_s=\S+ peak_mb=\S+ wgate=\S+$" % rid)
         self.assertGreaterEqual(float(re.search(r"wait_s=(\S+)", line).group(1)), 2.5)
         # rd_pool's probe (perl, as on a worker): the command's evidence without the v2 fields
         import rd_pool
@@ -2409,14 +2497,14 @@ class DetachedRuns(RunnerTest):
         node missing / unparseable, or the run never took a slot."""
         r = self.run_runner(["/bin/sh", "-c", "node -v"])
         self.assertEqual((r.rc, r.out), (0, "v20.0.0\n"), r.err)
-        self.assertRegex(self.runs_log()[-1], r"\trun=.* pv=- node=20 lock_s=\S+ slot_s=[\d.]+ spred_s=\S+ cpu_s=\S+ away_s=\S+$")
+        self.assertRegex(self.runs_log()[-1], r"\trun=.* pv=- node=20 lock_s=\S+ slot_s=[\d.]+ spred_s=\S+ cpu_s=\S+ away_s=\S+ peak_mb=\S+ wgate=\S+$")
         wfile(os.path.join(self.bin, "node"), "#!/bin/sh\necho not-a-version\n")
         r = self.run_runner(["/bin/sh", "-c", "exit 0"])
         self.assertEqual(r.rc, 0, r.err)
-        self.assertRegex(self.runs_log()[-1], r"exit_reason=pass .* node=- lock_s=\S+ slot_s=[\d.]+ spred_s=\S+ cpu_s=\S+ away_s=\S+$")
+        self.assertRegex(self.runs_log()[-1], r"exit_reason=pass .* node=- lock_s=\S+ slot_s=[\d.]+ spred_s=\S+ cpu_s=\S+ away_s=\S+ peak_mb=\S+ wgate=\S+$")
         r = self.run_runner(["/bin/sh", "-c", "exit 0"], cls="BAD")         # refused before any slot
         self.assertEqual(r.rc, 65, r.err)
-        self.assertRegex(self.runs_log()[-1], r"exit_reason=refused .* node=- lock_s=\S+ slot_s=[\d.]+ spred_s=\S+ cpu_s=\S+ away_s=\S+$")
+        self.assertRegex(self.runs_log()[-1], r"exit_reason=refused .* node=- lock_s=\S+ slot_s=[\d.]+ spred_s=\S+ cpu_s=\S+ away_s=\S+ peak_mb=\S+ wgate=\S+$")
 
     def hung_node(self):
         """A fake node that hangs with descendants: its own pid and two children's go to files."""
@@ -2450,7 +2538,7 @@ class DetachedRuns(RunnerTest):
         r = self.run_runner(["/bin/sh", "-c", "echo ran"], env_extra={"RR_NODE_V_S": "1"})
         self.assertEqual((r.rc, r.out), (0, "ran\n"), r.err)
         self.assertLess(time.monotonic() - t0, 30)
-        self.assertRegex(self.runs_log()[-1], r"exit_reason=pass .* node=- lock_s=\S+ slot_s=[\d.]+ spred_s=\S+ cpu_s=\S+ away_s=\S+$")
+        self.assertRegex(self.runs_log()[-1], r"exit_reason=pass .* node=- lock_s=\S+ slot_s=[\d.]+ spred_s=\S+ cpu_s=\S+ away_s=\S+ peak_mb=\S+ wgate=\S+$")
         self.assert_all_gone(pids)
 
     def test_a_signal_during_the_node_probe_leaves_nothing_behind(self):
@@ -2470,7 +2558,7 @@ class DetachedRuns(RunnerTest):
             self.skipTest("a node on the system PATH")
         r = self.run_runner(["/bin/sh", "-c", "echo ran"])
         self.assertEqual((r.rc, r.out), (0, "ran\n"), r.err)
-        self.assertRegex(self.runs_log()[-1], r"exit_reason=pass .* node=- lock_s=\S+ slot_s=[\d.]+ spred_s=\S+ cpu_s=\S+ away_s=\S+$")
+        self.assertRegex(self.runs_log()[-1], r"exit_reason=pass .* node=- lock_s=\S+ slot_s=[\d.]+ spred_s=\S+ cpu_s=\S+ away_s=\S+ peak_mb=\S+ wgate=\S+$")
 
     def test_norun_only_from_the_runners_signed_record_else_gone(self):
         # no record of the run at all (never here, or its spool was swept): it may have run -> GONE

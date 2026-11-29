@@ -293,6 +293,11 @@ class Version(unittest.TestCase):
         self.addCleanup(lambda: (rd_run.VERSION.clear(), rd_run.VERSION.update(self.saved)))
         rd_run.VERSION.update(started=False, tried=False, behind=0, why=None, unknown=False)
 
+    def test_pool_version_is_2(self):
+        """Learned concurrency (conc_max / slots_base from the curve) changes placement: older clients see
+        "behind" and autopull."""
+        self.assertEqual(rd_common.POOL_VERSION, 2)
+
     def test_a_newer_or_unknown_version_only_warns(self):
         # owner policy: never block or restart an agent's job; the 2-minute autopull updates the Mac
         newer = rd_common.POOL_VERSION + 1
@@ -375,7 +380,7 @@ class Version(unittest.TestCase):
             self.assertEqual(f.read().strip(), str(rd_common.POOL_VERSION))
         with open(os.path.join(t.home, "rr", "log", "runs.log")) as f:
             log = f.read()
-        self.assertRegex(log, r" pv=%d node=(\d+|-) lock_s=[\d.]+ slot_s=[\d.]+ spred_s=\S+ cpu_s=\S+ away_s=\S+\n" % rd_common.POOL_VERSION)
+        self.assertRegex(log, r" pv=%d node=(\d+|-) lock_s=[\d.]+ slot_s=[\d.]+ spred_s=\S+ cpu_s=\S+ away_s=\S+ peak_mb=\S+ wgate=\S+\n" % rd_common.POOL_VERSION)
         self.assertRegex(log, r" setup=warm pred_s=\S+ client=\S+ pv=")
         route = os.path.join(t.home, ".local", "state", "rdocker", "route.log")
         with open(route) as f:

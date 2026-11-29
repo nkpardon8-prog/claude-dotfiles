@@ -316,7 +316,8 @@ class Eta(unittest.TestCase):
 
     def test_an_overloaded_worker_is_held_off_not_piled_on(self):
         """2026-11-10: the WSL laptop (8 threads, 4 slots) reached load1 19 while still taking jobs.
-        load1 / ncpu >= 1.5 => busy (after every free worker), its run estimate x load/ncpu."""
+        load1 / ncpu >= 1.5 => busy (after every free worker), its run estimate x load/ncpu (with or
+        without rr_cont_aware: the learned curve only replaces it when it is worse)."""
         lap = probe(slots_cap=4, mem_mb=7000, ncpu=8, load=19.0)
         hp = probe(slots_cap=4, mem_mb=7000, ncpu=4, load=1.0)
         p, _ = self.plan([worker("laptop", 2.0), worker("hp", 0.5)], {"laptop": lap, "hp": hp}, job=VITEST)
@@ -326,6 +327,10 @@ class Eta(unittest.TestCase):
         self.assertEqual((a.state, a.queue_s), ("busy", 0.0))
         base = 60.0 / (2.0 * rd_pool.cpu_share(19.0, 8, "normal"))
         self.assertAlmostEqual(a.run_s, base * 19.0 / 8)                 # compute grows with the overload
+        self.cfg["rr_cont_aware"] = 0
+        p, _ = self.plan([worker("laptop", 2.0), worker("hp", 0.5)], {"laptop": lap, "hp": hp}, job=VITEST)
+        self.assertAlmostEqual(p.hosts[1].run_s, base * 19.0 / 8)
+        self.cfg["rr_cont_aware"] = 1
         self.assertIn("(overloaded: held off)", "\n".join(rd_pool.where_report(self.cfg, VITEST, p)))
         # just under the line: still free; the ratio is configurable, 0 = off
         p, _ = self.plan([worker("laptop", 2.0), worker("hp", 0.5)],
@@ -428,6 +433,31 @@ class QueueEstimate(unittest.TestCase):
         self.assertEqual(rd_pool.open_slots(h), 2)
         h.probe = {k: v for k, v in hp.items() if k != "mem_free_pct"}
         self.assertEqual(rd_pool.open_slots(h), 2)
+
+    def test_queue_estimate_follows_the_learned_base(self):
+        """A curve whose throughput keeps gaining up to 4 jobs: base 4, so with no spare room and 3 held the
+        worker is free (score sets the base first; the Mover re-plans and queue_wait reads the same host).
+        rr_cont_aware 0: the constant base 2, all held - it queues."""
+        cont = {"1": [5, 1.0], "2": [5, 1.0], "3": [5, 1.0], "4": [5, 1.0], "5": [5, 1.6]}
+        for aware, base, state in ((1, 4, "free"), (0, 2, "busy")):
+            h = rd_pool.Host("hp", {"rr_slots": 8, "rr_slots_base": 2, "rr_cont_aware": aware}, {"speed": 1.0})
+            h.probe, h.rtt = dict(probe(slots_cap=8, slots_busy=3, mem_free_pct=10),
+                                  ev=dict(ev(sig=[60.0] * 3, all=[50, 100.0]), cont=cont)), 0.0
+            rd_pool.score(h, VITEST, {})
+            self.assertEqual((rd_pool.slot_rule(h)[0], h.state), (base, state))
+            self.assertEqual(rd_pool.queue_wait(h, VITEST, ahead=0) == 0.0, state == "free")
+
+    def test_a_holder_past_the_learned_ceiling_counts_as_past_slots_cap(self):
+        """rr_conc_max 5 with slots 0-3 and 7 held: one free slot, as slots.cap 5 (the probe omits slot 7)."""
+        held = [[i, 10] for i in range(4)]
+        frees = []
+        for cap, cm, extra in ((8, 5, [[7, 10]]), (5, None, [])):
+            cfg = {"rr_slots_base": 3, **({"rr_conc_max": cm} if cm else {})}
+            h = rd_pool.Host("hp", cfg, {"speed": 1.0})
+            h.probe = dict(probe(slots_cap=cap, slots_busy=4 + len(extra), ncpu=16), ev=ev(all=[50, 100.0]),
+                           held=held + extra)
+            frees.append(rd_pool.slot_releases(h, VITEST)[0])
+        self.assertEqual(frees, [1, 1])
 
     def test_only_holders_of_open_slots_count(self):
         """probe `held` = [slot, age]: without spare room the runner tries slots 0-1 only. Free base slots

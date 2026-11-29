@@ -228,7 +228,15 @@ rc 130 / 137 / 143) with their job-hours by kind, cap kills (rc 124) beside them
 (route.log rc 130 / 143 on every host, incl. workers with no runs.log), and how many had an identical
 successor (same repo + argv, same owner session or any) arriving within 10 min: the job-hours a "join
 the in-flight identical run" feature could save. **Worker contention** - per worker, the same command's
-run time by the mean slots busy during it (<= 3 / 4-6 / 7+) and the median slowdown over the groups.
+run time by the mean slots busy during it (<= 3 / 4-6 / 7+) and the median slowdown over the groups,
+then the per-level curve the pool places by (the probe's `ev.cont`, one definition, pinned by test_pool)
+and its knee (`rd_pool.knee`: the learned base and ceiling `top`).
+
+Headline 3 prints **eligible** idle-while-waiting beside the raw count: only the minutes where some
+waiting job's class is taken (fleet `classes`; `heavy_slots` 0 takes no heavy job) by an online worker
+below its knee `top` (else `max_slots`). Two tables close the report: **peak memory by command**
+(runs.log `peak_mb` p50 / p90 and cores = `cpu_s` / `cmd_s` p50) and **slot waits by `wgate`** (what the
+runner last waited on; `(none)` = a row from before the field).
 
 **Waiting per job** (2026-11-25, headline 4; the pool-routing Phase 1 before / after): per rrun submitted,
 its slot waits (route.log `slot_s`) plus the waits of attempts that moved off a worker (that worker's

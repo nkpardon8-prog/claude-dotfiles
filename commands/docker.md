@@ -318,7 +318,7 @@ another way to get compute. `rrun --where <cmd>` shows which worker it would pic
   2026-11-11, a TAB and `run=<uuid> owner=<session:...|pid:...> cls=<class> wait_s=<s before the slot:
   client waits + slot wait> exit_reason=pass|fail|cap|stalled|lost|busy|refused|abandoned-setup|moved|warm
   setup=warm|clone|cold pred_s=<s> client=<sha> pv=<pool version> node=<node major the job ran, - if unknown>
-  lock_s=<s> slot_s=<s> spred_s=<s> cpu_s=<s> away_s=<s>`; `stalled` is reserved. `away_s` = a detached
+  lock_s=<s> slot_s=<s> spred_s=<s> cpu_s=<s> away_s=<s> peak_mb=<MB> wgate=<gate>`; `stalled` is reserved. `away_s` = a detached
   run's seconds without a client (every heartbeat gap past `rr_hb_timeout`, e.g. the laptop asleep; `-`
   for a run with no detached keeper). The two waits inside `wait_s`, apart (2026-11-13):
   `lock_s` = the client's wait for a worktree lane on its Mac (`-` from an older client), `slot_s` = the
@@ -328,8 +328,15 @@ another way to get compute. `rrun --where <cmd>` shows which worker it would pic
   acts on it yet): the command's CPU seconds (user + system of its reaped processes, POSIX times() around
   its own supervise in the runner or the detached run's keeper; no subprocess; the prepare is not in it),
   a LOWER bound: orphans, `setsid` children and Docker containers are not counted; `-` when not measured.
-  A peak-memory field (`peak_mb`) is deferred to Phase 2 (a live `ps` sampler was removed after three
-  review rounds; Phase 2 will use a non-blocking source such as /proc VmHWM or child rusage).
+  `peak_mb` (measured only - nothing acts on it yet): the command's largest single process (getrusage
+  RUSAGE_CHILDREN `ru_maxrss`, read with a raw syscall by the process that supervised the command - the
+  runner or the detached run's keeper; darwin and linux x86_64 only), never a sum of processes. `-` when the
+  decoded CPU disagrees with times() by more than 0.5 s and 5 % (a wrong syscall number or struct layout),
+  on another platform, after the command used Docker or a pg lane (that memory is outside the process
+  tree), and on an attached run whose prepare peaked higher (its npm children are already in the max).
+  `wgate` = what the slot wait last waited on: `full` (every open slot held), `spare` (spare slots exist but
+  the worker has no room: load or free memory), `gap` (the spare growth gap), `heavy` (no heavy slot),
+  `mem` (`need_gb` not free), `cap` (`slots.cap` or the learned `conc_max` binds); `-` = it never waited.
   **Truthful outcomes:** `lost rc=N` = a started command whose client never came back (no reattach);
   `abandoned-setup` = the client left during the prepare or slot wait; `moved` = it left to re-plan
   elsewhere; `warm` = a background prepare (`rdocker warm`). Rows before 2026-11-11 wrote a bare `lost`
@@ -416,8 +423,8 @@ another way to get compute. `rrun --where <cmd>` shows which worker it would pic
   waited: `rrun: waiting for this worktree: this worktree runs at most 3 rrun jobs at once (fleet.json
   wt_lanes); 3 running; waited 1 min (<argv> on hp, running 2 min, owner X, its cap ends it within 28
   min; ...); gives up after 30 min (exit 72)`. There is no queue: the first to poll a freed lane takes it,
-  and a writer can wait behind a stream of runs until its wait ends (exit 72). On a worker: always `rr_slots_base` (2)
-  runs, and up to `rr_slots` (6) while the mini has room (free memory % >= `rr_spare_min_free_pct` 25
+  and a writer can wait behind a stream of runs until its wait ends (exit 72). On a worker: always `rr_slots_base` (2;
+  in a pool the worker's **learned base**, below) runs, and up to `rr_slots` (6) while the mini has room (free memory % >= `rr_spare_min_free_pct` 25
   and 1-min load per CPU <= `rr_spare_max_load` 1.5, re-checked every 5 s). **Spare slots grow one at a
   time (2026-11-25):** load1 lags a burst by about a minute, so runs arriving together all saw room
   (nickmbp ran 8 jobs at load 31.8 on 18 threads). A spare slot is taken under the worker-wide flock
@@ -557,6 +564,8 @@ another way to get compute. `rrun --where <cmd>` shows which worker it would pic
   or unknown worker version never blocks or restarts a job: it runs, and rrun ends with one line:
   `rrun: this Mac's pool code is behind (vN < vM); it updates itself within 2 min` (or `a worker could
   not report its pool version; ran anyway`). Updating is layer 1's job: the 2-min dotfiles autopull.
+  Version 2 = learned concurrency: an older client still sends the constant base and no `conc_max`
+  (its runner admits by the older rule) until it updates.
 - **On the mini:** `~/rr` is 0700, excluded from Time Machine (`tmutil addexclusion`, once) and from
   Spotlight (`.metadata_never_index`).
 - **Timing:** every job's `route.log` line ends with a tab and its client-side start timings:
@@ -775,8 +784,9 @@ fleet.json) is used once it answers.
   `heavy_cap` (plus `heavy_ram_cap`, the RAM step alone, so `--where` says which one bit); the probe request
   carries the job's `need_gb`, so both count a larger job the same way. A heavy job sent where no heavy slot
   can exist is refused at once with 73 and the reason: `UNAVAIL heavy-slots` (fleet 0), `UNAVAIL ram-total`
-  ("this worker has N MB of RAM") or `UNAVAIL ram-cap` (the share level). Known gap (pre-existing, deferred):
-  `--host` and a one-worker fleet send no heavy fields, so there the runner applies no heavy cap at all. A worker that fails one is **not a candidate at all** for that
+  ("this worker has N MB of RAM") or `UNAVAIL ram-cap` (the share level). `--host` and a one-worker fleet
+  send the same `cls` / `need_gb` / heavy fields whenever the host has a fleet entry, so the runner's heavy
+  cap and memory gate hold there too; only a bare host with no fleet entry keeps the plain slot logic. A worker that fails one is **not a candidate at all** for that
   job: not ranked, not the wait host, no shard, no hedge. `rrun --where` lists it as `never <why>`.
   **SIGILL is measured too (2026-11-13), no field:** the probe reads each worker's x86-64 level (1-4)
   from its CPU flags (`/proc/cpuinfo`, macOS `sysctl machdep.cpu`; v2 = cx16 pni ssse3 sse4_1 sse4_2
@@ -811,8 +821,12 @@ fleet.json) is used once it answers.
     class default (`rr_job_cost_s`) / bench speed is the last resort. **Wild misses are fed back:** a run
     that took over `rr_miss_x` (5) x its `pred_s` and 30 s more (any outcome, a cap kill too; runs.log
     `pred_s` vs `cmd_s`, route.log `miss_x=`) lifts the estimate of that command to that run's time on
-    every worker (`(own+miss)` / `(pool+miss)`) until it has 3 runs there. Then divided by the CPU share
-    and memory factor seen now (the memory factor falls to 0.1 when free memory is barely the job's need).
+    every worker (`(own+miss)` / `(pool+miss)`) until it has 3 runs there. Then multiplied by ONE contention
+    factor and divided by the memory factor seen now (the memory factor falls to 0.1 when free memory is
+    barely the job's need): the larger of the learned slowdown at the concurrency the job would join
+    (min(busy + waiting + 1, the slot cap)) and 1 / (CPU share x memory factor, floored at 0.01), x load
+    / threads (at least 1) when load / threads is at least `rr_overload_ratio` - the worst source, never their product. `rr_cont_aware 0`: the second
+    term alone, its load factor only on a worker with a free slot, as before.
   - **ranked on a pessimistic run where it is uncertain:** a command with 3+ runs there ranks on its
     median; any other estimate ranks on it x 1.25 (`pool`), 1.5 (own 1-2 runs, `kind`, `pool-kind`) or 2
     (`kind-any`, `default`), so a guess never beats a measured worker by a hair. `rrun --where` shows
@@ -840,9 +854,22 @@ fleet.json) is used once it answers.
     refuse, nor hides a refill it would grant; any holder's end frees one, and the gap's end (then one
     per gap up to the cap) is an earliest growth time in the queue estimate. An older probe without the
     fields, a gap that is over, or `rr_spare_gap_s` 0: no gap. Shards and the `--where` `free`
-    column use the same count (free open slots less the runs waiting). hp's fleet slots are 6 (heavy: the
-    ceiling 6 since 2026-11-25, so its RAM decides - 2 at 24 GB, 3 at 32 GB) since 2026-11-24: at 7-8 concurrent jobs every job ran 1.89x slower than at <= 3, and 5 -> 8 slots added
-    ~15 % throughput for ~30 % more per-job time; its rd-tune `slots.cap` stays 8 (the lower one wins).
+    column use the same count (free open slots less the runs waiting). **Learned concurrency**
+    (`rr_cont_aware`, 1; 0 = the constant base and no ceiling, the probe then skips the curve): the probe
+    reads a per-worker contention curve from runs.log (`ev.cont`: each completed run of 5 s+ whose exact
+    command ran 3+ times there gets the mean slots held during it, rounded, and its time over that
+    command's median there; the last 2,000 such runs, the 14-day window). A level counts with 5+ runs; the
+    fit is monotone (more jobs never faster), linear between levels, proportional past the last (no more
+    throughput). From throughput n / slowdown(n) over 1 .. fleet `max_slots`: **base** = the last n still
+    gaining `rr_knee_gain` (10 %) over n - 1 (clamped to 2 .. max_slots) and **top** = the largest n within
+    90 % of the best. They become the header's `slots_base` and `conc_max`; the runner applies `conc_max`
+    like `slots.cap`, after the share level, to the slot count and the CPU share (slot indexes, as `slots.cap`:
+    a lowered ceiling takes full effect as the jobs above it finish; placement ignores holders past it,
+    as the probe omits those past `slots.cap`). Between base and top the
+    spare rule (load, free memory, growth gap) still decides - which is also how a worker gets explored
+    again once its high-n rows age out. No curve = the constant base and `max_slots`. hp's fleet slots are
+    8 (its learned `top` is the contention cap now; heavy: the ceiling 6, so its RAM decides - 2 at 24 GB,
+    3 at 32 GB), and its `history_since` drops the rows from before its 2026-11-28 fstrim fix.
     Each holder holds
     its slot for its command's median **hold** there (prepare + command; probe `jobs[].hmed`, else the
     command median, else the worker's typical hold `ev.hold`) x `rr_queue_overrun_x` (1.3), minus how
@@ -879,7 +906,8 @@ fleet.json) is used once it answers.
   and `pick: hp (earliest finish ~3m: queues there about 50s behind 2 waiting, then runs; ...)`.
 - **Overloaded workers are held off.** A worker whose 1-min load per CPU thread is at least 1.5 at probe
   time (`rr_overload_ratio`, 0 = off) counts as busy even with a free slot, and its compute estimate is
-  multiplied by load/threads: it gets a job only when it would still finish first (2026-11-10: the WSL
+  multiplied by load/threads (the contention factor's load term; the learned curve replaces it only when
+  worse): it gets a job only when it would still finish first (2026-11-10: the WSL
   laptop, 8 threads, reached load 19). `rrun --where` marks it `(overloaded: held off)`.
 - **Test jobs get a fair CPU share.** The runner caps each vitest/jest job (each shard too) at max(1, cores / slots) workers (cores = the threads the worker's share level allows, all of them without a switch; slots = as the level allows them), using `--maxWorkers=N` for `vitest run` / `jest`, or `VITEST_MAX_WORKERS/_THREADS/_FORKS` for an `npm test`/`npm run` script that is one plain vitest command. It skips the cap when you set a worker/pool flag or those env vars yourself, or when a vitest/jest config in the cwd names a limit (e.g. `fileParallelism: false`), and for an npm script running jest. Capped runs end with `[cpu_share=N ...]` in `runs.log`, and the cache key is unchanged.
 - **Vitest shards (default on).** `vitest run` with no file arguments (or only dirs / globs) and 2+

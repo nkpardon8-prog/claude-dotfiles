@@ -90,6 +90,15 @@ and the slowdown 4-6 vs <= 3 and 7+ vs <= 3 where both buckets have >= CONT_MIN 
 headline is the median slowdown over those groups. An estimate: cmd_s runs to the runner's final log
 line (cleanup included) and the group key is norm_cmd (file arguments dropped), so one group can mix a
 few different test files.
+Per worker also the per-level curve the pool places by (rd_pool probe ev.cont, the same definition:
+level = the rounded mean slots busy, ratio = cmd_s over that exact command's median there) and its knee
+(rd_pool.knee over 1 .. max_slots: the learned base slots and ceiling `top`).
+
+Eligible idle-while-waiting: of the idle-while-waiting minutes, those where some waiting job's class
+is taken (fleet classes; heavy_slots 0 takes no heavy job) by an online worker holding fewer than its
+knee top (else max_slots) - idle capacity the job could really have used. Peak table: per repo +
+norm_cmd, runs.log peak_mb p50 / p90 and cores (cpu_s / cmd_s) p50. Waits by wgate: the slot waits
+(slot_s > 0) by what the runner last waited on (`(none)`: a row from before the field).
 """
 import argparse
 import bisect
@@ -103,6 +112,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, ".."))
 import rd_logcache  # noqa: E402  (stdlib only)
+import rd_pool  # noqa: E402  (the contention curve's constants and knee: one definition with the probe)
 
 FLEET = os.path.join(HERE, "..", "fleet.json")
 CLASSES = ("light", "normal", "heavy", "db", "build")
@@ -171,7 +181,8 @@ def parse_runs(text, worker):
                      "lock": num(kv.get("lock_s"), 0.0), "pred": num(kv.get("pred_s")),
                      "spred": num(kv.get("spred_s")), "started": bool(STARTED.match(out)),
                      "run": kv.get("run"), "owner": kv.get("owner"), "rev": kv.get("client"),
-                     "wait": num(kv.get("wait_s")), "has_slot": "slot_s" in kv})
+                     "wait": num(kv.get("wait_s")), "has_slot": "slot_s" in kv,
+                     "peak": num(kv.get("peak_mb")), "cpu": num(kv.get("cpu_s")), "wgate": kv.get("wgate")})
     return rows
 
 
@@ -326,8 +337,17 @@ def online(idx, t):
     return k >= 0 and ok[k] > refused[j]
 
 
-def timeline(runs, fleet, lo, hi):
+def takes(m, cls):
+    """A fleet entry takes jobs of this class (classes; heavy_slots 0 = no heavy job)."""
+    cs = m.get("classes")
+    if isinstance(cs, list) and cls not in cs:
+        return False
+    return not (cls == "heavy" and m.get("heavy_slots") == 0)
+
+
+def timeline(runs, fleet, lo, hi, tops=None):
     ms = {m["name"]: m for m in fleet["machines"] if "worker" in (m.get("roles") or []) and m.get("enabled", True)}
+    tops = tops or {}
     byw = {}
     for r in runs:
         if r["w"] in ms:
@@ -340,12 +360,13 @@ def timeline(runs, fleet, lo, hi):
                 busy_iv[w].append((b0, r["end"]))
             q = r["slot"] + r["lock"]
             if q > 0 and r["out"] != "warm":
-                wait_iv.append((b0 - q, b0))
+                wait_iv.append((b0 - q, b0, r["cls"]))
     mins = []
     t = lo + 30.0
     while t < hi:
         cap = used = 0.0
         slots_idle = 0
+        room = []                                               # online workers below their knee top
         for w, m in ms.items():
             n, sp = m.get("max_slots", 1), float(m.get("speed", 1.0))
             b = min(n, sum(1 for a, z in busy_iv[w] if a <= t < z))
@@ -354,15 +375,19 @@ def timeline(runs, fleet, lo, hi):
             cap += n * sp
             used += b * sp
             slots_idle += n - b
-        back = sum(1 for a, z in wait_iv if a <= t < z)
-        mins.append((used / cap if cap else None, back, cap - used, slots_idle))
+            if b < min(n, tops.get(w, n)):
+                room.append(m)
+        waits = [c for a, z, c in wait_iv if a <= t < z]
+        elig = any(takes(m, c) for c in set(waits) for m in room)
+        mins.append((used / cap if cap else None, len(waits), cap - used, slots_idle, elig))
         t += 60.0
-    util = [u for u, _, _, _ in mins if u is not None]
+    util = [x[0] for x in mins if x[0] is not None]
     bad = [x for x in mins if x[0] is not None and x[1] >= 1 and x[0] < UTIL_IDLE]
+    backs = [x[1] for x in mins]
     return {"minutes": len(mins), "util_p50": pct(util, 0.5), "util_p90": pct(util, 0.9),
-            "backlog_p50": pct([b for _, b, _, _ in mins], 0.5), "backlog_p90": pct([b for _, b, _, _ in mins], 0.9),
-            "backlog_max": max([b for _, b, _, _ in mins] or [0]),
-            "idle_while_waiting_min": len(bad), "idle_weighted_slot_min": sum(x[2] for x in bad),
+            "backlog_p50": pct(backs, 0.5), "backlog_p90": pct(backs, 0.9), "backlog_max": max(backs or [0]),
+            "idle_while_waiting_min": len(bad), "eligible_idle_while_waiting_min": sum(1 for x in bad if x[4]),
+            "idle_weighted_slot_min": sum(x[2] for x in bad),
             "idle_slot_min": sum(x[3] for x in bad),
             "util_in_those_p50": pct([x[0] for x in bad], 0.5), "backlog_in_those_p50": pct([x[1] for x in bad], 0.5),
             "speed": {w: m.get("speed", 1.0) for w, m in ms.items()}}
@@ -533,14 +558,36 @@ def busy_integral(rows):
     return lambda x, y: at(y) - at(x)
 
 
-def contention(runs, lo, hi):
-    """Per worker: run time of the same command by mean slots busy during the run (module doc)."""
+def cont_curve(rs, f, lo, hi):
+    """One worker's rows -> {level: [runs, median ratio]}: rd_pool's probe ev.cont (module doc), the same rule."""
+    q = [r for r in rs if r["out"] in ("rc=0", "rc=1") and lo <= r["end"] <= hi
+         and r["cmd"] >= rd_pool.CONT_RUN_MIN_S][-rd_pool.CONT_ROWS:]
+    by = {}
+    for r in q:
+        by.setdefault((r["repo"], r["argv"]), []).append(r["cmd"])
+    mk = {k: med(v) for k, v in by.items() if len(v) >= rd_pool.CONT_KEY_MIN}
+    lev = {}
+    for r in q:
+        m = mk.get((r["repo"], r["argv"]))
+        if m:
+            n = int(f(r["end"] - r["cmd"], r["end"]) / r["cmd"] + 0.5)
+            lev.setdefault(max(1, n), []).append(r["cmd"] / m)
+    return {n: [len(v), med(v)] for n, v in sorted(lev.items())}
+
+
+def contention(runs, lo, hi, fleet=None):
+    """Per worker: run time of the same command by mean slots busy during the run, the per-level curve and
+    its knee (module doc)."""
     byw = {}
     for r in runs:
         byw.setdefault(r["w"], []).append(r)
+    slots = {m["name"]: m.get("max_slots", 1) for m in (fleet or {}).get("machines", [])}
     out = {}
     for w, rs in sorted(byw.items()):
         f = busy_integral(rs)
+        curve = cont_curve(rs, f, lo, hi)
+        pts = rd_pool.cont_points(curve)
+        kn = rd_pool.knee(lambda n: rd_pool.curve_slowdown(pts, n), slots.get(w, max(curve or [1]))) if pts else None
         g = {}
         for r in rs:
             if r["out"] not in ("rc=0", "rc=1") or not lo <= r["end"] <= hi or r["cmd"] < CONT_RUN_MIN_S:
@@ -557,11 +604,34 @@ def contention(runs, lo, hi):
             res[k] = {"n": n, "buckets": {lab: {"n": len(v), "p50": med(v)} for lab, v in bs.items()},
                       "slow_mid": p50["4-6"] / p50["<=3"] if "4-6" in p50 and p50["<=3"] else None,
                       "slow_top": p50["7+"] / p50["<=3"] if "7+" in p50 and p50["<=3"] else None}
-        if res:
+        if res or curve:
             mids = [v["slow_mid"] for v in res.values() if v["slow_mid"]]
             tops = [v["slow_top"] for v in res.values() if v["slow_top"]]
             out[w] = {"groups": res, "slow_mid_med": med(mids), "slow_mid_groups": len(mids),
-                      "slow_top_med": med(tops), "slow_top_groups": len(tops)}
+                      "slow_top_med": med(tops), "slow_top_groups": len(tops), "curve": curve,
+                      "knee": list(kn) if kn else None}
+    return out
+
+
+def peaks(runs, lo, hi):
+    """Per repo + norm_cmd: peak_mb p50 / p90 and cores (cpu_s / cmd_s) p50 of the completed runs (module doc)."""
+    g = {}
+    for r in runs:
+        if r["out"] in ("rc=0", "rc=1") and lo <= r["end"] <= hi and r["peak"] is not None:
+            g.setdefault("%s | %s" % (r["repo"].split(".")[0], norm_cmd(r["argv"])), []).append(r)
+    return {k: {"n": len(xs), "peak_p50": pct([r["peak"] for r in xs], 0.5), "peak_p90": pct([r["peak"] for r in xs], 0.9),
+                "cores_p50": pct([r["cpu"] / r["cmd"] for r in xs if r["cpu"] is not None and r["cmd"] > 0], 0.5)}
+            for k, xs in g.items()}
+
+
+def wgates(runs, lo, hi):
+    """Slot waits (slot_s > 0) by runs.log wgate: {gate: {n, slot_min}}."""
+    out = {}
+    for r in runs:
+        if lo <= r["end"] <= hi and r["slot"] > 0:
+            v = out.setdefault(r["wgate"] or "(none)", {"n": 0, "slot_min": 0.0})
+            v["n"] += 1
+            v["slot_min"] += r["slot"] / 60.0
     return out
 
 
@@ -635,7 +705,10 @@ def main():
     out["headline"] = {"jobs_per_hour": len(started) / max(1e-9, (hi - lo) / 3600.0), "jobs": len(started),
                        "time_mean_s": sum(walls) / len(walls) if walls else None, "time_median_s": med(walls),
                        "rrun_n": len(walls)}
-    out["wasted"] = timeline(runs, fleet, lo, hi)
+    out["contention"] = contention(runs, lo, hi, fleet)
+    out["wasted"] = timeline(runs, fleet, lo, hi, {w: v["knee"][1] for w, v in out["contention"].items() if v["knee"]})
+    out["peak"] = peaks(runs, lo, hi)
+    out["wgate"] = wgates(runs, lo, hi)
     out["waiting"] = waiting(route, runs, lo, hi, a.client_sha)
     out["client_sha"] = a.client_sha
     out["groups"] = groups(route)
@@ -648,7 +721,6 @@ def main():
             "by_worker": {w: sum(1 for x in res if x["w"] == w) for w in sorted({x["w"] for x in res})},
             "by_class": {c: sum(1 for x in res if x["j"]["cls"] == c) for c in sorted({x["j"]["cls"] for x in res})}}
     out["interrupted"] = interrupted(runs, route, lo, hi)
-    out["contention"] = contention(runs, lo, hi)
     if a.save:
         with open(a.save, "w") as f:
             json.dump(out, f, indent=1, sort_keys=True)
@@ -668,9 +740,11 @@ def main():
     print("2. TIME PER JOB, submit to finish: average %s, median %s  (%d rrun jobs)%s" % (
         mmss(hd["time_mean_s"]), mmss(hd["time_median_s"]), hd["rrun_n"],
         "   (before: average %s, median %s)" % (mmss(ph.get("time_mean_s")), mmss(ph.get("time_median_s"))) if prev else ""))
-    print("3. IDLE-WHILE-WAITING: %d min, %s weighted slot-min idle%s" % (
-        wa["idle_while_waiting_min"], fs(wa["idle_weighted_slot_min"]),
-        "   (before: %s min, %s)" % (pw.get("idle_while_waiting_min"), fs(pw.get("idle_weighted_slot_min"))) if prev else ""))
+    print("3. IDLE-WHILE-WAITING: eligible %d min (raw %d min, %s weighted slot-min idle)%s" % (
+        wa["eligible_idle_while_waiting_min"], wa["idle_while_waiting_min"], fs(wa["idle_weighted_slot_min"]),
+        "   (before: eligible %s min, raw %s min, %s)" % (
+            pw.get("eligible_idle_while_waiting_min", "-"), pw.get("idle_while_waiting_min"),
+            fs(pw.get("idle_weighted_slot_min"))) if prev else ""))
     wt, pwt = out["waiting"], (prev or {}).get("waiting") or {}
     print("4. WAITING PER JOB: %s min (%d jobs; slot waits %s min + waits before a move %s min)%s" % (
         fs(wt["wait_min_per_job"]), wt["jobs"], fs(wt["slot_min"]), fs(wt["moved_wait_min"]),
@@ -732,6 +806,15 @@ def main():
                   v["veto_blocked_wins"], fs(v["saved_s"]), v["by_worker"], v["by_class"]))
     print_interrupted(out["interrupted"])
     print_contention(out["contention"])
+    print("\npeak memory by command (runs.log peak_mb: the largest process; cores = cpu_s / cmd_s)")
+    print("| repo | command | n | peak_mb p50 / p90 | cores p50 |")
+    print("|---|---|---|---|---|")
+    for k, v in sorted(out["peak"].items(), key=lambda kv: -kv[1]["n"])[:20]:
+        repo, cmd = k.split(" | ", 1)
+        print("| %s | `%s` | %d | %s / %s | %s |" % (repo, cmd, v["n"], fs(v["peak_p50"]), fs(v["peak_p90"]),
+                                                    "-" if v["cores_p50"] is None else "%.2f" % v["cores_p50"]))
+    print("\nslot waits by wgate: " + (", ".join("%s %d (%s min)" % (k, v["n"], fs(v["slot_min"]))
+                                              for k, v in sorted(out["wgate"].items(), key=lambda kv: -kv[1]["n"])) or "none"))
 
 
 def ago(s):
@@ -798,6 +881,10 @@ def print_contention(c):
                 if lab in g["buckets"] else "-"  # noqa: E731
             print("| %s | `%s` | %d | %s | %s | %s | %s |" % (repo, cmd, g["n"], cell("<=3"), cell("4-6"), cell("7+"),
                                                        "-" if g["slow_top"] is None else "%.2fx" % g["slow_top"]))
+        if v.get("curve"):
+            print("%s curve (level: runs, slowdown): %s; knee base %s top %s" % (
+                w, ", ".join("%s: %d, %.2fx" % (n, x[0], x[1]) for n, x in sorted(v["curve"].items())),
+                *(v["knee"] or ("-", "-"))))
 
 
 if __name__ == "__main__":

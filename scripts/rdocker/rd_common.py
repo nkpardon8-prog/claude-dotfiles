@@ -58,7 +58,7 @@ RRUN_STATE = os.path.join(STATE_DIR, "rrun.json")  # last rrun result + runs in 
 # change the workers' other clients must not keep writing). A job's runner raises the worker's
 # ~/rr/pool_version to this; a client that finds a higher one there (PROBE) updates its dotfiles
 # (git pull --ff-only) and re-executes itself once before running anything (rd_run.check_version).
-POOL_VERSION = 1
+POOL_VERSION = 2
 # rrun-<wt12>.lock (+ rrun-<wt12>.<k>.lock) in STATE_DIR: the worktree lanes - at most fleet.json wt_lanes
 # rrun runs of one laptop worktree at once; rrun-<wt12>.gate: shared by every pool run, exclusive for a run
 # that writes into the worktree (rd_run.take_wt_lanes);
@@ -127,6 +127,9 @@ DEFAULTS = {
     "rr_spare_min_free_pct": 25,       #    free memory % (kern.memorystatus_level) at least this
     "rr_spare_max_load": 1.5,          #    and 1-min load per CPU at most this
     "rr_spare_gap_s": 60,              #    and one more spare slot per this many s at most (0 = off; refills free)
+    "rr_cont_aware": 1,                # pool: learn each worker's base slots + ceiling and price contention
+                                       #   from its runs.log (rd_pool slowdown / knee); 0 = the constant base
+    "rr_knee_gain": 0.10,              #   base = the last job count still adding this much throughput
     "rr_reconnect_wait_min": 10,       # mini unreachable before the command started: wait this long
                                        # for it to come back before running on the laptop instead
     "rr_wait_min": 30,                 # give up waiting for a free mini slot after this
