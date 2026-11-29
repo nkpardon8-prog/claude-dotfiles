@@ -45,7 +45,7 @@ When in doubt, fan out: a redundant explorer costs minutes, a memory-built plan 
 ### The fan-out (all calls in one message)
 
 - **`codebase-explorer` #1 - files, patterns, conventions** for the feature itself: where this kind of thing already lives, what the house pattern is, what the plan must follow.
-- **`codebase-explorer` #2 - integration points + prior art**: callers, wiring, config/registration surfaces, and the nearest adjacent feature that already solved a similar problem.
+- **Codex Terra research pass - integration points + prior art**: callers, wiring, config/registration surfaces, and the nearest adjacent feature that already solved a similar problem. It costs no Claude tokens. Write the prompt to a temp file and run `bash ~/.claude-dotfiles/scripts/codex-research.sh "$PROMPT" "$OUT" "$(pwd)"` in the foreground of a Bash call made with `run_in_background: true` (same message as the explorer); read `"$OUT"` from its last report block. If `"$OUT.status"` is not `ok` or Codex refuses, spawn `codebase-explorer` #2 with this same brief instead, and say so in the plan.
 - **`researcher` - ONLY if external libraries/docs are involved**: library documentation (with specific URLs), version quirks, published implementation examples. Omit this call entirely when the work is in-repo only.
 
 Every research prompt MUST:
@@ -323,7 +323,7 @@ Plan finalized! To implement, run:
 
 ## Roadmap mode (`--roadmap`)
 
-Runs at mission start, at every part boundary, and once when a part goes over budget (the re-plan). Inputs: the goal (the mission PLAN zone), the Step 1 explorer fan-out (both `codebase-explorer` calls), `<root>/.mission-escaped.md`, per-part metrics so far, the latest planted-bug result. It assigns a recipe per part; it never merges, splits or reorders parts.
+Runs at mission start, at every part boundary, and once when a part goes over budget (the re-plan). Inputs: the goal (the mission PLAN zone), the Step 1 research fan-out (the `codebase-explorer` and the Codex Terra pass), `<root>/.mission-escaped.md`, per-part metrics so far, the latest planted-bug result. It assigns a recipe per part; it never merges, splits or reorders parts.
 
 | Tier | Typical scope | plan= | review= | budget= (min) | live= |
 |---|---|---|---|---|---|
