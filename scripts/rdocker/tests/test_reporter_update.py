@@ -80,15 +80,15 @@ class Behind(unittest.TestCase):
             "ethanair": {"status": "unreachable"}})
         self.assertEqual(s, "%s: hp, local; 9.0.0: mini-a; none: airm4; unreachable: ethanair" % WANT)
 
-    def test_due_hourly_from_the_state_ts(self):
+    def test_update_due_hourly_from_the_state_ts(self):
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d, True)
         p = os.path.join(d, "s.json")
-        self.assertTrue(rd_reporter.due(1000.0, p))
+        self.assertTrue(rd_reporter.update_due(1000.0, p))
         rd_common.save_json(p, {"ts": 1000.0})
-        self.assertFalse(rd_reporter.due(1000.0 + rd_reporter.EVERY_S - 1, p))
-        self.assertTrue(rd_reporter.due(1000.0 + rd_reporter.EVERY_S, p))
-        self.assertTrue(rd_reporter.due(999.0 - 5, p))        # clock went back: never stuck
+        self.assertFalse(rd_reporter.update_due(1000.0 + rd_reporter.EVERY_S - 1, p))
+        self.assertTrue(rd_reporter.update_due(1000.0 + rd_reporter.EVERY_S, p))
+        self.assertTrue(rd_reporter.update_due(999.0 - 5, p))        # clock went back: never stuck
 
 
 class UpdateAll(unittest.TestCase):
@@ -175,7 +175,7 @@ class RemoteScript(unittest.TestCase):
     def remote(self, *args):
         with open(rd_reporter.SRC, "rb") as f:
             data = f.read()
-        env = {"HOME": self.home, "PATH": rdmods.safe_path(os.path.dirname(NODE))}
+        env = rdmods.child_env(self.home, os.path.dirname(NODE))
         return subprocess.run(["sh", "-c", rd_reporter.REMOTE_SH, "rdr", *args], input=data, capture_output=True,
                               env=env, timeout=120)
 

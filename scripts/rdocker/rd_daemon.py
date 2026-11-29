@@ -452,7 +452,7 @@ def daemon():
                 spawn_job("janitor-run", jobs)
             prune_fallback_pins(cfg)
             # fleet reporters -> this dotfiles VERSION (here + every worker over ssh), hourly by its state ts
-            if rd_reporter.due(time.time()):
+            if rd_reporter.update_due(time.time()):
                 spawn_job("reporter-update", jobs)
             # laptop janitor (stamped throwaways only): whatever the mini's health, only while
             # Docker Desktop runs - never starts it

@@ -1205,7 +1205,8 @@ When it declines, it raises an attention item instead.
 **Attention items (walk-away).** Conditions a human must act on are kept in
 `~/.local/state/rdocker/attention.json` while they hold and cleared when they resolve: engine
 unresponsive but not restarted (and why), no Colima profile, start failed, restart rate-limited / lock
-lost / failed, `restart_pending` older than 24 h, janitor error, docker-CLI flag drift. `rdocker status`
+lost / failed, `restart_pending` older than 24 h, janitor error, docker-CLI flag drift, a fleet reporter behind
+the dotfiles version (`reporter-outdated`, below). `rdocker status`
 shows each as a `WARN` row; every `docker` call prints **one stderr line per item at most once per
 hour**: `rdocker: needs attention: <msg> (run rdocker status)` — never on stdout, exit code unchanged.
 
@@ -1213,6 +1214,25 @@ hour**: `rdocker: needs attention: <msg> (run rdocker status)` — never on stdo
 (`rd_args.SPECS`) and refuses flags it doesn't know. Once a day the forwarder (and every
 `rdocker doctor`) diffs the laptop docker CLI's `--help` against them; new flags raise
 `docker CLI has N flag(s) rdocker doesn't know: … - add them to rd_args.SPECS`.
+
+**Fleet reporter updates.** Every machine's dashboard reporter (`~/.local/share/rdocker/reporter/rd-reporter.mjs`)
+follows `reporter/rd-reporter.mjs`'s `VERSION` in these dotfiles; nothing is hand-copied. Once an hour the forwarder
+spawns `rdocker reporter-update` (`rd_reporter.py`; due by `reporter-update.json`'s `ts`, so a reload does not re-run
+it), which only carries the file - from the dotfiles, never a URL: this Mac runs
+`node <dotfiles>/reporter/rd-reporter.mjs --install-self`, and each enabled pool worker gets it over `ssh <alias>` on
+stdin (staged in the worker user's private `~/.local/state/rdocker/reporter-stage`, then `--install-self --others`
+there). The installer is the new file itself: the installed `VERSION` must be older (never a downgrade), at most one
+attempt an hour per machine user (`~/.local/state/rdocker/reporter-install.json`, shared by every agent Mac),
+`node --check` + `--version` before the swap, atomic swap (temp, fsync, rename) keeping one `rd-reporter.mjs.bak`,
+restart (Linux: `systemctl --user restart rd-reporter`; macOS: SIGTERM to its own reporter, which launchd's KeepAlive
+starts again - also rd's LaunchDaemon on a lent Mac), then a new reporter process must stay up 8 s within 20 s or the
+`.bak` goes back and is restarted. A reporter another user runs on a worker (a lent Mac owner's, e.g. nickmbp; a
+control-only helper) cannot be written by the pool user: `--others` reports it with the version its 1.8.1+ marker
+(`/Users/Shared/rdocker/reporter-<uid>-<stats|ctl>.version`) gives, and a lagging one raises the `reporter-outdated`
+attention item naming `reporter/share-control-remote.sh <workspace> owner|helper <name>`, the only way to update it.
+`rdocker status` shows a `fleet reporters` row (machines grouped by installed version); `rdocker reporter-update
+[--force]` runs it now (`--force` skips the hourly limit, still never downgrades). Ship a reporter change = bump
+`VERSION` (+ its changelog comment); the fleet follows within the hour.
 
 ## Exposure (honest)
 
@@ -1240,6 +1260,7 @@ hour**: `rdocker: needs attention: <msg> (run rdocker status)` — never on stdo
 | `rdocker remove-server <name> --admin-user U [--purge-packages] [--fleet-only] [--dry-run]` | the reverse of add-server: run `server/unprovision-linux.sh` on the box over ssh, drop it from `fleet.json`, print the `wrangler secret delete`; see `/dockersetup server` |
 | `rdocker bench-worker <name>` | benchmark one worker (Linux or Mac) over ssh; stores `~/rr/speed` there (the probe prefers it over fleet.json) |
 | `rdocker warm [--once] [--repo PATH]` | pre-warm the pool workers for repos used here lately (the `com.rdocker.warm` agent runs it in a loop) — see "Pre-warmed workers" |
+| `rdocker reporter-update [--force]` | bring this Mac's and every worker's dashboard reporter to the dotfiles `VERSION` now (hourly by itself) — see "Fleet reporter updates" |
 | `rdocker sync-fleet [--pull]` | validate `fleet.json`, rewrite `~/.ssh/config.d/rdocker` from it (that file is rdocker-owned; old copies in `~/.ssh/rdocker-backups/`) |
 
 `rdocker status` rows: tailscale on laptop · mini reachable (ssh control connection) · mini docker engine
@@ -1249,13 +1270,14 @@ reading age · janitor last run · janitor last error (`--` only if from about t
 disk · mini engine config (Colima restart pending) · janitor-stopped in the last 24 h (mini + laptop,
 auto-restarted on use) · fallback pins · mirrored ports (IPv6 mirror
 pending) · port conflicts (busy on laptop) · laptop Docker Desktop · global docker context · (doctor)
-docker CLI flags vs `rd_args.SPECS` · one `WARN` row per attention item (with its age). Exit code: 1 only
+docker CLI flags vs `rd_args.SPECS` · fleet reporters (installed version per machine, last check) · one `WARN` row per attention item (with its age). Exit code: 1 only
 for `--` rows (real faults); `WARN` rows are for a human and keep it 0.
 `rdocker --help` exits 0; an unknown command prints usage and exits 2.
 
 Per call: `RDOCKER_MODE=local|mini`, `RDOCKER_BYPASS=1` (raw docker), `RDOCKER_VERBOSE=1` (say why local).
 Logs: `~/.local/state/rdocker/{daemon,route,warm}.log`; state: `health.json`, `forwards.json`, `reserved.json`,
-`janitor.json`, `daemon.json` (running daemon pid/start/code mtime), `attention.json` (+
+`janitor.json`, `daemon.json` (running daemon pid/start/code mtime), `reporter-update.json` (last fleet reporter
+check), `attention.json` (+
 `attention-shown.json`, the shim notice's hourly rate state). Config: `~/.config/rdocker/config.json` (stores only keys that differ from the defaults;
 every threshold above is a key there).
 

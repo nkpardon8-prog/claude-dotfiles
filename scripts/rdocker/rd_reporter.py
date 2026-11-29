@@ -9,7 +9,7 @@ file, and only from the owner's own dotfiles (never from a URL or the dashboard)
     ~/.local/state/rdocker/reporter-stage, run there with --others (rd's own reporter is updated; reporters
     other users run there - a lent Mac owner's, a control-only helper - are only reported, with the version
     their 1.8.1+ marker gives).
-The daemon spawns it as job `reporter-update` once an hour (due(): the state file's ts, so a daemon reload
+The daemon spawns it as job `reporter-update` once an hour (update_due(): the state file's ts, so a daemon reload
 does not re-run it); `rdocker reporter-update [--force]` runs it now. Results -> STATE_PATH (status row) and
 the `reporter-outdated` attention item (WARN in `rdocker status`) while any machine lags; rd_setup's status
 shows summary().
@@ -142,7 +142,7 @@ def summary(results):
     return "; ".join("%s: %s" % (k, ", ".join(v)) for k, v in sorted(groups.items()))
 
 
-def due(now, path=None):
+def update_due(now, path=None):
     st = rd_common.load_json(path or STATE_PATH, {})
     ts = st.get("ts") if isinstance(st, dict) else None
     return not isinstance(ts, (int, float)) or not 0 <= now - ts < EVERY_S

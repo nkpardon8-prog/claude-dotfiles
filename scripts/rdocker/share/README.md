@@ -108,7 +108,9 @@ Without `--docker` the Mac has no Docker for jobs: its fleet.json entry leaves o
 check) installs `rdocker-share` in `/usr/local/bin` (for you and the menu) and a root-owned copy in
 `/usr/local/libexec` that the root daemon runs (never through PATH: `/usr/local/bin` is yours on an Intel
 Homebrew Mac), the doctor and power daemons (below), refreshes your reporter (LaunchAgent
-`com.rdocker.reporter`) when it is installed, installs `server/rd-tune.sh` as `/usr/local/libexec/rd-tune`
+`com.rdocker.reporter`) when it is installed (rd's own reporter there is then kept current by the agent Macs'
+hourly `rdocker reporter-update` over ssh; yours, running as you, only by this refresh or
+`reporter/share-control-remote.sh`, and `rdocker status` warns while it lags), installs `server/rd-tune.sh` as `/usr/local/libexec/rd-tune`
 (root-owned; the daemon runs it as `rd`), and adds `com.rdocker.worker` (`rd-worker-mac.sh`, a root
 LaunchDaemon, RunAtLoad + KeepAlive, a 15 s loop):
 
