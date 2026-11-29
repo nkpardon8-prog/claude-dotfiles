@@ -57,8 +57,10 @@
 //   (fleet.json ip:port), closed at once, median of 3, 2 s timeout each, + direct/relay from tailscale
 //   status. Runs in the background; each frame carries the latest result. No bandwidth test, by design.
 // Install: copy this file to ~/.local/share/rdocker/reporter/ and load units/rd-reporter.service
-// (systemd --user, Linux) or units/com.rdocker.reporter.plist (launchd, macOS).
+// (systemd --user, Linux) or units/com.rdocker.reporter.plist (launchd, macOS). Updates after that are
+// automatic: rdocker's daemon runs `--install-self` from the dotfiles copy (self-update below).
 // Flags: --once (print one frame as JSON, no network), --config <path>, --version,
+//   --install-self [--force] [--others] (install this file as this user's reporter; see self-update),
 //   --scan-agent-tokens [--claude-dir d --codex-dir d --state f] (one incremental token scan, JSON out),
 //   --share-check (print whether this config's share control would accept orders here: ok or why).
 import { execFile, spawn, spawnSync } from 'node:child_process';
@@ -69,7 +71,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const VERSION = '1.8.0'; // 1.8.0: agents (agent hosts: session tag -> /line window name + folder, refreshed once a minute), runs[].owner (session tag from runs.log owner=) + runs[].waitS; 1.7.0: agentTokens (agent hosts: Claude Code + Codex tokens per local day, incremental background scan); 1.6.0: controlOnly (a share-control helper for a Mac whose stats reporter is another user); 1.5.0: reach (agent hosts: TCP connect time to each pool worker's sshd); 1.4.0: share control (owner opt-in shareControl; lend.ram); 1.3.0: lend (Mac share level, pool jobs here + last job, pool user CPU), route.last; 1.2.0: queued from <rrRoot>/wait (every OS), health wait1h/setup1h/day, route; 1.1.0: jobs[].timeoutS, deadSlots
+export const VERSION = '1.8.1'; // 1.8.1: --install-self (self-update from the owner's dotfiles, see self-update below), the lent-Mac owner's version marker; 1.8.0: agents (agent hosts: session tag -> /line window name + folder, refreshed once a minute), runs[].owner (session tag from runs.log owner=) + runs[].waitS; 1.7.0: agentTokens (agent hosts: Claude Code + Codex tokens per local day, incremental background scan); 1.6.0: controlOnly (a share-control helper for a Mac whose stats reporter is another user); 1.5.0: reach (agent hosts: TCP connect time to each pool worker's sshd); 1.4.0: share control (owner opt-in shareControl; lend.ram); 1.3.0: lend (Mac share level, pool jobs here + last job, pool user CPU), route.last; 1.2.0: queued from <rrRoot>/wait (every OS), health wait1h/setup1h/day, route; 1.1.0: jobs[].timeoutS, deadSlots
 const INGEST_V = 1;
 const SAMPLE_MS = 5_000;
 const SLOW_MS = 60_000;
@@ -2128,6 +2130,295 @@ export class Collector {
   }
 }
 
+// ---------------------------------------------------------------------------- self-update (--install-self)
+// `node <new rd-reporter.mjs> --install-self [--force] [--others]` installs THAT file as this user's reporter,
+// run by rdocker's daemon job `reporter-update` (rd_reporter.py) from the owner's dotfiles copy only: locally
+// on an agent Mac, and on each pool worker over its ssh (the file arrives on stdin, never from a URL). Steps:
+// the installed file's VERSION must be older (never a downgrade), at most one attempt per INSTALL_EVERY_MS
+// (shared by every client), `node --check` + `--version` on the new file, then atomic swap (temp, fsync,
+// rename) keeping ONE rd-reporter.mjs.bak, restart (Linux: the systemd --user unit; else SIGTERM to our own
+// reporter processes, whose supervisor - launchd KeepAlive, systemd Restart=always - starts them again),
+// and a start check: a new reporter process that stays up STABLE_MS within START_MS, else the .bak goes back
+// and is restarted. --others also lists reporters other users run here (a lent Mac's owner: never written
+// by us) with the version their VERSION_MARK says. Prints one line: INSTALL_MARK + JSON.
+export const INSTALL_MARK = 'RDR-INSTALL ';
+export const INSTALL_EVERY_MS = 3_600_000;
+const START_MS = 20_000;
+const STABLE_MS = 8_000;
+const LOCK_STALE_MS = 10 * 60_000;
+// Lent Macs: the owner's folder (0755, readable by rd). An owner-run reporter writes
+// reporter-<uid>-<stats|ctl>.version = "<VERSION> <pid>" there at start, so the pool user can see its version.
+export const SHARED_DIR = '/Users/Shared/rdocker';
+const NOT_A_REPORTER = new Set(['--install-self', '--scan-agent-tokens', '--once', '--version', '--share-check']);
+
+/** '1.8.1' -> [1, 8, 1]; anything else -> null. */
+export function parseVersion(s) {
+  return typeof s === 'string' && /^\d+(\.\d+){0,3}$/.test(s) ? s.split('.').map(Number) : null;
+}
+
+/** -1 / 0 / 1; missing parts count as 0 ('1.8' == '1.8.0'). Both must parse. */
+export function compareVersions(a, b) {
+  const x = parseVersion(a);
+  const y = parseVersion(b);
+  if (!x || !y) throw new Error(`not a version: ${!x ? a : b}`);
+  for (let i = 0; i < Math.max(x.length, y.length); i++) {
+    const d = (x[i] ?? 0) - (y[i] ?? 0);
+    if (d) return d < 0 ? -1 : 1;
+  }
+  return 0;
+}
+
+/** A reporter file's VERSION const (every release has one), or null. */
+export function fileVersion(text) {
+  const m = /^export const VERSION = '(\d+(?:\.\d+){0,3})'/m.exec(text);
+  return m ? m[1] : null;
+}
+
+/** Write `data` to `file` atomically: exclusive temp beside it, fsync, rename, fsync the folder. */
+export function writeFileAtomic(file, data, mode = 0o644) {
+  const tmp = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`);
+  const fd = fs.openSync(tmp, 'wx', mode);
+  try {
+    fs.writeSync(fd, data);
+    fs.fsyncSync(fd);
+  } catch (e) {
+    fs.closeSync(fd);
+    fs.rmSync(tmp, { force: true });
+    throw e;
+  }
+  fs.closeSync(fd);
+  fs.chmodSync(tmp, mode);
+  fs.renameSync(tmp, file);
+  try {
+    const dfd = fs.openSync(path.dirname(file), 'r');
+    fs.fsyncSync(dfd);
+    fs.closeSync(dfd);
+  } catch {
+    /* a folder fsync is not supported everywhere; the rename is already atomic */
+  }
+}
+
+/**
+ * `ps -A -o pid= -o uid= -o user= -o args=` -> reporter processes [{pid, uid, user, file}] (`file`: the
+ * rd-reporter.mjs path it runs). Helper runs of the file (--install-self, the token-scan child, ...) are not reporters.
+ */
+export function parseReporterPs(text) {
+  const out = [];
+  for (const line of text.split('\n')) {
+    const m = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/.exec(line);
+    if (!m) continue;
+    const argv = m[4].trim().split(/\s+/);
+    const i = argv.findIndex((a) => a.endsWith('/rd-reporter.mjs'));
+    if (i < 1 || !/(^|\/)node[\d.]*$/.test(argv[0]) || argv.slice(i + 1).some((a) => NOT_A_REPORTER.has(a))) continue;
+    out.push({ pid: Number(m[1]), uid: Number(m[2]), user: m[3], file: argv[i] });
+  }
+  return out;
+}
+
+/** Version markers in `dir`: [{uid, kind, version, pid}] (malformed ones skipped). */
+export function readVersionMarks(dir = SHARED_DIR) {
+  let names;
+  try {
+    names = fs.readdirSync(dir);
+  } catch {
+    return [];
+  }
+  const out = [];
+  for (const n of names) {
+    const m = /^reporter-(\d+)-(stats|ctl)\.version$/.exec(n);
+    if (!m) continue;
+    try {
+      const [version, pid] = fs.readFileSync(path.join(dir, n), 'utf8').trim().split(/\s+/);
+      if (parseVersion(version) && /^\d+$/.test(pid ?? '')) out.push({ uid: Number(m[1]), kind: m[2], version, pid: Number(pid) });
+    } catch {
+      /* unreadable: no version known */
+    }
+  }
+  return out;
+}
+
+/** Reporters other users run here, each with its marker's version (null: older than 1.8.1, or no marker). */
+export function otherReporters(rows, myUid, marks) {
+  return rows
+    .filter((r) => r.uid !== myUid)
+    .map((r) => {
+      const mk = marks.find((x) => x.uid === r.uid && x.pid === r.pid);
+      return { user: r.user, pid: r.pid, kind: mk?.kind ?? null, version: mk?.version ?? null };
+    });
+}
+
+/** On a lent Mac's owner account (it owns SHARED_DIR): publish this reporter's version for the pool user. */
+export function writeVersionMark({ dir = SHARED_DIR, uid = process.getuid?.(), kind = 'stats', pid = process.pid } = {}) {
+  let st;
+  try {
+    st = fs.lstatSync(dir);
+  } catch {
+    return false;
+  }
+  if (!st.isDirectory() || uid === undefined || uid === 0 || st.uid !== uid) return false;
+  writeFileAtomic(path.join(dir, `reporter-${uid}-${kind}.version`), `${VERSION} ${pid}\n`, 0o644);
+  return true;
+}
+
+/**
+ * Wait for a reporter process not in `before` that stays up `stableMs` (within `startMs` of the restart).
+ * list() -> current pids of our reporter; now() ms; sleep(ms) promise.
+ */
+export async function waitStarted({ list, before, now, sleep, startMs = START_MS, stableMs = STABLE_MS, everyMs = 1000 }) {
+  const t0 = now();
+  let cand = null;
+  let since = 0;
+  let seen = 0;
+  for (;;) {
+    const fresh = list().filter((p) => !before.includes(p));
+    if (cand !== null && fresh.includes(cand)) {
+      if (now() - since >= stableMs) return { ok: true, pid: cand };
+    } else if (fresh.length) {
+      cand = fresh[0];
+      since = now();
+      seen++;
+    } else cand = null;
+    if (cand === null && now() - t0 >= startMs) break;
+    if (now() - t0 >= startMs + stableMs) break;
+    await sleep(everyMs);
+  }
+  return { ok: false, why: seen ? `the new reporter did not stay up ${stableMs / 1000} s` : `no new reporter process within ${startMs / 1000} s` };
+}
+
+function defaultOps(platform) {
+  const sh = (cmd, args, timeout = 30_000) => spawnSync(cmd, args, { encoding: 'utf8', timeout });
+  return {
+    ps: () => sh('ps', ['-A', '-o', 'pid=', '-o', 'uid=', '-o', 'user=', '-o', 'args=']).stdout ?? '',
+    check: (file) => {
+      const c = sh(process.execPath, ['--check', file], 60_000);
+      if (c.status !== 0) return `node --check failed: ${(c.stderr ?? '').trim().slice(0, 300)}`;
+      const v = sh(process.execPath, [file, '--version'], 60_000);
+      return v.status === 0 && v.stdout.trim() === VERSION ? null : `--version printed '${(v.stdout ?? '').trim()}' (rc ${v.status}), not ${VERSION}`;
+    },
+    restart: (pids) => {
+      if (platform === 'linux' && sh('systemctl', ['--user', 'is-active', '--quiet', 'rd-reporter']).status === 0) {
+        const r = sh('systemctl', ['--user', 'restart', 'rd-reporter'], 60_000);
+        if (r.status === 0) return 'systemd';
+      }
+      for (const pid of pids) {
+        try {
+          process.kill(pid, 'SIGTERM');
+        } catch {
+          /* already gone */
+        }
+      }
+      return 'signal';
+    },
+    now: () => Date.now(),
+    sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+  };
+}
+
+/** Take DIR/.install.lock (mkdir; a stale one is broken once). -> release() or null when another install runs. */
+function takeLock(lock, now) {
+  for (let i = 0; i < 2; i++) {
+    try {
+      fs.mkdirSync(lock);
+      return () => fs.rmSync(lock, { recursive: true, force: true });
+    } catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+      let age = 0;
+      try {
+        age = now - fs.statSync(lock).mtimeMs;
+      } catch {
+        continue;
+      }
+      if (age < LOCK_STALE_MS) return null;
+      fs.rmSync(lock, { recursive: true, force: true });
+    }
+  }
+  return null;
+}
+
+/**
+ * Install `src` (this file) as the reporter of the user whose home is `home`. -> result object (see the
+ * section comment); never throws for an expected refusal. `ops` (tests): ps, check, restart, now, sleep.
+ */
+export async function installSelf({ src = fileURLToPath(import.meta.url), home = os.homedir(), force = false, others = false, platform = process.platform, uid = process.getuid?.() ?? -1, marksDir = SHARED_DIR, ops: o = {} } = {}) {
+  const ops = { ...defaultOps(platform), ...o };
+  const dir = path.join(home, '.local/share/rdocker/reporter');
+  const mjs = path.join(dir, 'rd-reporter.mjs');
+  const stateFile = path.join(home, '.local/state/rdocker/reporter-install.json');
+  const rows = parseReporterPs(ops.ps());
+  const res = { status: '', want: VERSION, have: null };
+  if (others) res.others = otherReporters(rows, uid, readVersionMarks(marksDir));
+  const ours = () => parseReporterPs(ops.ps()).filter((r) => r.uid === uid && r.file === mjs).map((r) => r.pid);
+  let st;
+  try {
+    st = fs.lstatSync(dir);
+  } catch {
+    return { ...res, status: 'none' }; // nobody set up a reporter as this user
+  }
+  if (!st.isDirectory() || (uid >= 0 && st.uid !== uid)) return { ...res, status: 'refused', why: `${dir} is not a folder of ours` };
+  let old;
+  try {
+    old = fs.readFileSync(mjs);
+  } catch {
+    return { ...res, status: 'none' };
+  }
+  res.have = fileVersion(old.toString('utf8'));
+  const cmp = res.have ? compareVersions(VERSION, res.have) : 1; // no VERSION in it: older than any release here
+  if (cmp <= 0) return { ...res, status: cmp === 0 ? 'current' : 'newer' }; // never a downgrade
+  if (fs.realpathSync(src) === fs.realpathSync(mjs)) return { ...res, status: 'current' };
+  const now = ops.now();
+  let last = null;
+  try {
+    last = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+  } catch {
+    /* no attempt yet */
+  }
+  if (!force && typeof last?.at === 'number' && now - last.at >= 0 && now - last.at < INSTALL_EVERY_MS) {
+    return { ...res, status: 'throttled', last: last.result ?? null, nextInS: Math.ceil((INSTALL_EVERY_MS - (now - last.at)) / 1000) };
+  }
+  const release = takeLock(path.join(dir, '.install.lock'), now);
+  if (!release) return { ...res, status: 'busy' };
+  const record = (result, extra = {}) => {
+    fs.mkdirSync(path.dirname(stateFile), { recursive: true });
+    writeFileAtomic(stateFile, JSON.stringify({ at: now, from: res.have, to: VERSION, result, ...extra }) + '\n', 0o600);
+  };
+  try {
+    record('started');
+    const bad = ops.check(src);
+    if (bad) {
+      record('refused', { why: bad });
+      return { ...res, status: 'refused', why: bad };
+    }
+    const before = ours();
+    writeFileAtomic(`${mjs}.bak`, old, 0o644);
+    writeFileAtomic(mjs, fs.readFileSync(src), 0o644);
+    if (!before.length) {
+      record('installed');
+      return { ...res, status: 'installed', running: false };
+    }
+    const how = ops.restart(before);
+    const up = await waitStarted({ list: ours, before, now: ops.now, sleep: ops.sleep });
+    if (up.ok) {
+      record('installed');
+      return { ...res, status: 'installed', running: true, restart: how };
+    }
+    writeFileAtomic(mjs, old, 0o644);
+    const now2 = ours();
+    ops.restart(now2);
+    const back = await waitStarted({ list: ours, before: now2, now: ops.now, sleep: ops.sleep });
+    record('rolled-back', { why: up.why });
+    return { ...res, status: 'rolled-back', why: up.why, running: back.ok };
+  } catch (e) {
+    try {
+      record('failed', { why: String(e?.message ?? e) });
+    } catch {
+      /* the state folder is not writable: still report */
+    }
+    return { ...res, status: 'failed', why: String(e?.message ?? e) };
+  } finally {
+    release();
+  }
+}
+
 // ---------------------------------------------------------------------------- runtime
 
 export function loadConfig(file) {
@@ -2152,6 +2443,13 @@ function run(cfg) {
   const col = ctlOnly ? null : new Collector(cfg);
   const notify = cfg.notify === true && !ctlOnly ? createNotifier() : null;
   const share = createShareControl(cfg);
+  if (process.platform === 'darwin') {
+    try {
+      writeVersionMark({ kind: ctlOnly ? 'ctl' : 'stats' });
+    } catch (e) {
+      log(`version marker not written: ${e?.message ?? e}`);
+    }
+  }
   let ws = null;
   let interval = SLOW_MS;
   let frameTimer = null;
@@ -2328,6 +2626,11 @@ async function main(argv) {
     return i >= 0 ? argv[i + 1] : undefined;
   };
   if (argv.includes('--version')) return console.log(VERSION);
+  if (argv.includes('--install-self')) {
+    const r = await installSelf({ force: argv.includes('--force'), others: argv.includes('--others') });
+    console.log(INSTALL_MARK + JSON.stringify(r));
+    return;
+  }
   if (argv.includes('--scan-agent-tokens')) {
     // The background agent-token scan (Collector.kickTokens): lowest CPU priority, one JSON line out.
     try {
