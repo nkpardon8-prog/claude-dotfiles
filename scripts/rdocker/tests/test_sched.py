@@ -209,6 +209,60 @@ class Eta(unittest.TestCase):
         p, _ = self.plan([mini(), worker("hp", 1.5)], {"mini-a": m, "hp": hp(400)}, job=DB)
         self.assertEqual(self.names(p), ["mini-a", "hp"])                  # ~202 vs ~452: wins by it
 
+    READY = [["pass", 0.4, 0, "warm"]] * 4
+    CLONE = [["pass", 112.0, 0, "clone"]] * 4
+    COLD = [["pass", 300.0, 1, "cold"]] * 4
+
+    @staticmethod
+    def setup_host(rows, **pr):
+        h = rd_pool.Host("w", {}, {})
+        h.probe = dict(probe(**pr), ev=ev(rows=rows))
+        return h
+
+    def test_setup_has_three_states_each_learned_from_its_own_prepares(self):
+        """ready (this worktree's mirror has the packages) / clone (the store has them) / cold: each the
+        p75 of this worker's runs.log prepares of that setup= kind, else its own default."""
+        rows = self.READY + self.CLONE + self.COLD
+        for pr, state, want in (({"warm_wt": 1}, "ready", 0.4), ({"warm_wt": 0}, "clone", 112.0),
+                                ({"warm_deps": 0, "warm_wt": 0}, "cold", 300.0)):
+            h = self.setup_host(rows, **pr)
+            self.assertEqual((rd_pool.setup_state(h), rd_pool.setup_s(h)), (state, want), pr)
+        # clone prepares never price a ready setup, nor ready ones a clone
+        self.assertEqual(rd_pool.setup_s(self.setup_host(self.CLONE + self.COLD, warm_wt=1)), rd_pool.WARM_SETUP_S)
+        self.assertEqual(rd_pool.setup_s(self.setup_host(self.READY + self.COLD, warm_wt=0)), rd_pool.CLONE_SETUP_S)
+        # rows from before setup= (3 fields) price neither: their warm/clone kind is unknown
+        old = [r[:3] for r in self.READY + self.CLONE]
+        self.assertEqual(rd_pool.setup_s(self.setup_host(old, warm_wt=1)), rd_pool.WARM_SETUP_S)
+        self.assertEqual(rd_pool.setup_s(self.setup_host(old, warm_wt=0)), rd_pool.CLONE_SETUP_S)
+
+    def test_a_probe_without_warm_wt_prices_warm_and_clone_together(self):
+        """No worktree id asked (rd_warm, a job outside a worktree): the estimate is the p75 of every
+        non-cold prepare, whatever its label, else WARM_SETUP_S."""
+        rows = [["pass", float(x), 0, "warm"] for x in (1, 2, 3, 4)] + [["pass", 100.0, 0, "clone"]] * 2 \
+            + [["pass", 50.0, 0]] * 2 + self.COLD
+        h = self.setup_host(rows)
+        self.assertEqual(rd_pool.setup_state(h), "warm")
+        self.assertEqual(rd_pool.setup_s(h), 100.0)            # 1 2 3 4 50 50 100 100: index 6
+        self.assertEqual(rd_pool.setup_s(self.setup_host([r[:3] for r in rows])), 100.0)   # 3-field rows: the same
+        self.assertEqual(rd_pool.setup_s(self.setup_host(self.COLD)), rd_pool.WARM_SETUP_S)
+        cold = self.setup_host(rows, warm_deps=0)
+        self.assertEqual((rd_pool.setup_state(cold), rd_pool.setup_s(cold)), ("cold", 300.0))
+
+    def test_the_worker_holding_this_worktrees_mirror_beats_one_that_must_clone(self):
+        """Two equal workers (same speed, same command evidence, both free): the one whose own mirror of
+        this worktree is ready wins when the other's clone p75 is large - either way round."""
+        rows = self.READY + self.CLONE
+        for ready in ("a", "b"):
+            ans = {n: dict(probe(warm_wt=int(n == ready), ncpu=8), ev=ev(sig=[20] * 3, rows=rows)) for n in "ab"}
+            p, _ = self.plan([worker("a", 1.0), worker("b", 1.0)], ans, job=TSC)
+            self.assertEqual(self.names(p)[0], ready)
+            self.assertEqual({h.name: (h.setup_state, h.setup_s) for h in p.hosts},
+                             {ready: ("ready", 0.4), ({"a", "b"} - {ready}).pop(): ("clone", 112.0)})
+        # the shown table carries the state next to the estimate
+        lines = rd_pool.where_report(self.cfg, TSC, p)
+        self.assertRegex("\n".join(lines), r"\nb .* ready +0s ")
+        self.assertRegex("\n".join(lines), r"\na .* clone +112s ")
+
     def test_cold_setup_overrun_feeds_the_next_estimate(self):
         """A cold placement whose install overran its estimate (runs.log prepare_s vs spred_s, probe
         ev.sover) lifts that worker's next cold estimate, capped; this repo's own cold prepares there
@@ -820,7 +874,7 @@ class MoverUnit(unittest.TestCase):
         lowest eta of those that clear it."""
         sess = rd_run.Session({"rr_wait_min": 5}, [], "0" * 32, rd_run.Timing(False))
         sess.wait_since = time.monotonic()
-        ctx = mock.Mock(cfg={}, job={"cls": "normal"}, wt={"slug": "s", "top": "/x"}, deps=[], force=None)
+        ctx = mock.Mock(cfg={}, job={"cls": "normal"}, wt={"slug": "s", "top": "/x", "wt12": "0123456789ab"}, deps=[], force=None)
         here = mock.Mock(probe=None, queue_s=300.0, setup_s=0.0, rank_s=0.0, run_s=0.0)
         here.name = "hp"
         mv = rd_run.Mover(ctx, here, mock.Mock(session=sess))
@@ -1011,8 +1065,8 @@ class ProbeExtras(unittest.TestCase):
         e = self.run_probe(self.evreq())["ev"]
         self.assertEqual(e["sig"], [100, 120, 140])
         self.assertEqual([r[0] for r in e["rows"]], ["pass", "fail", "pass", "fail", "aband", "infra", "pass", "pass"])
-        self.assertEqual(e["rows"][2], ["pass", 20, 0])                   # setup=warm beats the 15 s guess
-        self.assertEqual(e["rows"][4], ["aband", 999, 1])
+        self.assertEqual(e["rows"][2], ["pass", 20, 0, "warm"])           # setup=warm beats the 15 s guess
+        self.assertEqual(e["rows"][4], ["aband", 999, 1, None])           # no setup= label: the guess alone
         self.assertEqual(e["kind"], [4, 110])                             # tsc kind: 100 120 140 30
         self.assertEqual(e["kany"], [4, 110])                             # (every row here is repo a)
         self.assertEqual(e["pk"][rd_pool.sig_key("npx tsc --noEmit", "a")], [3, 120])

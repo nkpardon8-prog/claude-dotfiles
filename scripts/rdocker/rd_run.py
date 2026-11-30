@@ -481,6 +481,12 @@ def wt_lane():
     return min(WT["held"]) if WT["held"] else 0
 
 
+def probe_mirror_id(wt):
+    """The mirror id this job's first run on a worker sends (attempt_on: process lane 0), for the
+    placement probe's warm_wt; "" outside a worktree."""
+    return lane_mirror_id(wt["wt12"], wt_lane(), 0) if wt else ""
+
+
 def own_worktree(argv, t0):
     """Before the local fallback exec (it writes into the worktree): hold the gate exclusive. Not a mode
     change of a running run but a hand-over between two runs: it is called only from the main thread once
@@ -2142,7 +2148,8 @@ def _rrun(argv, env_args, environ0):
     shared = pool_cache_for(cfg, crun, opts, job) if hit is None else None
     try:
         plan = rd_pool.plan(cfg, job, wt["slug"] if wt else "", dshas, force=opts.host, probe=opts.where,
-                            fresh=bool(opts.where), rcache=shared.req(lease=not opts.where) if shared else None)
+                            fresh=bool(opts.where), rcache=shared.req(lease=not opts.where) if shared else None,
+                            mirror=probe_mirror_id(wt))
     except ValueError as e:
         note(str(e))
         RESULT["job"] = False
@@ -2163,7 +2170,8 @@ def _rrun(argv, env_args, environ0):
             ROUTE_EXTRA["pcache"] = "waited-" + got["st"]
             ROUTE_EXTRA["pwait_s"] = "%.1f" % got["waited"]
             if not (got["st"] == "hit" and pool_hit_ok(got["meta"], shared)):
-                plan = rd_pool.plan(cfg, job, wt["slug"], dshas, force=opts.host)   # time passed: place it afresh
+                plan = rd_pool.plan(cfg, job, wt["slug"], dshas, force=opts.host,   # time passed: place it afresh
+                                    mirror=probe_mirror_id(wt))
         if pans["st"] == "hit" and pool_hit_ok(pans["meta"], shared):
             return replay_pool_hit(pans["meta"], pans["frames"], argv, t0)
         if shared.leased:
@@ -2741,7 +2749,7 @@ def replan(ctx, hosts):
     caller ends with exit 75 and plan.ineligible's reasons): never the stale list."""
     try:
         p = rd_pool.plan(ctx.cfg, ctx.job, ctx.wt["slug"], rd_pool.deps_shas(ctx.wt["top"], ctx.deps),
-                         force=ctx.force)
+                         force=ctx.force, mirror=probe_mirror_id(ctx.wt))
     except Exception:            # a fleet that changed under us: keep trying the old list
         return hosts
     ctx.plan = p
@@ -2833,7 +2841,7 @@ class Mover:
         ctx = self.ctx
         try:
             p = rd_pool.plan(ctx.cfg, ctx.job, ctx.wt["slug"], rd_pool.deps_shas(ctx.wt["top"], ctx.deps),
-                             force=ctx.force)
+                             force=ctx.force, mirror=probe_mirror_id(ctx.wt))
         except Exception:            # a fleet that changed under us: stay
             return None, None, None
         here = self.here_finish(p, s)
@@ -2919,7 +2927,7 @@ class Hedge:
         ctx = self.ctx
         try:
             p = rd_pool.plan(ctx.cfg, ctx.job, ctx.wt["slug"], rd_pool.deps_shas(ctx.wt["top"], ctx.deps),
-                             probe=True)
+                             probe=True, mirror=probe_mirror_id(ctx.wt))
         except Exception:            # a fleet that changed under us: no hedge, the run goes on
             return None
         for c in p.hosts:            # fresh: a worker that just came online counts

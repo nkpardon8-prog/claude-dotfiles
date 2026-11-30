@@ -40,12 +40,14 @@ def write_fleet(path, machines):
 
 
 def probe(slots_cap=2, slots_busy=0, heavy_cap=1, heavy_busy=0, mem_mb=16000, load=0.0, ncpu=4,
-          warm_git=1, warm_deps=1, speed=None, share="max", mem_free_pct=60):
+          warm_git=1, warm_deps=1, speed=None, share="max", mem_free_pct=60, warm_wt=None):
     p = {"slots_cap": slots_cap, "slots_busy": slots_busy, "heavy_cap": heavy_cap,
          "heavy_busy": heavy_busy, "mem_avail_mb": mem_mb, "load1": load, "ncpu": ncpu, "mem_free_pct": mem_free_pct,
          "warm_git": warm_git, "warm_deps": warm_deps, "share": share}
     if speed is not None:
         p["speed"] = speed
+    if warm_wt is not None:          # None: a probe that was not asked for a worktree id
+        p["warm_wt"] = warm_wt
     return p
 
 
@@ -796,6 +798,35 @@ class ProbeSnippet(unittest.TestCase):
         self.assertEqual(self.run_probe(req)["warm_deps"], 1)
         self.assertEqual(self.run_probe(dict(req, slug="../x"))["warm_git"], 0)   # never a path
 
+    def test_warm_wt_is_this_worktrees_own_mirror(self):
+        """warm_wt: the job's own mirror (q.wt, the runner's w2/<repo_slug>-<wt12>) holds every lockfile's
+        packages. The store or another worktree's mirror is warm_deps only (a clone); no q.wt = no field."""
+        repo = os.path.join(self.d, "repo")
+        for rel in ("", "server"):
+            test_run.wfile(os.path.join(repo, rel, "package.json"), "{}")
+            test_run.wfile(os.path.join(repo, rel, "package-lock.json"), "{\"v\": %d}" % len(rel))
+        shas = rd_pool.deps_shas(repo, ["", "server"])
+        req = {"slots": 2, "slug": "app.1234abcd", "deps": shas, "wt": "0123456789ab"}
+
+        def stamp(top, rel, sha):
+            test_run.wfile(os.path.join(self.root, top, rel, "node_modules", ".rr-deps-stamp"), "%s v22 ci" % sha)
+        self.assertNotIn("warm_wt", self.run_probe(dict(req, wt="")))
+        self.assertNotIn("warm_wt", self.run_probe(dict(req, wt="../../x")))     # never a path
+        self.assertEqual((lambda o: (o["warm_deps"], o["warm_wt"]))(self.run_probe(req)), (0, 0))
+        for rel, sha in shas:                                   # in the store: a clone into this mirror
+            stamp(os.path.join("deps", "k" + rel), "", sha)
+        self.assertEqual((lambda o: (o["warm_deps"], o["warm_wt"]))(self.run_probe(req)), (1, 0))
+        for rel, sha in shas:                                   # another worktree's mirror: still a clone
+            stamp(os.path.join("w2", "app.1234abcd-ffffffffffff"), rel, sha)
+            stamp(os.path.join("w", "app.1234abcd-0123456789ab"), rel, sha)    # pre-w2 runners' dir
+        self.assertEqual(self.run_probe(req)["warm_wt"], 0)
+        stamp(os.path.join("w2", "app.1234abcd-0123456789ab"), "", shas[0][1])
+        self.assertEqual(self.run_probe(req)["warm_wt"], 0)     # ./server's packages are not there yet
+        stamp(os.path.join("w2", "app.1234abcd-0123456789ab"), "server", "0" * 64)
+        self.assertEqual(self.run_probe(req)["warm_wt"], 0)     # a stale stamp (another lockfile)
+        stamp(os.path.join("w2", "app.1234abcd-0123456789ab"), "server", shas[1][1])
+        self.assertEqual(self.run_probe(req)["warm_wt"], 1)
+
 
 # nickmbp's measured slowdown at 1..7 jobs (research section 5: 1.9x at 5, 3.8x at 7)
 CURVE7 = {str(n): [5, x] for n, x in zip(range(1, 8), (1.0, 1.0, 1.2, 1.5, 1.9, 2.6, 3.8))}
@@ -1304,6 +1335,25 @@ class PoolE2E(test_run.RunBase):
         self.assertEqual((r.returncode, r.stdout), (0, "mode=local\n"), r.stderr)
         self.assertIn("every worker stayed busy for 1 s", r.stderr)
         self.assertEqual(self.target(), "local")
+
+    def test_where_shows_ready_where_the_runner_keeps_this_worktrees_mirror(self):
+        """The mirror id rrun probes for is the one the runner names this worktree's mirror with: after
+        a real run made the mirror on w1, its packages planted there read "ready" on w1, and the same
+        packages only in w2's store read "clone"."""
+        r = self.rrun("/bin/sh", "-c", "echo hi")              # no lockfile yet: no install on w1
+        self.assertEqual((r.returncode, r.stdout), (0, "hi\n"), r.stderr)
+        made = [n for n in os.listdir(os.path.join(self.whome["w1"], "rr", "w2")) if not n.startswith(".")]
+        self.assertEqual(len(made), 1, made)                    # the runner's own <repo_slug>-<id> mirror
+        test_run.wfile(os.path.join(self.wt, "package.json"), "{}")
+        test_run.wfile(os.path.join(self.wt, "package-lock.json"), "{}")
+        sha = rd_pool.deps_shas(self.wt, [""])[0][1]
+        for top in (os.path.join(self.whome["w1"], "rr", "w2", made[0]),
+                    os.path.join(self.whome["w2"], "rr", "deps", "k")):
+            test_run.wfile(os.path.join(top, "node_modules", ".rr-deps-stamp"), "%s v22 ci" % sha)
+        r = self.rrun("--where", "npx", "tsc", "--noEmit")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertRegex(r.stdout, r"\nw1 +w1 .* ready +\d+s ")
+        self.assertRegex(r.stdout, r"\nw2 +w2 .* clone +\d+s ")
 
     def test_where_host_and_single_worker(self):
         r = self.rrun("--where", "npx", "tsc", "--noEmit")

@@ -13,7 +13,8 @@ runs.log (see "evidence" below; 2026-11-11, replacing a bench-speed scalar and c
     rank  = run for a command with OWN_MIN+ runs there, else the pessimistic run (Model.predict_hi:
             estimate x UNCERTAIN_X of its source); a slow worker (over its max_cost_s) always ranks on
             the pessimistic run (p90 of its own runs when it has them)
-    setup = measured prepare p75 there, warm or cold (+ COLD_GIT_S without the bare git mirror)
+    setup = measured prepare p75 there of the job's setup state: ready / clone / cold (+ COLD_GIT_S
+            without the bare git mirror)
     queue = 0 with more open slots of the job's kind than runs waiting there, else queue_wait: the
             holders' ends (their own command's median hold there x QUEUE_OVERRUN_X, minus how long it has
             held; one past that: QUEUE_AGE_K x its age left) with the runs already waiting there (probe
@@ -510,7 +511,7 @@ class Host:
     def __init__(self, name, cfg, entry=None):
         self.name, self.cfg, self.entry = name, cfg, entry
         self.probe, self.state = None, "-"
-        self.eta = self.run_s = self.setup_s = self.queue_s = self.eff = None   # set by score()
+        self.eta = self.run_s = self.setup_s = self.setup_state = self.queue_s = self.eff = None   # set by score()
         self.run_hi = self.rank_s = None       # pessimistic run; the run the eta ranks on
         self.ahead = 0                         # runs already waiting for a slot there (probe "waiting")
         self.free = None                       # score(): open slots of the job's kind not held or waited for
@@ -730,6 +731,18 @@ for my $d (@deps) {
     $warm = 0 unless grep { index($_, "$sha ") == 0 } @stamps, @mine;
 }
 $o{warm_deps} = $warm;
+# warm_wt: this job's own mirror (q.wt, the runner's w2/<repo_slug>-<wt12>) already holds these packages, so
+# its prepare is a checkout ("ready"); warm_deps without it means a store clone into a new or stale mirror.
+# No q.wt asked: no field (rd_pool then prices warm and clone together).
+my $wt = $q->{wt} // "";
+if ($slug ne "" && $wt =~ /^[0-9a-f]{12}$/) {
+    my $ready = 1;
+    for my $d (@deps) {
+        my ($rel, $sha) = @$d; my $sub = $rel eq "" ? "" : "/$rel";
+        $ready = 0 unless index(slurp("$R/w2/$slug-$wt$sub/node_modules/.rr-deps-stamp"), "$sha ") == 0;
+    }
+    $o{warm_wt} = $ready;
+}
 # the highest pool_version any client declared here (rr_runner.pl raise_pool_version): layer 2 of the
 # version guarantee - an older client updates itself before it runs anything
 my ($pv) = -l "$R/pool_version" ? () : slurp("$R/pool_version") =~ /^\s*(\d+)/;
@@ -740,7 +753,8 @@ $o{rcache} = rcache($R, $q->{rcache}) if ref $q->{rcache} eq "HASH";
 # shorter): rows in [since, now] and the last q.days (EV_DAYS) days. Times are parsed WITH their offset (the
 # workers keep different time zones). Outcomes are relabelled truthfully (ev_code): a bare pre-GO
 # "lost"/"interrupted" from before 2026-11-11 is "aband" (abandoned-setup), never a lost job.
-#   rows  the last EV_ROWS: [code, prepare_s|null, setup 0 warm / 1 cold / null]
+#   rows  the last EV_ROWS: [code, prepare_s|null, setup 0 warm / 1 cold / null, setup= "warm"|"clone"|"cold"|null]
+#         (the 4th: the runner's own label; null on rows from before setup=, which only the 15 s guess classifies)
 # A command's timing is keyed on (repo, argv): `npm run test` is a different script in every repo
 # (2026-11-13: dentall's took 30 min where another repo's took 5 s).
 #   sig   this job's exact command in this repo (q.slug, q.sig): completed (rc 0/1) seconds, newest last (<= 30)
@@ -807,7 +821,7 @@ if (ref $q->{kinds} eq "ARRAY" && defined $q->{kind}) {
         my $p = $ps =~ /^\d+(\.\d+)?$/ ? $ps + 0 : undef;
         my $cold = ($kv{setup} // "") eq "cold" ? 1 : ($kv{setup} // "") =~ /^(warm|clone)$/ ? 0
                  : defined $p ? ($p > 15 ? 1 : 0) : undef;     # rows before setup= : > 15 s means an install ran
-        push @rows, [$code, $p, $cold];
+        push @rows, [$code, $p, $cold, ($kv{setup} // "") =~ /^(warm|clone|cold)$/ ? $1 : undef];
         if (defined $crows) {
             my $run = $out =~ /^(?:(?:timeout|lost|interrupted) )?rc=\d+$/;
             push @busy, [$t - ($run && $cs =~ /^\d+(\.\d+)?$/ ? $cs : 0) - ($p // 0), 1], [$t, -1] if $run || $out eq "warm";
@@ -1056,8 +1070,11 @@ def _median(xs):
 #            6. JOB_COST_S[class] / bench speed (the last resort; rr_job_cost_s overrides)
 #            then, with < OWN_MIN own runs: a wild miss of this command (ev.miss, a run over MISS_X x
 #            its pred_s, any outcome) on any worker lifts it to that run's time ("+miss")
-#   setup_s  p75 of this worker's prepares, warm vs cold (>= OWN_MIN of that kind), else
-#            WARM_SETUP_S / COLD_DEPS_S (setup_base: logged as runs.log spred_s); cold: x the overrun
+#   setup_s  by the job's setup state there (setup_state): ready = this worktree's own mirror holds the
+#            packages (probe warm_wt), clone = only the store or another mirror does (warm_deps), cold =
+#            nowhere (an install); without warm_wt (no worktree id asked) ready and clone are one "warm".
+#            p75 of this worker's runs.log prepares of that setup= kind (>= OWN_MIN), else
+#            WARM_SETUP_S / CLONE_SETUP_S / COLD_DEPS_S (setup_base: logged as runs.log spred_s); cold: x the overrun
 #            factor (setup_over: the median actual / spred_s of its last cold prepares, 1..SETUP_OVER_MAX)
 #            and never below this repo's slowest recent cold prepare there (ev.scold, max); + COLD_GIT_S without
 #            the bare repo
@@ -1127,6 +1144,9 @@ OWN_MIN = 3                  # completed runs before a worker's own median count
 RATIO_MIN = 3                # paired commands before a worker's per-kind ratio counts
 PRIOR_P, PRIOR_N = 0.03, 30  # p_infra prior: 3 % over 30 runs
 WARM_SETUP_S = 2.0           # a warm prepare (checkout + overlay) without evidence
+# a store clone into a new or stale mirror without evidence: fleet runs.log setup=clone prepares measured
+# p50 33 s / p75 53 s on hp and p50 81 s / p75 112 s on trialvm (warm: under 1 s on both)
+CLONE_SETUP_S = 60.0
 SETUP_OVER_MAX = 4.0         # the cold-setup overrun factor is capped at this (setup_over)
 SHARD_SLOW_X = 2.0           # a worker whose shard would take > this x the fastest's gets none
 FAIR = ("pass", "fail", "infra")     # outcomes of runs that got a fair start (p_infra's denominator)
@@ -1170,7 +1190,10 @@ def ev(host):
 
 
 def ev_rows(host):
-    return [r for r in ev(host).get("rows") or [] if isinstance(r, list) and len(r) == 3]
+    """[code, prepare_s, cold, kind] per runs.log row; kind (the runner's setup= label) is None on a
+    3-field row."""
+    return [r if len(r) == 4 else r + [None] for r in ev(host).get("rows") or []
+            if isinstance(r, list) and len(r) in (3, 4)]
 
 
 def isa_crashes(host):
@@ -1237,30 +1260,53 @@ def p_infra(host):
     return (infra + PRIOR_P * PRIOR_N) / (len(rows) + PRIOR_N)
 
 
-def setup_samples(host, cold):
-    """Measured prepare seconds (warm: packages there / cloned from the store; cold: npm install
-    ran). Abandoned setups count with the time they had taken: a lower bound, never left out."""
-    want = 1 if cold else 0
+# The prepare this job meets on a worker (probe warm_deps / warm_wt): which runs.log rows predict it and
+# the estimate without OWN_MIN of them. "warm" = a probe without warm_wt (no worktree id asked): ready and
+# clone priced together, from every non-cold row.
+SETUP_STATES = {
+    "ready": (lambda r: r[3] == "warm", WARM_SETUP_S),
+    "clone": (lambda r: r[3] == "clone", CLONE_SETUP_S),
+    "cold": (lambda r: r[2] == 1, COLD_DEPS_S),
+    "warm": (lambda r: r[2] == 0, WARM_SETUP_S),
+}
+
+
+def setup_state(host):
+    """"ready" (this worktree's mirror holds the packages: a checkout), "clone" (they are in the store
+    or another mirror: a copy into this one), "cold" (an install), or "warm" (ready or clone, unknown
+    which)."""
+    p = host.probe or {}
+    if not p.get("warm_deps"):
+        return "cold"
+    if "warm_wt" not in p:
+        return "warm"
+    return "ready" if p["warm_wt"] else "clone"
+
+
+def setup_samples(host, state):
+    """Measured prepare seconds of this worker's runs.log rows of that setup state. Abandoned setups
+    count with the time they had taken: a lower bound, never left out."""
+    is_kind = SETUP_STATES[state][0]
     return [_num(r[1]) for r in ev_rows(host)
-            if r[2] == want and _num(r[1]) is not None and r[0] in FAIR + ("aband", "warm")]
+            if is_kind(r) and _num(r[1]) is not None and r[0] in FAIR + ("aband", "warm")]
 
 
 def cold_p75(host):
-    xs = setup_samples(host, True)
+    xs = setup_samples(host, "cold")
     return _pct(xs, 0.75) if len(xs) >= OWN_MIN else None
 
 
 def setup_base(host):
-    """The prepare estimate before any overrun correction: the p75 of this worker's warm or cold
-    prepares (>= OWN_MIN of that kind), else WARM_SETUP_S / COLD_DEPS_S. rd_run sends the chosen
-    worker's as the runner header spred_s (runs.log) when it expected a cold setup, the reference
+    """The prepare estimate before any overrun correction: the p75 of this worker's prepares of the
+    job's setup state (>= OWN_MIN of them), else that state's default (SETUP_STATES). rd_run sends the
+    chosen worker's as the runner header spred_s (runs.log) when it expected a cold setup, the reference
     setup_over measures against - so the factor is measured against the uncorrected estimate and cannot
     feed on itself."""
-    p = host.probe or {}
-    xs = setup_samples(host, not p.get("warm_deps"))
+    state = setup_state(host)
+    xs = setup_samples(host, state)
     if len(xs) >= OWN_MIN:
         return _pct(xs, 0.75)
-    return WARM_SETUP_S if p.get("warm_deps") else COLD_DEPS_S
+    return SETUP_STATES[state][1]
 
 
 def setup_over(host):
@@ -1272,7 +1318,7 @@ def setup_over(host):
 
 
 def setup_s(host):
-    """Predicted prepare seconds for this job on this worker (probe: warm_git / warm_deps). Cold:
+    """Predicted prepare seconds for this job on this worker (probe: warm_git, setup_state). Cold:
     the base x its measured overrun factor, and never below the SLOWEST of this repo's recent cold
     prepares there (ev.scold: its last 10 in the history window). A big lockfile installs slower than
     the worker's typical cold setup, and runs.log keys a prepare by repo, not lockfile: so one overrun
@@ -1785,6 +1831,7 @@ def score(host, job, cfg=None, model=None):
     host.run_s = host.pred_s * x
     host.run_hi = model.predict_hi(host, host.pred_s, host.src) * x
     host.setup_s = setup_s(host)
+    host.setup_state = setup_state(host)
     # rd_run sends it as spred_s (runs.log), setup_over's reference - only for a placement that expected a
     # cold setup: a warm estimate whose run then installed (a lockfile the probe did not see) is a warm
     # misprediction, and would inflate the worker's cold factor
@@ -1946,8 +1993,9 @@ def rank(hosts, cfg, pool):
     return own + [h for h in order if h not in own]
 
 
-def plan(cfg, job, slug="", deps=(), force=None, probe=None, rcache=None, fresh=False):
-    """-> Plan with hosts in the order rd_run should try them. Probes only in a real pool (or when
+def plan(cfg, job, slug="", deps=(), force=None, probe=None, rcache=None, fresh=False, mirror=""):
+    """-> Plan with hosts in the order rd_run should try them. mirror: the runner's mirror id for this
+    job (rd_run.probe_mirror_id; "" = unknown: the probe reports no warm_wt). Probes only in a real pool (or when
     probe=True, for `rrun --where`). fresh=True (`rrun --where`): no host is skipped on its down memo. rcache (rd_cache.Shared.req()): rides on the home worker's
     probe; its answer is plan.rcache (None: no home worker, not probed, or it did not answer)."""
     skipped = []
@@ -1959,7 +2007,7 @@ def plan(cfg, job, slug="", deps=(), force=None, probe=None, rcache=None, fresh=
         p.self_skip = self_skip
         return p
     home = home_of(hosts) if rcache else None
-    req = {"slug": slug, "deps": [list(d) for d in deps], "sig": job.get("sig") or "",
+    req = {"slug": slug, "wt": mirror, "deps": [list(d) for d in deps], "sig": job.get("sig") or "",
            "kind": kind_of(job.get("sig") or ""), "fam": family_of(kind_of(job.get("sig") or "")),
            "kinds": [list(k) for k in KINDS],
            "days": int(_num(cfg.get("rr_history_days"), EV_DAYS)), "rows": int(_num(cfg.get("rr_history_rows"), EV_ROWS)),
@@ -2170,7 +2218,7 @@ def where_report(cfg, job, p, shards=None):
     pvs = sorted(set(int(_num((h.probe or {}).get("pool_version"), 0)) for h in p.hosts if h.probe is not None))
     if pvs:      # display only: the runner's handshake (PV) is what enforces it
         lines.append("pool version: workers %s, this client %d" % ("/".join(map(str, pvs)), rd_common.POOL_VERSION))
-    lines.append("%-10s %-16s %-7s %5s %9s %8s %5s %5s %9s %7s %-14s %6s %6s %7s %5s" % (
+    lines.append("%-10s %-16s %-7s %5s %9s %8s %5s %5s %9s %7s %-14s %11s %6s %7s %5s" % (
         "worker", "ssh", "state", "free", "load/cpu", "mem GB", "git", "deps", "queue", "run", "(from)", "setup",
         "infra", "finish", "share"))
     for h in p.hosts:
@@ -2181,9 +2229,10 @@ def where_report(cfg, job, p, shards=None):
         yn = lambda k: "-" if not pr else ("warm" if pr.get(k) else "cold")  # noqa: E731
         queue = "-" if h.queue_s is None else fmt_s(h.queue_s) + ("/%d" % h.ahead if h.ahead else "")
         run = fmt_s(h.run_s) if h.rank_s is None or h.rank_s <= h.run_s else "%s-%s" % (fmt_s(h.run_s), fmt_s(h.rank_s))
-        lines.append("%-10s %-16s %-7s %5s %9s %8s %5s %5s %9s %7s %-14s %6s %6s %7s %5s%s" % (
+        setup = fmt_s(h.setup_s) if not pr else "%s %s" % (h.setup_state or "-", fmt_s(h.setup_s))
+        lines.append("%-10s %-16s %-7s %5s %9s %8s %5s %5s %9s %7s %-14s %11s %6s %7s %5s%s" % (
             h.name[:10], str(h.cfg.get("host"))[:16], h.state, free, load, mem, yn("warm_git"),
-            yn("warm_deps"), queue, run, "(%s)" % (h.src or "-"), fmt_s(h.setup_s),
+            yn("warm_deps"), queue, run, "(%s)" % (h.src or "-"), setup,
             "-" if h.p_infra is None else "%.0f%%" % (100 * h.p_infra), fmt_s(h.eta),
             str(pr.get("share") or "-")[:5],
             "  (overloaded: held off)" if h.overloaded
