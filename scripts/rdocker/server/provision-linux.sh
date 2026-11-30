@@ -205,6 +205,8 @@ Match User $RD_USER
   KbdInteractiveAuthentication no
 CONF
 then
+  # socket-activated sshd (Ubuntu 24.04 ssh.socket) has no /run/sshd until a login: `sshd -t` needs it
+  [ "$DRY" = 1 ] || install -d -m 755 /run/sshd
   [ "$DRY" = 1 ] || sshd -t || die "sshd config rejected; /etc/ssh/sshd_config.d/10-rdocker.conf left in place - fix or remove it"
   SSH_CHANGED=1
 fi
