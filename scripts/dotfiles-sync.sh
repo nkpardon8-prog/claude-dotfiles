@@ -86,6 +86,9 @@ _pause() {
 
 DOTFILES_DIR="$HOME/.claude-dotfiles"
 cd "$DOTFILES_DIR" || exit 0
+# Commit-refusal hold (see "COMMIT REFUSALS" below): first-refusal epoch, out of the repo.
+_HELD="$HOME/.claude/.dotfiles-sync-commit-held"
+_COMMIT_GRACE_S=1800
 
 # SELF-HEALING HOOK INSTALL. .git/hooks/ is untracked, so a `git pull` that brings in a
 # fixed install-git-hooks.sh leaves the ALREADY-GENERATED hooks untouched - a clone would
@@ -126,6 +129,7 @@ fi
 # pending: a previously blocked or failed push leaves commits sitting locally, and exiting
 # here would strand them forever once the pause was cleared.
 if git diff --quiet HEAD 2>/dev/null && git diff --cached --quiet 2>/dev/null && [ -z "$(git ls-files --others --exclude-standard)" ]; then
+    /bin/rm -f "$_HELD"   # the refused edit was committed some other way; a later refusal starts fresh
     if _ahead=$(git rev-list --count '@{u}..HEAD' 2>/dev/null); then
         [ "${_ahead:-0}" -eq 0 ] && exit 0
         echo "(dotfiles-sync: tree clean but ${_ahead} commit(s) unpushed - attempting to deliver them.)" >&2
