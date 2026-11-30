@@ -241,8 +241,11 @@ reset_a
 HELD_A="$WORK/host-a/.claude/.dotfiles-sync-commit-held"
 rm -f "$HELD_A"
 mkdir -p "$A/commands"
-big_skill() { awk 'BEGIN { for (i = 0; i < 420; i++) print "Resume step " i ": reread the handoff file and continue the task."; }'; }
-big_skill > "$A/commands/post-compact-resume.md"   # over the 20,000-char cap: a real lint refusal
+# The finished edit is the real skill (passes both lints); half-finished = it plus padding past the
+# 20,000-char cap, so lint-skill-size refuses it.
+done_skill() { cat "$REPO/commands/post-compact-resume.md"; }
+big_skill() { done_skill; awk 'BEGIN { for (i = 0; i < 420; i++) print "Resume step " i ": reread the handoff file and continue the task."; }'; }
+big_skill > "$A/commands/post-compact-resume.md"
 echo "a's edit alongside" >> "$A/notes.txt"
 _head=$(git -C "$A" rev-parse HEAD)
 chk "refused commit exits 5" "$(sync host-a)" "5"
@@ -250,7 +253,7 @@ chk "no pause marker on the first refusal" "$([ -f "$MA" ] && echo present || ec
 chk "HEAD unchanged" "$(git -C "$A" rev-parse HEAD)" "$_head"
 chk "refusal is held for retry" "$([ -s "$HELD_A" ] && echo held)" "held"
 chk "the log names the refusing lint" "$(grep -c 'commit refused (lint-skill-size' "$WORK/host-a.log")" "1"
-printf '%s\n' "# Post-compact resume" "Reread the handoff file." > "$A/commands/post-compact-resume.md"
+done_skill > "$A/commands/post-compact-resume.md"
 chk "once the edit is finished, the next sync commits it" "$(sync host-a):$(committed commands/post-compact-resume.md)" "0:1"
 chk "and pushes it" "$(pushed)" "yes"
 chk "the hold is cleared" "$([ -f "$HELD_A" ] && echo present || echo absent)" "absent"
@@ -261,7 +264,7 @@ echo $(( $(date +%s) - 1900 )) > "$HELD_A"   # refused for longer than the 30-mi
 chk "a refusal that persists past the window exits 5" "$(sync host-a)" "5"
 chk "and pauses with kind other" "$(kind)" "other"
 chk "the pause reason names the refusing lint" "$(reason | grep -c 'lint-skill-size')" "1"
-git -C "$A" checkout -q -- commands/post-compact-resume.md; reset_a; rm -f "$HELD_A"
+done_skill > "$A/commands/post-compact-resume.md"; reset_a; rm -f "$HELD_A"
 
 echo
 echo "---- $PASS passed, $FAIL failed ----"

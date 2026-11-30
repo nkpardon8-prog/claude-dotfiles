@@ -244,6 +244,14 @@ rediscover them, and so a future change does not quietly assume they are handled
   claim otherwise. Nothing stops a human or script deleting the marker outright either. It is a
   notification channel, not an audit log.
 
+- **A refused auto-sync commit is held, not paused, for 30 minutes.** Auto-sync often stages a
+  file mid-edit, and a pre-commit lint or test refuses it. `dotfiles-sync.sh` then re-runs
+  `secret-scan.sh --staged`: a detected secret pauses at once (`kind: secret`), a scan that
+  cannot prove the staged files clean pauses at once (`kind: unproven`). Any other refusal is
+  recorded in `~/.claude/.dotfiles-sync-commit-held` (first-refusal time) and retried by the next
+  run; only a refusal that lasts the whole window pauses (`kind: other`), and the reason quotes
+  the hook's first error line. Proof: `scripts/hooks/test-sync-revert-guard.sh`, T12.
+
 - **The orphan-lock pause does not carry its specific reason.** `install-git-hooks.sh` prints
   which lock to remove and the exact `rm -rf`, but both automatic callers redirect its stderr
   to `/dev/null`, so the marker records only a generic "could not refresh the git hooks". To
