@@ -242,14 +242,43 @@ if [ -n "$_refused" ]; then
         git reset -q HEAD -- "$_rp" || { echo "dotfiles-sync: could not unstage refused $_rp - refusing to commit." >&2; exit 1; }
     done || { _pause "could not unstage a file the revert guard refused - nothing committed" other; exit 12; }
 fi
+# COMMIT REFUSALS: RETRY BEFORE PAUSING, and say why. This hook fires after every tool call, so it
+# routinely stages a file an agent is halfway through editing, and a pre-commit lint or test
+# refuses it. Pausing on that first refusal halted all sync until a human removed the marker,
+# even after the author finished the edit a minute later - and the hook's own error went to
+# /dev/null, so the marker could not say which check refused. A secret, or a staged set the
+# scanner cannot prove clean, still pauses at once; any other refusal is held and retried by the
+# next run, and only pauses (naming the hook's error) once it has persisted for the whole grace
+# window. Proof: scripts/hooks/test-sync-revert-guard.sh, "T12".
 if git diff --cached --quiet; then
-    : # nothing staged — benign, fall through (push may still deliver an earlier held commit)
-elif ! git commit -m "auto-sync: $(date +%Y-%m-%d-%H:%M) from $_host"; then
-    # LOUD fail-closed: a rejected commit (e.g. a pre-commit lint) must never silently
-    # strand staged changes while pushing stale HEAD. Surface it and stop.
-    echo "dotfiles-sync: COMMIT FAILED (pre-commit hook rejected or git error) — staged changes are NOT committed and NOT pushed. Fix the cause, then re-run scripts/dotfiles-sync.sh." >&2
-    _pause "commit failed (pre-commit hook rejected or git error) - staged changes are NOT committed"
-    exit 5
+    /bin/rm -f "$_HELD"   # nothing staged - benign, fall through (push may still deliver an earlier held commit)
+else
+    _cout=$(mktemp "${TMPDIR:-/tmp}/dotfiles-commit.XXXXXX") || {
+        _pause "could not create a temp file for the commit output - staged changes are NOT committed"; exit 5; }
+    if git commit -m "auto-sync: $(date +%Y-%m-%d-%H:%M) from $_host" >"$_cout" 2>&1; then
+        /bin/rm -f "$_cout" "$_HELD"
+    else
+        cat "$_cout" >&2
+        _why=$(grep -m1 -E 'FAIL|BLOCKED|Failed|error|fatal' "$_cout" || grep -m1 . "$_cout")
+        /bin/rm -f "$_cout"
+        bash "$DOTFILES_DIR/scripts/secret-scan.sh" --staged >/dev/null 2>&1
+        _src=$?
+        case "$_src" in
+            0) ;;
+            2) _pause "commit refused and secret-scan found a secret in the staged files" secret; exit 2 ;;
+            *) _pause "commit refused and secret-scan could not prove the staged files clean (exit $_src)" unproven; exit 3 ;;
+        esac
+        _now=$(date +%s)
+        _first=$(head -1 "$_HELD" 2>/dev/null)
+        case "$_first" in ''|*[!0-9]*) _first=$_now; echo "$_now" > "$_HELD" ;; esac
+        if [ $((_now - _first)) -lt "$_COMMIT_GRACE_S" ]; then
+            echo "dotfiles-sync: commit refused (${_why:-no hook output}) - holding, the next run retries; pauses after $((_COMMIT_GRACE_S / 60)) min of refusals." >&2
+            exit 5
+        fi
+        echo "dotfiles-sync: COMMIT REFUSED for $(( (_now - _first) / 60 )) min - staged changes are NOT committed and NOT pushed." >&2
+        _pause "commit refused by pre-commit for $(( (_now - _first) / 60 )) min: ${_why:-no hook output} - fix it, then rm the marker" other
+        exit 5
+    fi
 fi
 # FETCH BEFORE PUSH (2026-08-17). This script NEVER fetched: its only remote reads were
 # `ls-remote` and `gh repo view`, and neither updates a ref. THREE machines push to this one
