@@ -252,9 +252,29 @@ client warm daemon (`com.rdocker.warm`) also mirrors each reachable worker's `ru
 in the background, so an optional Mac's jobs survive it going offline. `--logs DIR` never touches the
 cache; `--cache ''` turns it off. The cache dir has the `--logs` layout, so `--logs` can read it too.
 
+**Worker value** (`--worker-value W`, with `--hours` / `--since` / `--until`, `--json`): one honest
+answer to "is worker W worth keeping?", in seconds agents waited on rrun. It prints only this report.
+Every attempt on W counts (results, code failures, machine failures - timeout, lost, interrupted,
+abandoned setup, OOM / SIGILL, and exit 126 / 127 unless another worker got the same on that command
+group in the window (then the command is wrong: counted, never timed) - and moves off W, whose wait there is pure loss), and
+the machine-failure rate is shown beside every other worker's. W is compared only on the same command
+against the other workers' runs in the same window (the router's selection cannot fake a win): the exact
+argv first; with no exact match, the normalized-command group as a low-confidence fallback, with the run
+scaled by the comparator's measured run ratio to W on the commands both ran. Commands no other worker ran
+are listed apart and never counted. Per W job: was another eligible worker free at its arrival (the same
+slot timeline)? Value = the wait there (0, or until its first slot freed) + that worker's time - W's.
+Totals: net minutes saved (window and per day), losses (moves, machine failures, regrets with the worst
+5, each with wait / setup / run / other on both sides and which cost most), how often W was the only free
+capacity, and the router's cmd_s / pred_s ratio for W and its comparators. Verdict: INSUFFICIENT DATA
+under 20 started runs; DROP under 10 min/day net or a machine-failure rate over 2x the `--reference`
+worker's (default hp); KEEP-NARROW when some compared commands lose on their job values (the winners are named; move and
+failure losses count in the net only); else KEEP. The client's own worktree-lane wait (`lock_s`) is
+left out on both sides.
+
 ```sh
 python3 ~/.claude-dotfiles/scripts/rdocker/share/rd-measure.py --since "2026-11-21 22:30" --until "2026-11-22 08:30"
 python3 .../rd-measure.py --hours 10 --keep /tmp/logs     # the last 10 h, logs saved; --logs DIR re-reads them, --json
 python3 .../rd-measure.py --since ... --until ... --fleet old-fleet.json --save before.json   # pin the fleet of an old window
 python3 .../rd-measure.py --since ... --until ... --client-sha 1a2b3c4 --compare before.json  # one code revision, vs before
+python3 .../rd-measure.py --worker-value trialvm --hours 24            # keep or drop one worker (--reference hp)
 ```
