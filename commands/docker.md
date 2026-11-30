@@ -831,8 +831,12 @@ fleet.json) is used once it answers.
     median; any other estimate ranks on it x 1.25 (`pool`), 1.5 (own 1-2 runs, `kind`, `pool-kind`) or 2
     (`kind-any`, `default`), so a guess never beats a measured worker by a hair. `rrun --where` shows
     both as `run` `48s` or `40s-80s`.
-  - **setup**: the p75 of its measured warm or cold prepares (as the probe sees the packages), else 2 s
-    warm / 90 s cold; + 30 s without the repo's git mirror. A cold setup is corrected by what happened
+  - **setup**: one of three states, as the probe sees the packages: `ready` (this worktree's own
+    mirror there already has them: a checkout), `clone` (only the worker's store or another worktree's
+    mirror has them: copied into a new or stale mirror, measured 33-81 s median on hp / trialvm) or
+    `cold` (an install). Each is the p75 of that worker's runs.log prepares of the same `setup=` kind,
+    else 2 s ready / 60 s clone / 90 s cold; + 30 s without the repo's git mirror. A probe asked without
+    a worktree id (`rdocker warm`) prices ready and clone together (`warm`). A cold setup is corrected by what happened
     (2026-11-21), so a wrong estimate cannot keep winning jobs: it is multiplied by the worker's
     overrun factor (the median actual / `spred_s` of its last 5 cold prepares, 1x to 4x; faster never
     discounts it), and is never below this repo's slowest recent cold prepare on that worker (its last 10:
@@ -902,7 +906,7 @@ fleet.json) is used once it answers.
   Order tried: every worker that can take the job now (free or busy with an eta) by eta, slow ones that
   did not win after them, then the ones with no eta (low memory, no slot of the kind), down, off. The
   job queues on the first (see "How many at once": no bounce, one move). `rrun --where` shows per worker
-  `queue` (with how many wait there), `run (from)`, `setup`, `infra` and `finish`, a `(slow: ...)` note,
+  `queue` (with how many wait there), `run (from)`, `setup` (its state and estimate: `clone 53s`), `infra` and `finish`, a `(slow: ...)` note,
   and `pick: hp (earliest finish ~3m: queues there about 50s behind 2 waiting, then runs; ...)`.
 - **Overloaded workers are held off.** A worker whose 1-min load per CPU thread is at least 1.5 at probe
   time (`rr_overload_ratio`, 0 = off) counts as busy even with a free slot, and its compute estimate is
