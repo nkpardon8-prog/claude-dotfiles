@@ -86,5 +86,23 @@ with tempfile.TemporaryDirectory() as t:
     todo, skipped = m.plan(m.read_sessions(), {"/dev/ttysTEST"}, set())
     check("plan skips a current-account window", not todo and skipped[0][1] == "already linked under this name")
 
+with tempfile.TemporaryDirectory() as t:
+    home = Path(t)
+    m = load(home, "acct-damaged")
+    sess = home / ".claude" / "sessions"
+    sess.mkdir(parents=True, exist_ok=True)
+    rec = {"pid": os.getpid(), "sessionId": "S9", "name": "teams-tab", "kind": "interactive"}
+    # a shorter rewrite that left one byte of the old record behind
+    (sess / "1.json").write_text(json.dumps(rec) + "}")
+    (sess / "2.json").write_text("not json at all")
+    err, real = io.StringIO(), sys.stderr
+    sys.stderr = err
+    try:
+        names = [d.get("name") for d in m.read_sessions()]
+    finally:
+        sys.stderr = real
+    check("a record with trailing junk still lists its window", names == ["teams-tab"])
+    check("a record that cannot be read at all is reported, not dropped silently", "2.json" in err.getvalue())
+
 print(f"\n{'all passed' if not fails else f'{fails} FAILED'}")
 sys.exit(1 if fails else 0)

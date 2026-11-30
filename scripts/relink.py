@@ -49,9 +49,12 @@ def read_sessions():
     rows = []
     for f in sorted(SESS.glob("*.json")):
         try:
-            d = json.loads(f.read_text())
+            # Claude Code can leave bytes of a longer, older record after the new one: read the first object.
+            d = json.JSONDecoder().raw_decode(f.read_text().lstrip())[0]
             pid = int(d["pid"])
         except Exception:
+            # A skipped record is a window missing from every list, so say which one.
+            print(f"relink: cannot read window record {f.name}; that window is NOT covered", file=sys.stderr)
             continue
         if d.get("kind") not in (None, "interactive"):
             continue
