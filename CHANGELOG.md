@@ -2,6 +2,17 @@
 
 All notable changes to this Claude Code dotfiles repo. Most recent first.
 
+## 2026-11-29 - dotfiles-sync: a lint refusing a half-finished edit no longer halts sync
+
+- Sync paused twice this week (11-25 and 11-28) because auto-sync staged a file mid-edit
+  (`agents/general-purpose.md`, then `commands/plan.md`) and a pre-commit test or lint refused it. The
+  pause outlived the fix and needed a human to remove the marker, and the marker never said which
+  check refused, because the hook's output went to `/dev/null`.
+- Now a refused commit re-runs `secret-scan.sh --staged` (a secret or an unprovable scan still pauses at
+  once), otherwise it is held in `~/.claude/.dotfiles-sync-commit-held` and retried by the next run. It
+  pauses only after 30 minutes of refusals, with the hook's first error line in the marker.
+- Proof: `scripts/hooks/test-sync-revert-guard.sh` T12 (8 failures on the old script, 63/63 pass now).
+
 ## 2026-11-24 - rdocker: give a lent server back (`unprovision-linux.sh`, `rdocker remove-server`)
 
 - New `scripts/rdocker/server/unprovision-linux.sh`: the exact reverse of `provision-linux.sh` (and its
