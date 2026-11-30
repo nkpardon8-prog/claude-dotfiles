@@ -200,6 +200,24 @@
       "heavy_slots": 0,
       "mem_gb": 16,
       "enabled": true
+    },
+    {
+      "alias": "rd-trialvm",
+      "ip": "100.73.155.111",
+      "port": 22,
+      "user": "rd",
+      "os": "linux",
+      "wsl": false,
+      "speed": 0.48,
+      "max_slots": 14,
+      "heavy_slots": 8,
+      "mem_gb": 8,
+      "name": "trialvm",
+      "roles": [
+        "worker"
+      ],
+      "enabled": true,
+      "ts_key_expiry": "2027-05-29"
     }
   ],
   "wt_lanes": 3,
