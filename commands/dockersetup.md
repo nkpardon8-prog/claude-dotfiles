@@ -113,7 +113,8 @@ The friend can run the script alone: `sudo bash unprovision-linux.sh [--user rd]
   `rdocker.rrun` / `.keep` / `.ttl` / `.placed`, an rrun compose project), their networks, and their volumes
   (labelled, or made by one of our containers: mounted by it and created no earlier). Never anything else; a
   docker listing that fails means nothing in docker is removed.
-- Takes away both loop images (`/var/lib/docker` ext4, `~rd/rr` XFS), their fstab line / mount unit, and puts
+- Takes away both loop images (`/var/lib/docker` ext4, `~rd/rr` XFS; in RAM mode also its tmpfs and
+  `/var/lib/rdocker-rr-keep`, the on-disk `~/rr/log`), their fstab line / mount unit, and puts
   `/var/lib/docker.pre-rdocker` back (images on our disk go with it). A docker disk that holds any container,
   volume or network that is not ours is KEPT (and docker is never restarted under someone's containers);
   re-run once it is moved. Such a run exits 3 ("incomplete"), and remove-server then leaves fleet.json alone.

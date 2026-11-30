@@ -10,8 +10,13 @@
 #   mini-a (HDD)      24-27 s + 7.3 s writeback     ->  XFS reflink 2.9 s + 0.7 s
 #
 #   rd-rrfs status              one line: rr=<path> fs=<type> reflink=0|1 img=<path> img_gb=<n> staged=0|1 old=0|1
+#                               mode=disk|ram:<gb>:live=0|1
 #   rd-rrfs create --gb N       xfsprogs, the image (sparse; refused when N could overcommit the disk, see
 #                               max_gb), mkfs.xfs -m reflink=1, the rd-rrfs.service unit (enabled). Idempotent.
+#   rd-rrfs create --ram [--gb N|auto]   RAM mode (see below): the same image on a tmpfs. Idempotent.
+#   rd-rrfs mode                `disk`, or `ram gb=<n> live=0|1` (live = ~/rr is the RAM volume)
+#   rd-rrfs ram-auto            the RAM volume GB provision should make here, 0 = none (see ram_auto)
+#   rd-rrfs save                RAM mode: copy the files that must survive a reboot to the root disk (ExecStop)
 #   rd-rrfs presync             mount the image at STAGE and copy ~/rr into it while the worker runs (no locks).
 #                               Repeatable: each pass is a delta. Never touches ~/rr.
 #   rd-rrfs cutover             only when no slot is held: hold every slot lock, stop the timers that write
@@ -20,7 +25,8 @@
 #                               verify rolls back.
 #   rd-rrfs mount               (rd-rrfs.service, at boot) attach + mount the image at ~/rr
 #   rd-rrfs rollback            undo a cutover: unmount, put ~/rr.pre-xfs back (data written since is lost)
-#   rd-rrfs drop-old            delete ~/rr.pre-xfs once ~/rr is the XFS mount (frees the old copy's disk)
+#   rd-rrfs drop-old            delete ~/rr.pre-xfs once ~/rr is the XFS mount (frees the old copy's disk); in
+#                               RAM mode moved from the disk image, that image is the old copy and goes instead
 #   rd-rrfs restore-nm          after a cutover by an older rd-rrfs: put back the node_modules it left out
 #
 # What the copy keeps (store / mirror names: rr_runner.pl deps_key, prepare_mirror):
@@ -40,20 +46,67 @@
 # counts toward its drain) instead of silently filling the root disk with a cold ~/rr. rd-doctor also watches
 # the disk under the image (a sparse image needs room to allocate).
 # Rollback by hand: `rd-rrfs rollback` (before drop-old), or: systemctl disable --now rd-rrfs; chattr -i ~rd/rr.
+#
+# RAM mode (a big-RAM worker on a slow disk; measured on a 52 MB/s virtual disk: one 810 MB / 37k-file store
+# entry copies in 122 s there, 3.4 s in RAM). The same volume, its image file on a dedicated tmpfs ($RAMDIR,
+# root 0700) instead of the root disk, so reflink, the immutable mountpoint, the unit and the cutover all work
+# as above. The mode lives in $MODE_FILE on the root disk (live=1 once a cutover or a fresh create made ~/rr
+# the RAM volume). The tmpfs is N GB; the image is N-1 GB, so the image can never fill the tmpfs: a full volume
+# is ENOSPC inside XFS (what rd-tune's prune and rd-doctor already watch on ~/rr), never a failed write under
+# it. Mounted with discard, so files deleted in XFS punch holes in the image and give the memory back.
+#   * refused below 64 GB of RAM or above 40% of it; --gb auto = min(48, 40% of MemTotal).
+#   * memory accounting: the tmpfs pages are Shmem, which MemAvailable leaves out, so the live gates (rd-tune's
+#     slot cap, rd-doctor's memory rule, the pool probe's mem_free_pct) see the volume as used. The heavy-slot
+#     ceiling (rr_runner.pl ram_heavy_cap) counts MemTotal and does not: it can over-count by up to N GB.
+#   * at boot the tmpfs is empty: `mount` makes a fresh tmpfs + image + mkfs, mounts it, then puts back what
+#     must survive from $KEEP on the root disk. Everything else under ~/rr is a rebuildable cache (store,
+#     mirrors, git bare repos, tools, pnpm-store, spool, tmp, slots.cap which rd-tune rewrites each tick): the
+#     first jobs run cold once. What survives:
+#       ~/rr/log        bind-mounted from $KEEP/log (runs.log is the pool's measurement record; the reporter
+#                       tails it by inode, so it must stay the same file across reboots)
+#       $KEEP_FILES     copied to $KEEP/files at the cutover and on every clean stop (ExecStop=rd-rrfs save),
+#                       copied back at boot. After a crash the last saved values come back; both are
+#                       re-learned anyway (pool_version: the next client raises it; speed: rrun --bench).
+#   * cutover: presync + cutover as above, from a plain ~/rr (the old copy stays as ~/rr.pre-xfs) or from the
+#     disk image (that image is the old copy: cutover lazily unmounts it, rollback mounts it again, drop-old
+#     deletes it). The copy stops once the RAM volume itself is down to RESERVE_GB (5 in RAM mode) free.
+#   * rollback also frees the tmpfs; a rollback of a RAM volume that never went live abandons it. Rollback
+#     starts only with every slot free but does not hold them (they are open files on the volume it unmounts):
+#     a run that starts and ends in that moment loses its runs.log line; one still running fails the unmount,
+#     and ~/rr stays the RAM volume.
+#
 # Env: RD_RRFS_USER (else tune.conf's RD_USER, else rd); RD_DU_CMD (prints what `du -sxk ~/rr` does: an operator
 # who already knows ~/rr's size can skip a slow du on create). Test hooks (env): RD_CONF, RD_RRFS_ROOT,
-# RD_RRFS_IMG, RD_RRFS_STAGE, RD_RRFS_UNIT_DIR, RD_RRFS_RESERVE_GB, RD_RRFS_LOCK, RD_RRFS_CLONE (the reflink copy
-# argv), RD_RRFS_RSYNC (the rsync argv), RD_RRFS_OTHER_IMGS, RD_DF_CMD, RD_NO_SERVICES=1, RD_RRFS_SELF (this
-# script's path for the unit). `rd-rrfs --source` only defines the functions.
+# RD_RRFS_IMG (the disk image), RD_RRFS_STAGE, RD_RRFS_UNIT_DIR, RD_RRFS_RESERVE_GB, RD_RRFS_LOCK, RD_RRFS_CLONE
+# (the reflink copy argv), RD_RRFS_RSYNC (the rsync argv), RD_RRFS_OTHER_IMGS, RD_DF_CMD, RD_NO_SERVICES=1,
+# RD_RRFS_SELF (this script's path for the unit), RD_RRFS_RAMDIR, RD_RRFS_KEEP, RD_RRFS_MODE_FILE, RD_MEMINFO,
+# RD_RRFS_ROTA (0|1: is the root disk rotational), RD_RRFS_PROBE_MBPS (its write speed). `rd-rrfs --source`
+# only defines the functions.
 set -u
 CONF="${RD_CONF:-/etc/rdocker/tune.conf}"
 RD_USER=${RD_RRFS_USER:-rd}   # provision passes it (tune.conf comes later there)
 [ -z "${RD_RRFS_USER:-}" ] && [ -r "$CONF" ] && { _u=$(sed -n 's/^RD_USER=//p' "$CONF" | head -1); [ -n "$_u" ] && RD_USER=$_u; }
 RR="${RD_RRFS_ROOT:-$(getent passwd "$RD_USER" 2>/dev/null | cut -d: -f6)/rr}"
-IMG="${RD_RRFS_IMG:-/var/lib/rdocker-rr.xfs}"
+DISK_IMG="${RD_RRFS_IMG:-/var/lib/rdocker-rr.xfs}"
+RAMDIR="${RD_RRFS_RAMDIR:-/var/lib/rdocker-rr-ram}"
+RAM_IMG="$RAMDIR/rr.xfs"
+KEEP="${RD_RRFS_KEEP:-/var/lib/rdocker-rr-keep}"
+KEEP_FILES="speed pool_version state/*.legacy-peer-deps"   # paths under ~/rr (globs)
+MODE_FILE="${RD_RRFS_MODE_FILE:-/etc/rdocker/rrfs.mode}"
+MEMINFO="${RD_MEMINFO:-/proc/meminfo}"
+RAM_FLOOR_GB=64 RAM_PCT=40 RAM_AUTO_MAX_GB=48 RAM_AUTO_MIN_MEM_GB=96 SLOW_DISK_MBPS=100
 STAGE="${RD_RRFS_STAGE:-/var/lib/rdocker-rr.stage}"
 OLD="$RR.pre-xfs"
-RESERVE_GB=${RD_RRFS_RESERVE_GB:-15}
+die() { echo "rd-rrfs: $*" >&2; exit 1; }
+# The mode file (root-written, on the root disk): mode=ram, gb=<tmpfs GB>, live=0|1. None = disk mode.
+MODE=disk RAM_GB="" LIVE=0
+if [ -e "$MODE_FILE" ]; then
+  MODE=$(sed -n 's/^mode=//p' "$MODE_FILE" | head -1); RAM_GB=$(sed -n 's/^gb=//p' "$MODE_FILE" | head -1)
+  LIVE=$(sed -n 's/^live=//p' "$MODE_FILE" | head -1)
+  [ "$MODE" = ram ] && [[ "$RAM_GB" =~ ^[0-9]+$ ]] && [[ "$LIVE" =~ ^[01]$ ]] || die "bad $MODE_FILE (want mode=ram, gb=N, live=0|1)"
+fi
+IMG=$DISK_IMG; [ "$MODE" = ram ] && IMG=$RAM_IMG
+RESERVE_GB=${RD_RRFS_RESERVE_GB:-$([ "$MODE" = ram ] && echo 5 || echo 15)}
 UNIT="${RD_RRFS_UNIT_DIR:-/etc/systemd/system}/rd-rrfs.service"
 SELF="${RD_RRFS_SELF:-/usr/local/bin/rd-rrfs}"
 # shellcheck disable=SC2206  # word-split on purpose: an argv
@@ -85,7 +138,6 @@ take_lock() {
   echo $$ > "$LOCKD/pid"
   trap 'rm -rf "$LOCKD"' EXIT
 }
-die() { echo "rd-rrfs: $*" >&2; exit 1; }
 
 # ------------------------------------------------------------------------------------------- facts
 fs_of() { findmnt -no FSTYPE -T "$1" 2>/dev/null | head -1; }
@@ -138,40 +190,195 @@ max_gb() {
 }
 
 status() {
-  local gb=0
+  local gb=0 mode=disk
   [ -f "$IMG" ] && gb=$(( $(perl -e 'print +(stat shift)[7]' "$IMG") / 1073741824 ))
-  printf 'rd-rrfs: rr=%s fs=%s reflink=%s img=%s img_gb=%s staged=%s old=%s\n' "$RR" "$(fs_of "$RR")" \
+  [ "$MODE" = ram ] && mode="ram:$RAM_GB:live=$LIVE"
+  printf 'rd-rrfs: rr=%s fs=%s reflink=%s img=%s img_gb=%s staged=%s old=%s mode=%s\n' "$RR" "$(fs_of "$RR")" \
     "$( [ -d "$RR" ] && reflink_ok "$RR" && echo 1 || echo 0)" "$IMG" "$gb" \
-    "$(is_mount "$STAGE" && echo 1 || echo 0)" "$( [ -e "$OLD" ] && echo 1 || echo 0)"
+    "$(is_mount "$STAGE" && echo 1 || echo 0)" "$( [ -e "$OLD" ] || old_is_disk_img && echo 1 || echo 0)" "$mode"
+}
+
+# ------------------------------------------------------------------------------------------- RAM mode
+img_in_ram() { [ "$IMG" = "$RAM_IMG" ]; }
+ram_live() { [ "$MODE" = ram ] && [ "$LIVE" = 1 ]; }
+# a RAM volume moved in from the disk image: that image is the old copy (rollback / drop-old)
+old_is_disk_img() { ram_live && [ ! -e "$OLD" ] && [ -f "$DISK_IMG" ]; }
+mem_kb() { awk '$1 == "MemTotal:" { print $2; exit }' "$MEMINFO" 2>/dev/null; }
+# MemTotal runs 1-3% under the installed RAM (firmware and kernel reservations): "at least F GB" of RAM is
+# MemTotal >= 97% of F GiB, so a 64 GB box passes a 64 GB floor
+mem_at_least() { local kb; kb=$(mem_kb); [ -n "$kb" ] && [ "$kb" -ge $(( $1 * 1048576 * 97 / 100 )) ]; }
+ram_max_gb() { local kb; kb=$(mem_kb); echo $(( ${kb:-0} * RAM_PCT / 100 / 1048576 )); }
+ram_auto_gb() { local m; m=$(ram_max_gb); [ "$m" -gt "$RAM_AUTO_MAX_GB" ] && m=$RAM_AUTO_MAX_GB; echo "$m"; }
+check_ram_gb() {   # $1 GB: refused below the RAM floor and above RAM_PCT % of MemTotal
+  local max
+  mem_at_least "$RAM_FLOOR_GB" || die "--ram needs at least $RAM_FLOOR_GB GB of RAM (MemTotal $(( $(mem_kb) / 1048576 )) GB)"
+  max=$(ram_max_gb)
+  [[ "$1" =~ ^[0-9]+$ ]] && [ "$1" -ge 9 ] || die "--ram --gb N needs N >= 9 (the image is N-1 GB)"
+  [ "$1" -le "$max" ] || die "--ram --gb $1 is over ${RAM_PCT}% of RAM: at most $max GB"
+}
+write_mode() {   # MODE RAM_GB LIVE -> MODE_FILE (atomic)
+  mkdir -p "$(dirname "$MODE_FILE")"
+  printf 'mode=ram\ngb=%s\nlive=%s\n' "$RAM_GB" "$LIVE" > "$MODE_FILE.tmp" && mv "$MODE_FILE.tmp" "$MODE_FILE" \
+    || { echo "rd-rrfs: cannot write $MODE_FILE" >&2; return 1; }
+}
+loops_of() { losetup -j "$1" -nO NAME 2>/dev/null; }
+# The tmpfs and the image in it, formatted. mkfs only for an image just made, or one no loop device holds
+# that is not XFS (a create that stopped before mkfs): never over one that may be mounted.
+ensure_ram() {
+  local fresh=0
+  if ! is_mount "$RAMDIR"; then
+    mkdir -p "$RAMDIR" && chmod 700 "$RAMDIR"
+    mount -t tmpfs -o "size=${RAM_GB}g,mode=700,uid=0,gid=0" rdocker-rr-ram "$RAMDIR" || die "cannot mount the tmpfs at $RAMDIR"
+  fi
+  if [ ! -f "$RAM_IMG" ]; then
+    truncate -s "$(( RAM_GB - 1 ))G" "$RAM_IMG" || die "cannot create $RAM_IMG"
+    chmod 600 "$RAM_IMG"; fresh=1
+  fi
+  if [ "$fresh" = 1 ] || { [ -z "$(loops_of "$RAM_IMG")" ] && ! blkid -p -s TYPE -o value "$RAM_IMG" 2>/dev/null | grep -qx xfs; }; then
+    mkfs.xfs -q -m reflink=1 -s size=4096 -L rdrr "$RAM_IMG" || die "mkfs.xfs failed"
+  fi
+}
+release_ram() {   # unmount the stage, detach the image, unmount the tmpfs: its memory goes back
+  local d
+  is_mount "$STAGE" && umount "$STAGE"
+  for d in $(loops_of "$RAM_IMG"); do losetup -d "$d"; done
+  if is_mount "$RAMDIR"; then umount "$RAMDIR" || { echo "rd-rrfs: cannot unmount $RAMDIR" >&2; return 1; }; fi
+  return 0
+}
+# ~/rr/log is $KEEP/log on the root disk. Its mountpoint in the volume is left immutable like ~/rr's, so a
+# lost bind fails the writes instead of logging into RAM.
+bind_log() {
+  is_mount "$RR/log" && return 0
+  [ -d "$RR/log" ] || mkdir "$RR/log" || return 1
+  chattr +i "$RR/log" 2>/dev/null || true
+  if [ ! -d "$KEEP/log" ]; then
+    mkdir -p "$KEEP" && chmod 755 "$KEEP" && mkdir -m 700 "$KEEP/log" && chown "$RD_USER": "$KEEP/log" || return 1
+  fi
+  mount --bind "$KEEP/log" "$RR/log"
+}
+# Refused when $KEEP/log/runs.log is newer than ~/rr's: then the RAM volume logged there after this copy of
+# ~/rr was taken (a rollback that did not finish), and an exact copy would delete those lines.
+sync_log() {   # the copy pass for ~/rr/log in RAM mode: into $KEEP/log, exact
+  mkdir -p "$KEEP" && chmod 755 "$KEEP" || return 1
+  if [ -f "$KEEP/log/runs.log" ] && [ "$KEEP/log/runs.log" -nt "$RR/log/runs.log" ]; then
+    echo "rd-rrfs: $KEEP/log/runs.log is newer than $RR/log/runs.log: copy $KEEP/log into $RR/log first" >&2; return 1
+  fi
+  if [ -d "$RR/log" ]; then
+    mkdir -p "$KEEP/log"; copy_attr "$RR/log" "$KEEP/log"
+    rs --delete "$RR/log/" "$KEEP/log/"
+  else
+    [ -d "$KEEP/log" ] || { mkdir -m 700 "$KEEP/log" && chown "$RD_USER": "$KEEP/log"; }
+  fi
+}
+save_keep() {   # $KEEP_FILES of ~/rr -> $KEEP/files (each one atomic; owner and mode kept)
+  local g f rel
+  mkdir -p "$KEEP/files" && chmod 700 "$KEEP/files" || return 1
+  for g in $KEEP_FILES; do
+    for f in "$RR"/$g; do
+      [ -f "$f" ] && [ ! -L "$f" ] || continue
+      rel=${f#"$RR"/}
+      mkdir -p "$KEEP/files/$(dirname "$rel")"
+      cp -p "$f" "$KEEP/files/$rel.tmp" && mv "$KEEP/files/$rel.tmp" "$KEEP/files/$rel"
+    done
+  done
+}
+restore_keep() {   # $KEEP/files -> a fresh ~/rr, only what it lacks
+  local g f rel
+  for g in $KEEP_FILES; do
+    for f in "$KEEP/files"/$g; do
+      [ -f "$f" ] || continue
+      rel=${f#"$KEEP/files"/}
+      [ -e "$RR/$rel" ] && continue
+      as_rd mkdir -p "$RR/$(dirname "$rel")" && cp -p "$f" "$RR/$rel"
+    done
+  done
+}
+save() {
+  ram_live && rr_is_xfs || return 0
+  save_keep && say "saved $KEEP_FILES to $KEEP/files"
+}
+# The RAM volume provision makes on this box, in GB; 0 = none. A big-RAM box (>= RAM_AUTO_MIN_MEM_GB) whose
+# root disk is rotational, or writes slower than SLOW_DISK_MBPS (a virtual disk may claim rotational=0).
+write_mbps() {   # $1 dir -> MB/s of a 256 MB direct write there
+  local f t0 t1
+  f=$(mktemp "$1/.rd-rrfs-probe.XXXXXX") || return 1
+  t0=$(date +%s%N)
+  dd if=/dev/zero of="$f" bs=1M count=256 oflag=direct conv=fsync 2>/dev/null
+  t1=$(date +%s%N); rm -f "$f"
+  [ "$t1" -gt "$t0" ] && echo $(( 256 * 1000000000 / (t1 - t0) ))
+}
+ram_auto() {
+  local src rota mbps dir
+  mem_at_least "$RAM_AUTO_MIN_MEM_GB" || { echo "rd-rrfs: ram-auto: under $RAM_AUTO_MIN_MEM_GB GB of RAM" >&2; echo 0; return; }
+  dir=$(dirname "$DISK_IMG")
+  rota=${RD_RRFS_ROTA:-}
+  if [ -z "$rota" ]; then
+    src=$(findmnt -no SOURCE -T "$dir" 2>/dev/null | head -1); src=${src%%\[*}
+    rota=$(lsblk -ndo ROTA "$src" 2>/dev/null | head -1 | tr -d ' ')
+  fi
+  if [ "$rota" != 1 ]; then
+    mbps=${RD_RRFS_PROBE_MBPS:-$(write_mbps "$dir")}
+    if [ -z "$mbps" ] || [ "$mbps" -ge "$SLOW_DISK_MBPS" ]; then
+      echo "rd-rrfs: ram-auto: $dir is not rotational and writes ${mbps:-?} MB/s" >&2; echo 0; return
+    fi
+  fi
+  ram_auto_gb
 }
 
 # ------------------------------------------------------------------------------------------- create
 unit_text() {
+  # RAM mode: the image is gone after a reboot, so the condition is the mode file; ExecStop saves what must
+  # survive (stopped after everything in Before=, so after the last run and the reporter)
+  # Without default dependencies systemd never stops the unit at shutdown (systemd-shutdown just kills and
+  # unmounts), so ExecStop would never run: Conflicts= shutdown.target makes it stop. After= its own mount: it
+  # then stops before ~/rr is unmounted (that mount is made by this unit, so it is not in local-fs.target).
+  local cond=$IMG desc="its reflink XFS image ($IMG)" stop="" after=local-fs.target before="" m
+  if [ "$MODE" = ram ]; then
+    cond=$MODE_FILE desc="its reflink XFS image in RAM ($RAM_IMG; ~/rr/log on $KEEP)"
+    stop="ExecStop=$SELF save" before=" shutdown.target"
+    # systemd names a mount by its real path (a symlinked /home)
+    m=$(systemd-escape --path --suffix=mount "$(realpath "$RR" 2>/dev/null || echo "$RR")" 2>/dev/null) && after="$after $m"
+  fi
   cat <<UNIT
 [Unit]
-Description=rdocker: ~$RD_USER/rr on its reflink XFS image ($IMG)
+Description=rdocker: ~$RD_USER/rr on $desc
 DefaultDependencies=no
-After=local-fs.target
-Before=ssh.service sshd.service docker.service rd-tune.service rd-doctor.service systemd-user-sessions.service
-ConditionPathExists=$IMG
+After=$after
+Before=ssh.service sshd.service docker.service rd-tune.service rd-doctor.service systemd-user-sessions.service$before
+${stop:+Conflicts=shutdown.target
+}ConditionPathExists=$cond
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=$SELF mount
-
+${stop:+$stop
+}
 [Install]
 WantedBy=multi-user.target
 UNIT
+}
+write_unit() {
+  local tmp; tmp=$(mktemp)
+  unit_text > "$tmp"
+  if ! cmp -s "$tmp" "$UNIT"; then
+    mkdir -p "$(dirname "$UNIT")"; install -m 644 "$tmp" "$UNIT"
+    [ -n "${RD_NO_SERVICES:-}" ] || systemctl daemon-reload
+    say "wrote $UNIT"
+  fi
+  rm -f "$tmp"
+}
+need_xfsprogs() {
+  command -v mkfs.xfs >/dev/null 2>&1 && return 0
+  say "installing xfsprogs"
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -q xfsprogs >/dev/null || die "apt-get install xfsprogs failed"
 }
 
 create() {
   local gb=$1 max
   [[ "$gb" =~ ^[0-9]+$ ]] && [ "$gb" -ge 8 ] || die "--gb N (>= 8) is required"
-  command -v mkfs.xfs >/dev/null 2>&1 || {
-    say "installing xfsprogs"
-    DEBIAN_FRONTEND=noninteractive apt-get install -y -q xfsprogs >/dev/null || die "apt-get install xfsprogs failed"
-  }
+  [ "$MODE" = disk ] || die "$MODE_FILE says RAM mode: rd-rrfs rollback first"
+  need_xfsprogs
   if [ ! -f "$IMG" ]; then
     max=$(max_gb)
     [ "$gb" -le "$max" ] || die "--gb $gb could overfill $(dirname "$IMG"): at most $max GB (keeps ${RESERVE_GB} GB free once the old ~/rr is dropped)"
@@ -184,55 +391,107 @@ create() {
     mkfs.xfs -q -m reflink=1 -s size=4096 -L rdrr "$IMG" || die "mkfs.xfs failed"
     say "formatted $IMG (xfs, reflink=1)"
   fi
-  local tmp; tmp=$(mktemp)
-  unit_text > "$tmp"
-  if ! cmp -s "$tmp" "$UNIT"; then
-    mkdir -p "$(dirname "$UNIT")"; install -m 644 "$tmp" "$UNIT"
-    [ -n "${RD_NO_SERVICES:-}" ] || systemctl daemon-reload
-    say "wrote $UNIT"
-  fi
-  rm -f "$tmp"
+  write_unit
   [ -n "${RD_NO_SERVICES:-}" ] || systemctl enable rd-rrfs.service >/dev/null 2>&1
 }
 
+# RAM mode. Live at once on a box whose ~/rr is an empty plain dir with no disk image and no old copy (nothing
+# to copy: the unit mounts it);
+# otherwise staged (live=0) until a cutover: the box keeps its current ~/rr, also across a reboot.
+create_ram() {
+  local gb=${1:-auto}
+  [ "$gb" = auto ] && gb=$(ram_auto_gb)
+  check_ram_gb "$gb"
+  if [ "$MODE" = ram ]; then
+    [ "$RAM_GB" = "$gb" ] || die "$MODE_FILE says a ${RAM_GB} GB RAM volume: rd-rrfs rollback first to change it"
+  else
+    # an old copy from an earlier cutover would be taken for this one's by a rollback; cutover refuses it anyway
+    [ -e "$OLD" ] && die "$OLD exists (the copy from an earlier cutover): rd-rrfs drop-old first"
+    LIVE=0
+    # never over a disk image or an old copy (a box whose image did not mount shows an empty ~/rr too)
+    is_mount "$RR" || [ -n "$(ls -A "$RR" 2>/dev/null)" ] || [ -e "$DISK_IMG" ] || [ -e "$OLD" ] || LIVE=1
+    MODE=ram RAM_GB=$gb IMG=$RAM_IMG
+  fi
+  need_xfsprogs
+  ensure_ram
+  write_mode || exit 1
+  write_unit
+  [ -n "${RD_NO_SERVICES:-}" ] || systemctl enable rd-rrfs.service >/dev/null 2>&1
+  say "RAM volume: ${gb} GB tmpfs at $RAMDIR, image $RAM_IMG ($(( gb - 1 )) GB); live=$LIVE$([ "$LIVE" = 0 ] && echo " (rd-rrfs presync, then cutover)")"
+}
+
 # ------------------------------------------------------------------------------------------- mount
-attach() {   # -> the loop device holding IMG (attached once, direct I/O)
-  local dev
-  dev=$(losetup -j "$IMG" -nO NAME 2>/dev/null | head -1)
-  [ -n "$dev" ] || dev=$(losetup --find --show --direct-io=on --sector-size 4096 "$IMG") || return 1
+# -> the loop device holding IMG (attached once). Direct I/O on a disk image (no second page cache of it);
+# never on the tmpfs one: tmpfs takes O_DIRECT only on newer kernels, and its pages are the storage anyway.
+attach() {
+  local dev dio=(--direct-io=on)
+  img_in_ram && dio=()
+  dev=$(loops_of "$IMG" | head -1)
+  [ -n "$dev" ] || dev=$(losetup --find --show ${dio[@]+"${dio[@]}"} --sector-size 4096 "$IMG") || return 1
   echo "$dev"
 }
 
 mount_at() {   # $1 dir
-  local dev
+  local dev opts=noatime
   is_mount "$1" && [ "$(fs_of "$1")" = xfs ] && return 0
+  img_in_ram && opts=noatime,discard   # deleted blocks become holes in the tmpfs file: memory back
   dev=$(attach) || die "cannot attach $IMG"
   mkdir -p "$1"
-  mount -o noatime "$dev" "$1" || die "cannot mount $dev at $1"
+  mount -o "$opts" "$dev" "$1" || die "cannot mount $dev at $1"
   # a fresh volume's root (root-owned after mkfs) goes to the rd user; a copy pass then takes ~/rr's own mode
   [ "$(perl -e 'print scalar getpwuid((stat shift)[4])' "$1")" = "$RD_USER" ] || { chown "$RD_USER": "$1"; chmod 755 "$1"; }
 }
 
-do_mount() {
-  rr_is_xfs && { say "$RR already mounted"; return 0; }
-  # at boot the mountpoint is the empty immutable dir cutover left; anything else means no cutover yet
-  # (a fresh box's ~/rr is empty too: it gets the same immutable mountpoint)
+# at boot the mountpoint is the empty immutable dir cutover left; anything else means no cutover yet
+# (a fresh box's ~/rr is empty too: it gets the same immutable mountpoint)
+prep_mountpoint() {
   if [ -n "$(ls -A "$RR" 2>/dev/null)" ]; then die "$RR is not empty: run rd-rrfs presync + cutover first"; fi
   is_mount "$STAGE" && umount "$STAGE"
   if [ ! -d "$RR" ] || [ "$(perl -e 'print scalar getpwuid((stat shift)[4])' "$RR")" != root ]; then
     mkdir -p "$RR" && chown root: "$RR" && chmod 755 "$RR"
     chattr +i "$RR" 2>/dev/null || true
   fi
+}
+
+do_mount() {
+  if ram_live; then mount_ram; return; fi
+  rr_is_xfs && { say "$RR already mounted"; return 0; }
+  if [ "$MODE" = ram ]; then   # staged, not live: the box keeps the disk image (or its plain ~/rr) until the cutover
+    [ -f "$DISK_IMG" ] || { say "RAM volume staged, not live; $RR stays as it is"; return 0; }
+    IMG=$DISK_IMG
+  fi
+  prep_mountpoint
   mount_at "$RR"
   say "mounted $IMG at $RR"
+}
+
+# RAM mode, live: after a reboot the tmpfs is empty, so this makes the volume afresh (an empty store: the
+# first jobs run cold), then binds ~/rr/log and puts back $KEEP_FILES. A failed bind unmounts ~/rr again: runs
+# fail loudly (rc=70) rather than log into RAM.
+mount_ram() {
+  local mounted=0
+  if ! rr_is_xfs; then
+    prep_mountpoint
+    ensure_ram
+    mount_at "$RR"; mounted=1
+  fi
+  if ! bind_log; then
+    if [ "$mounted" = 1 ]; then umount "$RR" || echo "rd-rrfs: cannot unmount $RR either: it is mounted without its log" >&2; fi
+    die "cannot bind $KEEP/log onto $RR/log"
+  fi
+  restore_keep
+  [ -d "$RR/slots" ] || as_rd mkdir -p "$RR/slots"
+  say "mounted $IMG (RAM, ${RAM_GB} GB tmpfs) at $RR; $RR/log is $KEEP/log"
 }
 
 # ------------------------------------------------------------------------------------------- copy
 # The top-level "name" of an npm install (node_modules/.package-lock.json), "" when none.
 nm_name() { sed -n 's/^  "name": "\(.*\)",$/\1/p' "$1/.package-lock.json" 2>/dev/null | head -1; }
-room_ok() {
-  local a; a=$(avail_gb "$(dirname "$IMG")")
-  [ -n "$a" ] && [ "$a" -ge "$RESERVE_GB" ] || { echo "rd-rrfs: stopping: $(dirname "$IMG") has ${a:-?} GB free (< ${RESERVE_GB} GB)" >&2; return 1; }
+room_ok() {   # the disk under the image; in RAM mode the volume itself (the tmpfs cannot fill: see the header)
+  local d a
+  d=$(dirname "$IMG"); img_in_ram && d=$STAGE
+  a=$(avail_gb "$d")
+  [ -n "$a" ] && [ "$a" -ge "$RESERVE_GB" ] || { echo "rd-rrfs: stopping: $d has ${a:-?} GB free (< ${RESERVE_GB} GB)" >&2; return 1; }
 }
 
 # store entries: new ones only (they never change); base = the newest copied entry of the same package name.
@@ -364,16 +623,34 @@ restore_nm() {
 }
 
 sync_rest() {   # everything else under ~/rr (small: git, logs, state, slots, tools, pnpm-store, ...); never
-                # .trash (what rd-tune's prune is still deleting)
-  rs --delete --exclude=/deps --exclude=/w --exclude=/w2 --exclude=/.trash "$RR/" "$STAGE/"
+                # .trash (what rd-tune's prune is still deleting). RAM mode: the log goes to $KEEP (sync_log).
+  local x=(); img_in_ram && x=(--exclude=/log)
+  rs --delete --exclude=/deps --exclude=/w --exclude=/w2 --exclude=/.trash ${x[@]+"${x[@]}"} "$RR/" "$STAGE/" || return 1
+  if img_in_ram; then sync_log; fi
+}
+sync_all() { sync_rest && sync_store && sync_mirrors; }
+
+# RAM mode from the disk image: what the image holds must fit the RAM volume with RESERVE_GB to spare, or the
+# copy would stop part way (a plain ~/rr is not measured first: a du there is slow; the copy stops the same way)
+fits_ram() {
+  local used size
+  rr_is_xfs || return 0
+  used=$(${RD_DF_CMD:-df -Pk} "$RR" 2>/dev/null | awk 'NR == 2 { printf "%d\n", $3 / 1048576 }')
+  size=$(${RD_DF_CMD:-df -Pk} "$STAGE" 2>/dev/null | awk 'NR == 2 { printf "%d\n", $2 / 1048576 }')
+  [ -n "$used" ] && [ -n "$size" ] || return 0
+  [ $(( used + RESERVE_GB )) -le "$size" ] \
+    || die "$RR holds $used GB; the RAM volume takes $size GB with $RESERVE_GB GB to spare: prune ~/rr first (rd-tune prune with a higher PRUNE_TARGET_FREE_GB)"
 }
 
 presync() {
+  [ "$MODE" = ram ] && ! ram_live && ensure_ram   # after a reboot the staged RAM image is gone: start it again
   [ -f "$IMG" ] || die "no image: run rd-rrfs create --gb N first"
-  rr_is_xfs && die "$RR is already the XFS volume"
+  # a staged RAM volume copies from the disk image while that is ~/rr
+  if rr_is_xfs && { [ "$MODE" != ram ] || ram_live; }; then die "$RR is already the XFS volume"; fi
   [ -d "$RR" ] || die "no $RR"
   mount_at "$STAGE"
   reflink_ok "$STAGE" || die "no reflink on $STAGE"
+  img_in_ram && fits_ram
   local t0; t0=$(date +%s)
   sync_rest || die "copy failed (the rest of ~/rr)"
   sync_store || die "copy failed (store)"
@@ -424,64 +701,177 @@ start_writers() {
 }
 
 switch() {   # runs under LOCK_PL
-  local t0; t0=$(date +%s)
+  local t0 from_img=0; t0=$(date +%s)
+  img_in_ram && rr_is_xfs && from_img=1   # a staged RAM volume from the disk image that is ~/rr now
   stop_writers
-  sync_rest && sync_store && sync_mirrors || { start_writers; die "final pass failed; ~/rr untouched"; }
+  sync_all || { start_writers; die "final pass failed; ~/rr untouched"; }
   umount "$STAGE" || { start_writers; die "cannot unmount $STAGE"; }
-  mv "$RR" "$OLD" || { start_writers; die "cannot move $RR aside"; }
-  mkdir "$RR" && chown root: "$RR" && chmod 755 "$RR"
-  chattr +i "$RR" 2>/dev/null || say "note: chattr +i $RR failed (the mountpoint stays writable when unmounted)"
-  if [ -n "${RD_NO_SERVICES:-}" ]; then mount_at "$RR"; else systemctl start rd-rrfs.service; fi
-  if ! rr_is_xfs || ! reflink_ok "$RR" || [ ! -d "$RR/slots" ] || ! rd_can_write "$RR"; then
+  if img_in_ram; then save_keep || { start_writers; die "cannot save to $KEEP/files; ~/rr untouched"; }; fi
+  if [ "$from_img" = 1 ]; then
+    # lazily: this script's slot locks are open files on it. The empty immutable mountpoint under it shows.
+    umount -l "$RR" || { start_writers; die "cannot unmount the disk image from $RR"; }
+  else
+    mv "$RR" "$OLD" || { start_writers; die "cannot move $RR aside"; }
+    mkdir "$RR" && chown root: "$RR" && chmod 755 "$RR"
+    chattr +i "$RR" 2>/dev/null || say "note: chattr +i $RR failed (the mountpoint stays writable when unmounted)"
+  fi
+  if img_in_ram; then
+    LIVE=1; write_mode || { LIVE=0; undo; start_writers; exit 1; }
+  fi
+  # a failed mount is the verify's to catch (and roll back), so it runs in a subshell; the unit of a box
+  # already on the disk image is active, hence restart for RAM
+  if [ -n "${RD_NO_SERVICES:-}" ]; then ( do_mount ) >/dev/null
+  elif img_in_ram; then systemctl restart rd-rrfs.service
+  else systemctl start rd-rrfs.service; fi
+  if ! rr_is_xfs || ! reflink_ok "$RR" || [ ! -d "$RR/slots" ] || ! rd_can_write "$RR" \
+     || { img_in_ram && ! is_mount "$RR/log"; }; then
     echo "rd-rrfs: verify failed after the switch: rolling back" >&2
-    undo; start_writers; exit 1
+    undo || echo "rd-rrfs: the roll back failed: $RR stays as it is now (rd-rrfs status; rollback again once idle)" >&2
+    start_writers; exit 1
   fi
   start_writers
-  say "cutover done in $(( $(date +%s) - t0 )) s: $RR is xfs (reflink); old copy at $OLD (rd-rrfs drop-old frees it)"
+  local old=$OLD; [ "$from_img" = 1 ] && old=$DISK_IMG
+  say "cutover done in $(( $(date +%s) - t0 )) s: $RR is xfs (reflink$(img_in_ram && echo ", RAM")); old copy at $old (rd-rrfs drop-old frees it)"
 }
 
 cutover() {
-  rr_is_xfs && { say "$RR is already the XFS volume"; return 0; }
+  if ram_live || { [ "$MODE" = disk ] && rr_is_xfs; }; then say "$RR is already the XFS volume"; return 0; fi
   is_mount "$STAGE" || die "nothing staged: run rd-rrfs presync first"
-  [ -e "$OLD" ] && die "$OLD exists (an earlier cutover?): resolve it first"
+  if [ -e "$OLD" ]; then
+    rr_is_xfs && die "$OLD exists (the copy from the first cutover; $DISK_IMG holds its data now): rd-rrfs drop-old first"
+    die "$OLD exists (an earlier cutover?): resolve it first"
+  fi
   [ -d "$RR/slots" ] || mkdir -p "$RR/slots"
   perl -e "$LOCK_PL" "$RR/slots" "$RD_USER" /bin/bash "$0" _switch
 }
 
+# Back to the old copy: ~/rr.pre-xfs, or (a RAM volume moved in from it) the disk image. RAM mode: first the
+# log lines written since go into the old copy (they are on the root disk) and the mode goes back to staged,
+# so whatever step fails or loses power after that, the next boot or rollback finds the old copy complete.
 undo() {
-  is_mount "$RR" && umount "$RR"
-  chattr -i "$RR" 2>/dev/null
-  rmdir "$RR" 2>/dev/null || { echo "rd-rrfs: $RR is not an empty dir; leaving it" >&2; return 1; }
-  mv "$OLD" "$RR"
+  local ram=0; img_in_ram && ram=1
+  if [ "$ram" = 1 ]; then
+    if [ -d "$OLD" ]; then
+      mkdir -p "$OLD/log" && rs --delete "$KEEP/log/" "$OLD/log/" || { echo "rd-rrfs: cannot copy $KEEP/log into $OLD/log" >&2; return 1; }
+    elif [ -f "$DISK_IMG" ]; then
+      is_mount "$STAGE" && { umount "$STAGE" || return 1; }
+      ( IMG=$DISK_IMG; mount_at "$STAGE" ) || { echo "rd-rrfs: cannot mount $DISK_IMG" >&2; return 1; }
+      if ! { mkdir -p "$STAGE/log" && rs --delete "$KEEP/log/" "$STAGE/log/"; }; then
+        umount "$STAGE"; echo "rd-rrfs: cannot copy $KEEP/log into $DISK_IMG" >&2; return 1
+      fi
+      umount "$STAGE" || return 1
+    else
+      echo "rd-rrfs: no $OLD and no disk image to go back to" >&2; return 1
+    fi
+    LIVE=0; write_mode || return 1
+    if is_mount "$RR/log"; then
+      umount "$RR/log" || { echo "rd-rrfs: cannot unmount $RR/log" >&2; LIVE=1; write_mode; return 1; }
+    fi
+  fi
+  if is_mount "$RR"; then
+    if ! umount "$RR"; then
+      echo "rd-rrfs: cannot unmount $RR (in use?)" >&2
+      [ "$ram" = 1 ] && bind_log && { LIVE=1; write_mode; }
+      return 1
+    fi
+  fi
+  if [ -d "$OLD" ]; then
+    chattr -i "$RR" 2>/dev/null
+    { [ ! -e "$RR" ] || rmdir "$RR" 2>/dev/null; } || { echo "rd-rrfs: $RR is not an empty dir; leaving it" >&2; return 1; }
+    mv "$OLD" "$RR" || return 1
+  elif [ "$ram" = 1 ]; then
+    ( IMG=$DISK_IMG; mount_at "$RR" ) && rr_from "$DISK_IMG" || { echo "rd-rrfs: cannot mount $DISK_IMG at $RR again" >&2; return 1; }
+  else
+    return 1
+  fi
+}
+
+# Back to disk mode: no mode file; the unit text for the disk image (or disabled, with none)
+to_disk_mode() {
+  rm -f "$MODE_FILE"
+  MODE=disk IMG=$DISK_IMG
+  write_unit
+  [ -f "$DISK_IMG" ] || [ -n "${RD_NO_SERVICES:-}" ] || systemctl disable rd-rrfs.service >/dev/null 2>&1
+}
+
+# A staged RAM volume (live=0) is abandoned. A cutover cut short before it went live (power loss, a failed
+# step) may have left ~/rr as the empty mountpoint: the old copy goes back first.
+abandon_ram() {
+  if ! is_mount "$RR" && [ -z "$(ls -A "$RR" 2>/dev/null)" ]; then
+    if [ -d "$OLD" ]; then
+      chattr -i "$RR" 2>/dev/null
+      { [ ! -e "$RR" ] || rmdir "$RR"; } && mv "$OLD" "$RR" || die "cannot put $OLD back at $RR"
+      say "put $OLD back at $RR (a cutover that did not finish)"
+    elif [ -f "$DISK_IMG" ]; then
+      ( IMG=$DISK_IMG; mount_at "$RR" ) || die "cannot mount $DISK_IMG at $RR"
+      say "mounted $DISK_IMG at $RR again (a cutover that did not finish)"
+    fi
+  fi
+  release_ram || die "cannot free the RAM volume"
+  to_disk_mode
+  say "the staged RAM volume is gone (its tmpfs freed)"
 }
 
 rollback() {
-  [ -d "$OLD" ] || die "no $OLD to go back to"
+  if [ "$MODE" = ram ] && ! ram_live; then abandon_ram; return 0; fi
+  [ -d "$OLD" ] || old_is_disk_img || die "no $OLD to go back to"
+  # only when no slot is held, as the cutover. Not while holding them: those locks are open files on the
+  # volume undo unmounts. A run that starts in between makes the unmount fail, and undo leaves ~/rr as it was.
+  if [ -d "$RR/slots" ]; then perl -e "$LOCK_PL" "$RR/slots" "$RD_USER" /bin/sh -c : || exit $?; fi
+  local to_dir=0; [ -d "$OLD" ] && to_dir=1
   stop_writers
-  [ -n "${RD_NO_SERVICES:-}" ] || systemctl disable --now rd-rrfs.service >/dev/null 2>&1
   undo || { start_writers; die "rollback failed"; }
+  # back on a plain ~/rr nothing mounts at boot; back on the disk image the unit must keep mounting it
+  if [ "$to_dir" = 1 ]; then [ -n "${RD_NO_SERVICES:-}" ] || systemctl disable --now rd-rrfs.service >/dev/null 2>&1; fi
+  if img_in_ram; then
+    release_ram || say "note: the RAM volume could not be freed (rd-rrfs rollback again frees it)"
+    to_disk_mode
+    start_writers
+    say "rolled back: $RR is $([ "$to_dir" = 1 ] && echo "the old copy" || echo "$DISK_IMG") again (data written since is lost; the log is kept); the RAM volume is freed"
+    return 0
+  fi
   start_writers
   say "rolled back: $RR is the old copy again; the image $IMG is kept (rm it by hand)"
 }
 
+# is ~/rr mounted from image $1 (by its loop device, not the mode file)?
+rr_from() {
+  local src; src=$(findmnt -no SOURCE "$RR" 2>/dev/null | head -1)
+  [ -n "$src" ] && loops_of "$1" | grep -qxF -- "$src"
+}
+
 drop_old() {
   rr_is_xfs || die "$RR is not the XFS volume: nothing dropped"
-  [ -d "$OLD" ] || { say "no $OLD"; return 0; }
-  rm -rf "$OLD" && say "removed $OLD"
+  if [ -d "$OLD" ]; then rm -rf "$OLD" && say "removed $OLD"; return; fi
+  if old_is_disk_img; then
+    rr_from "$RAM_IMG" || die "$RR is not mounted from $RAM_IMG: $DISK_IMG kept"
+    local d; for d in $(loops_of "$DISK_IMG"); do losetup -d "$d"; done
+    rm -f "$DISK_IMG" && say "removed $DISK_IMG (the disk image the RAM volume came from)"
+    return
+  fi
+  say "no $OLD"
 }
 
 case "${1:-}" in
   --source) ;;
   status) status ;;
-  create) [ "${2:-}" = --gb ] || die "usage: rd-rrfs create --gb N"; create "${3:-}" ;;
+  create)
+    case "${2:-}" in
+      --gb) create "${3:-}" ;;
+      --ram) [ -z "${3:-}" ] || [ "$3" = --gb ] || die "usage: rd-rrfs create --ram [--gb N|auto]"; take_lock; create_ram "${4:-auto}" ;;
+      *) die "usage: rd-rrfs create --gb N | create --ram [--gb N|auto]" ;;
+    esac ;;
+  mode) if [ "$MODE" = ram ]; then echo "ram gb=$RAM_GB live=$LIVE"; else echo disk; fi ;;
+  ram-auto) ram_auto ;;
+  save) save ;;
   presync) take_lock; presync ;;
   cutover) take_lock; cutover ;;
   _switch) switch ;;
   restore-nm) take_lock; restore_nm ;;
   _restore_one) restore_one "$2" "$3" "$4" ;;
   mount) do_mount ;;
-  rollback) rollback ;;
-  drop-old) drop_old ;;
+  rollback) take_lock; rollback ;;
+  drop-old) take_lock; drop_old ;;
   max-gb) max_gb ;;
-  *) die "usage: rd-rrfs status|create --gb N|presync|cutover|mount|rollback|drop-old|restore-nm|max-gb" ;;
+  *) die "usage: rd-rrfs status|mode|create --gb N|create --ram [--gb N|auto]|presync|cutover|mount|save|rollback|drop-old|restore-nm|max-gb|ram-auto" ;;
 esac

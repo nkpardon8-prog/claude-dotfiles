@@ -561,6 +561,21 @@ class Drain(DoctorBase):
         self.doctor(RD_RRFS_IMG=os.path.join(imgdir, "absent.xfs"))     # no image: only ~/rr counts
         self.assertFalse(os.path.exists(self.drain))
 
+    def test_disk_under_the_ram_volume_log_counts_too(self):
+        """rd-rrfs RAM mode: ~/rr/log lives on the root disk (rd-rrfs's keep dir); a full one must show."""
+        keep = os.path.join(self.tmp, "keep")
+        os.makedirs(keep)
+        self.df = self.stub("fake-df-keep", 'case "$1" in %s) f=3 ;; *) f=50 ;; esac\n'
+                            "echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'\n"
+                            "echo \"fake 1000000 0 $((f * 10000)) 0%% /\"" % keep)
+        none = os.path.join(self.tmp, "absent.xfs")
+        self.doctor(RD_RRFS_IMG=none, RD_RRFS_KEEP=keep)
+        self.assertIn("disk_free=3%", read(self.drain))
+        self.assertIn("disk critical %s free=3%%" % keep, self.log())
+        os.unlink(self.drain)
+        self.doctor(RD_RRFS_IMG=none, RD_RRFS_KEEP=os.path.join(self.tmp, "no-keep"))
+        self.assertFalse(os.path.exists(self.drain))
+
     def test_unhealthy_tick_resets_the_streak(self):
         self.doctor(RD_MEM_PCT="3")
         self.doctor()

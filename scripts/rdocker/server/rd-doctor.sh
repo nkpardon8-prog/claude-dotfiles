@@ -30,7 +30,8 @@
 #                    macOS: rows logged within DOCTOR_WAKE_GRACE_S of the last wake or boot are not counted -
 #                    a lid close cuts every running job (no heartbeat while asleep), and each one is logged
 #                    `lost rc=N` at once on wake; that is the sleep, not a sick worker.
-#  disk              ~/rr (and /var/lib/docker, and the disk holding rd-rrfs's ~/rr image) below
+#  disk              ~/rr (and /var/lib/docker, the disk holding rd-rrfs's ~/rr image, and in RAM mode the
+#                    root-disk dir holding ~/rr/log) below
 #                    DOCTOR_DISK_CRIT_PCT % free -> a `critical` line
 #                    (at most every 10 min). rd-tune owns pruning; the doctor never deletes data.
 #  colima            macOS only: rd's Colima socket is there but `docker info` has not answered for
@@ -98,6 +99,10 @@ LOG="$RR/log/doctor.log"
 # rd-rrfs: ~/rr can be a sparse XFS image; the disk under it must keep room too (the drain counts the lower of
 # the two, so a full root disk stops new jobs before the image runs out of blocks to allocate)
 RRFS_IMG="${RD_RRFS_IMG:-/var/lib/rdocker-rr.xfs}"
+# RAM mode: ~/rr/log is bind-mounted from this root-disk dir. The tmpfs under the RAM image is not watched: it
+# is 1 GB larger than the image, so it cannot fill before ~/rr's own XFS does (rd-rrfs.sh header).
+RRFS_KEEP="${RD_RRFS_KEEP:-/var/lib/rdocker-rr-keep}"
+rrfs_under() { [ -f "$RRFS_IMG" ] && dirname "$RRFS_IMG"; [ -d "$RRFS_KEEP" ] && echo "$RRFS_KEEP"; return 0; }
 CAP_FILE="$RR/slots.cap"
 RD_UID=$(id -u "$RD_USER" 2>/dev/null || echo -1)
 RD_GID=$(id -g "$RD_USER" 2>/dev/null || echo -1)
@@ -541,7 +546,7 @@ rule_drain() {
 # ---------------------------------------------------------------------------------------- disk (f)
 rule_disk() {
   local p pct
-  for p in "$RR" /var/lib/docker $([ -f "$RRFS_IMG" ] && dirname "$RRFS_IMG"); do
+  for p in "$RR" /var/lib/docker $(rrfs_under); do
     [ "$p" = /var/lib/docker ] && { [ "$OS" = linux ] && [ -d "$p" ] && [ -z "${RD_RR_ROOT:-}" ] || continue; }
     pct=$(disk_free_pct "$p"); [ -n "$pct" ] || continue
     [ "$pct" -lt "$DOCTOR_DISK_CRIT_PCT" ] || continue
@@ -674,10 +679,11 @@ main() {
     return 0
   fi
   MEMP=$(mem_free_pct); DISKP=$(disk_free_pct "$RR")
-  if [ -f "$RRFS_IMG" ]; then
-    local ip; ip=$(disk_free_pct "$(dirname "$RRFS_IMG")")
+  local p ip
+  for p in $(rrfs_under); do
+    ip=$(disk_free_pct "$p")
     [ -n "$ip" ] && { [ -z "$DISKP" ] || [ "$ip" -lt "$DISKP" ]; } && DISKP=$ip
-  fi
+  done
   rule_slots
   rule_on hung-job && rule_hung
   rule_on orphan-container && rule_containers

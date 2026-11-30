@@ -6,7 +6,7 @@
 #
 #   provision-linux.sh --ts-ip <tailscale ip> [--user rd] [--port 22] [--keys FILE] [--img-gb 30]
 #                      [--max-slots 2] [--heavy-slots 1] [--headless auto|yes|no] [--home] [--admin-user U]
-#                      [--rr-gb auto|N|0] [--dry-run]
+#                      [--rr-gb auto|N|0] [--rr-ram auto|N|off] [--dry-run]
 #
 # Recipe (2026-11-01, WSL): user rd; sshd on the Tailscale ip + loopback only; docker-ce with daemon.json
 # {ip 127.0.0.1, containerd snapshotter off, json-file 10m x3, builder gc 1GB}; a 30G ext4 loop image at
@@ -16,9 +16,12 @@
 # ~/rr on a reflink XFS image (rd-rrfs.sh: package clones share blocks; --rr-gb auto = the largest image that
 # cannot overfill the disk, at most 300 GB, 120 on WSL whose real limit is the Windows drive; 0 = skip). A box
 # whose ~/rr already has data is not moved here: run rd-rrfs presync + cutover when it is idle.
+# --rr-ram: the same volume in RAM (rd-rrfs create --ram) for a fresh box; auto = when it has >= 96 GB of RAM and a
+# rotational or slow root disk (rd-rrfs ram-auto), N = an N GB tmpfs, off = never. A box with a volume or data
+# already keeps it (a note says how to move it).
 set -euo pipefail
 
-RD_USER=rd TS_IP="" PORT=22 KEYS="" IMG_GB=30 MAX_SLOTS=2 HEAVY_SLOTS=1 HEADLESS=auto DRY=0 IS_HOME=0 ADMIN_USER="" RR_GB=auto
+RD_USER=rd TS_IP="" PORT=22 KEYS="" IMG_GB=30 MAX_SLOTS=2 HEAVY_SLOTS=1 HEADLESS=auto DRY=0 IS_HOME=0 ADMIN_USER="" RR_GB=auto RR_RAM=auto
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 IMG=/var/lib/rdocker-docker.img
 
@@ -46,6 +49,7 @@ while [ $# -gt 0 ]; do
     --headless) HEADLESS=${2:?}; shift 2 ;;
     --admin-user) ADMIN_USER=${2:?}; shift 2 ;;
     --rr-gb) RR_GB=${2:?}; shift 2 ;;
+    --rr-ram) RR_RAM=${2:?}; shift 2 ;;
     --home) IS_HOME=1; shift ;;
     --dry-run) DRY=1; shift ;;
     *) die "unknown argument: $1" ;;
@@ -56,6 +60,7 @@ done
 [[ "$PORT" =~ ^[0-9]+$ && "$PORT" -ge 1 && "$PORT" -le 65535 ]] || die "bad --port"
 [[ "$IMG_GB$MAX_SLOTS$HEAVY_SLOTS" =~ ^[0-9]+$ ]] || die "--img-gb/--max-slots/--heavy-slots must be numbers"
 [[ "$RR_GB" =~ ^(auto|[0-9]+)$ ]] || die "--rr-gb must be auto or a number"
+[[ "$RR_RAM" =~ ^(auto|off|[0-9]+)$ ]] || die "--rr-ram must be auto, off or a number"
 [ -z "$KEYS" ] || [ -r "$KEYS" ] || die "cannot read --keys $KEYS"
 [ "$(id -u)" = 0 ] || [ "$DRY" = 1 ] || die "run as root: sudo bash $0 ..."
 [ -d /run/systemd/system ] || [ "$DRY" = 1 ] || die "systemd is required (on WSL: [boot] systemd=true in /etc/wsl.conf)"
@@ -330,9 +335,23 @@ say rr-volume
 if [ -f "$SRC/rd-rrfs.sh" ]; then
   put_file /usr/local/bin/rd-rrfs 755 < "$SRC/rd-rrfs.sh" || true
   if [ "$RR_GB" != 0 ] && [ "$DRY" != 1 ]; then
-    if [ -n "$(ls -A "$RD_HOME/rr" 2>/dev/null)" ] && ! mountpoint -q "$RD_HOME/rr"; then
-      echo "RDPROV note ~/rr already has data: move it when idle with rd-rrfs create --gb N; rd-rrfs presync; rd-rrfs cutover"
+    rrfs() { RD_RRFS_USER=$RD_USER /usr/local/bin/rd-rrfs "$@"; }
+    rr_mode=$(rrfs mode)
+    ram=0
+    if [ "$rr_mode" = disk ]; then
+      case "$RR_RAM" in off) ;; auto) ram=$(rrfs ram-auto) ;; *) ram=$RR_RAM ;; esac
+    fi
+    to_ram="rd-rrfs create --ram --gb $ram; rd-rrfs presync; rd-rrfs cutover"
+    if [ "$rr_mode" != disk ]; then
+      echo "RDPROV note ~/rr volume: $rr_mode (rd-rrfs status)"
+    elif [ -n "$(ls -A "$RD_HOME/rr" 2>/dev/null)" ] && ! mountpoint -q "$RD_HOME/rr"; then
+      if [ "$ram" != 0 ]; then echo "RDPROV note ~/rr already has data: move it to RAM when idle with $to_ram"
+      else echo "RDPROV note ~/rr already has data: move it when idle with rd-rrfs create --gb N; rd-rrfs presync; rd-rrfs cutover"; fi
+    elif [ "$ram" != 0 ] && ! mountpoint -q "$RD_HOME/rr" && [ ! -e /var/lib/rdocker-rr.xfs ]; then
+      rrfs create --ram --gb "$ram" && systemctl start rd-rrfs.service \
+        || echo "RDPROV note the RAM ~/rr volume (${ram} GB) was not made: see rd-rrfs above; ~/rr stays on the root disk"
     else
+      [ "$ram" != 0 ] && echo "RDPROV note this box suits a RAM ~/rr: move it when idle with $to_ram"
       gb=$RR_GB
       if [ "$gb" = auto ]; then
         gb=$(RD_RRFS_USER=$RD_USER /usr/local/bin/rd-rrfs max-gb); cap=300; [ "$IS_WSL" = 1 ] && cap=120

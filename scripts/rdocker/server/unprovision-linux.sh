@@ -29,6 +29,9 @@ RD_USER="" DRY=0 YES=0 PURGE=0 KEYS="" ADMIN_USER=""
 DOCKER_IMG=/var/lib/rdocker-docker.img
 RR_IMG=/var/lib/rdocker-rr.xfs
 RR_STAGE=/var/lib/rdocker-rr.stage
+RR_RAM_DIR=/var/lib/rdocker-rr-ram        # rd-rrfs RAM mode: the tmpfs holding the image,
+RR_RAM_IMG=$RR_RAM_DIR/rr.xfs
+RR_KEEP=/var/lib/rdocker-rr-keep          # and the root-disk dir ~/rr/log is bind-mounted from
 STATE_DIR=/etc/rdocker
 PRIOR=$STATE_DIR/prior-state
 SD=/etc/systemd/system
@@ -110,7 +113,7 @@ USER_OURS=0
 
 # a box with no trace of rdocker (never provisioned, or already given back): nothing to do, and no "no record" hints
 traces=0
-for f in "$STATE_DIR" /etc/sudoers.d/rd-docker "$DOCKER_IMG" "$RR_IMG" /etc/ssh/sshd_config.d/10-rdocker.conf \
+for f in "$STATE_DIR" /etc/sudoers.d/rd-docker "$DOCKER_IMG" "$RR_IMG" "$RR_RAM_DIR" "$RR_KEEP" /etc/ssh/sshd_config.d/10-rdocker.conf \
          /etc/ssh/sshd_config.d/05-rdocker-hardening.conf /var/lib/docker.pre-rdocker; do [ -e "$f" ] && traces=1; done
 for u in $UNITS; do [ -e "$SD/$u" ] && traces=1; done
 for t in $TOOLS; do [ -e "/usr/local/bin/$t" ] && traces=1; done
@@ -285,16 +288,28 @@ fi
 say "step rr-volume"
 RR=${RD_HOME:+$RD_HOME/rr}
 if unit_is_ours rd-rrfs.service; then act systemctl disable --now rd-rrfs.service >/dev/null 2>&1; fi
-if [ -f "$RR_IMG" ]; then
-  for mp in "$RR_STAGE" ${RR:+"$RR"}; do mounted_from "$mp" "$RR_IMG" && unmount_all "$mp"; done
-  if [ "$DRY" != 1 ] && { mounted_from "$RR_STAGE" "$RR_IMG" || { [ -n "$RR" ] && mounted_from "$RR" "$RR_IMG"; }; }; then
-    FAILED+=("could not unmount the ~$RD_USER/rr volume: image kept")
-  else
-    detach_loops "$RR_IMG"
-    rm_file "$RR_IMG" "~$RD_USER/rr XFS volume image"
-  fi
+# RAM mode binds ~/rr/log onto the volume: off first, or ~/rr cannot be unmounted
+LOG_BOUND=0
+if [ -n "$RR" ] && mountpoint -q "$RR/log" 2>/dev/null && ! unmount_all "$RR/log"; then
+  LOG_BOUND=1; FAILED+=("could not unmount ~$RD_USER/rr/log (the RAM volume's log bind): $RR_KEEP kept")
 fi
+for img in "$RR_IMG" "$RR_RAM_IMG"; do
+  [ -f "$img" ] || continue
+  for mp in "$RR_STAGE" ${RR:+"$RR"}; do mounted_from "$mp" "$img" && unmount_all "$mp"; done
+  if [ "$DRY" != 1 ] && { mounted_from "$RR_STAGE" "$img" || { [ -n "$RR" ] && mounted_from "$RR" "$img"; }; }; then
+    FAILED+=("could not unmount the ~$RD_USER/rr volume: image $img kept")
+  else
+    detach_loops "$img"
+    rm_file "$img" "~$RD_USER/rr XFS volume image"
+  fi
+done
 rmdir_empty "$RR_STAGE"
+if mountpoint -q "$RR_RAM_DIR" 2>/dev/null && ! unmount_all "$RR_RAM_DIR"; then
+  FAILED+=("could not unmount $RR_RAM_DIR (the RAM ~/rr volume's tmpfs)")
+fi
+rmdir_empty "$RR_RAM_DIR"
+# the RAM volume's runs.log: it goes the way a disk-mode box's does with its image
+[ -d "$RR_KEEP" ] && [ "$LOG_BOUND" = 0 ] && act rm -rf "$RR_KEEP" && gone "$RR_KEEP (~$RD_USER/rr/log of the RAM ~/rr volume)"
 # the empty mountpoint rd-rrfs left is immutable (chattr +i): clear the flag so it can go with the home
 if [ -n "$RR" ] && [ -d "$RR" ] && ! mountpoint -q "$RR"; then act chattr -i "$RR" 2>/dev/null; fi
 
