@@ -234,6 +234,35 @@ _cmt_ln=$(grep -n 'git commit -m "auto-sync:' "$REPO/scripts/dotfiles-sync.sh" |
 chk "unstage sits between git add -A and git commit" \
     "$([ "$_add_ln" -lt "$_rst_ln" ] && [ "$_rst_ln" -lt "$_cmt_ln" ] && echo yes)" "yes"
 
+echo "== T12 a pre-commit lint refuses a half-finished edit: hold and retry, pause only if it persists =="
+# Incident shape: auto-sync staged commands/plan.md mid-edit, lint-skill-contract refused it,
+# the author fixed it a minute later, and sync stayed paused until a human removed the marker.
+reset_a
+HELD_A="$WORK/host-a/.claude/.dotfiles-sync-commit-held"
+rm -f "$HELD_A"
+mkdir -p "$A/commands"
+big_skill() { awk 'BEGIN { for (i = 0; i < 420; i++) print "Resume step " i ": reread the handoff file and continue the task."; }'; }
+big_skill > "$A/commands/post-compact-resume.md"   # over the 20,000-char cap: a real lint refusal
+echo "a's edit alongside" >> "$A/notes.txt"
+_head=$(git -C "$A" rev-parse HEAD)
+chk "refused commit exits 5" "$(sync host-a)" "5"
+chk "no pause marker on the first refusal" "$([ -f "$MA" ] && echo present || echo absent)" "absent"
+chk "HEAD unchanged" "$(git -C "$A" rev-parse HEAD)" "$_head"
+chk "refusal is held for retry" "$([ -s "$HELD_A" ] && echo held)" "held"
+chk "the log names the refusing lint" "$(grep -c 'commit refused (lint-skill-size' "$WORK/host-a.log")" "1"
+printf '%s\n' "# Post-compact resume" "Reread the handoff file." > "$A/commands/post-compact-resume.md"
+chk "once the edit is finished, the next sync commits it" "$(sync host-a):$(committed commands/post-compact-resume.md)" "0:1"
+chk "and pushes it" "$(pushed)" "yes"
+chk "the hold is cleared" "$([ -f "$HELD_A" ] && echo present || echo absent)" "absent"
+chk "no pause marker" "$([ -f "$MA" ] && echo present || echo absent)" "absent"
+big_skill > "$A/commands/post-compact-resume.md"
+chk "a new refusal is held again" "$(sync host-a):$([ -f "$MA" ] && echo paused || echo none)" "5:none"
+echo $(( $(date +%s) - 1900 )) > "$HELD_A"   # refused for longer than the 30-minute grace window
+chk "a refusal that persists past the window exits 5" "$(sync host-a)" "5"
+chk "and pauses with kind other" "$(kind)" "other"
+chk "the pause reason names the refusing lint" "$(reason | grep -c 'lint-skill-size')" "1"
+git -C "$A" checkout -q -- commands/post-compact-resume.md; reset_a; rm -f "$HELD_A"
+
 echo
 echo "---- $PASS passed, $FAIL failed ----"
 [ "$FAIL" -eq 0 ] || exit 1
