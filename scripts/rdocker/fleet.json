@@ -213,6 +213,7 @@
       "heavy_slots": 8,
       "mem_gb": 125,
       "name": "trialvm",
+      "classes": ["normal"],
       "roles": [
         "worker"
       ],
