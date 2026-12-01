@@ -1445,7 +1445,8 @@ falls back to `/usr/bin/docker`, reads memory/load from `/proc`, and clones the 
 ~1 s instead of 10-35 s; `rd-rrfs rollback` / `drop-old` manage it. A big-RAM worker on a slow disk can keep
 that image on a tmpfs instead (`rd-rrfs create --ram`, then `presync` + `cutover`; provision picks it for a fresh
 box with >= 96 GB RAM and a rotational or slow root disk, `--rr-ram auto|N|off`): after a reboot `~/rr` starts
-empty (jobs run cold once) except `~/rr/log`, which is bind-mounted from `/var/lib/rdocker-rr-keep`, and
-`speed` / `pool_version`, saved there on shutdown. Never prompts: only `sudo -n`. sudoers (`visudo -f /etc/sudoers.d/rdocker`):
+empty (jobs run cold once) except `~/rr/log` and `~/rr/spool`, bind-mounted from `/var/lib/rdocker-rr-keep`, and
+`speed` / `pool_version` / the owner's `share` switch (and its removal), saved there on shutdown and by rd-doctor
+every tick (`rd-rrfs save`). The volume and the tmpfs are resized to fit when the RAM shrank. Never prompts: only `sudo -n`. sudoers (`visudo -f /etc/sudoers.d/rdocker`):
 
     <user> ALL=(root) NOPASSWD: /usr/bin/systemctl start docker, /usr/bin/systemctl restart docker, /usr/bin/journalctl --vacuum-size=*, /usr/sbin/fstrim -a

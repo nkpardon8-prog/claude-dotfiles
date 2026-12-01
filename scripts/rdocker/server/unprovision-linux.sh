@@ -31,7 +31,7 @@ RR_IMG=/var/lib/rdocker-rr.xfs
 RR_STAGE=/var/lib/rdocker-rr.stage
 RR_RAM_DIR=/var/lib/rdocker-rr-ram        # rd-rrfs RAM mode: the tmpfs holding the image,
 RR_RAM_IMG=$RR_RAM_DIR/rr.xfs
-RR_KEEP=/var/lib/rdocker-rr-keep          # and the root-disk dir ~/rr/log is bind-mounted from
+RR_KEEP=/var/lib/rdocker-rr-keep          # and the root-disk dir ~/rr/log and ~/rr/spool are bind-mounted from
 STATE_DIR=/etc/rdocker
 PRIOR=$STATE_DIR/prior-state
 SD=/etc/systemd/system
@@ -245,6 +245,10 @@ img_still_mounted() {   # is any loop device of image $1 mounted (this mount nam
   for d in $devs; do awk -v d="$d" '$1 == d { f = 1 } END { exit !f }' /proc/self/mounts && return 0; done
   return 1
 }
+# is DIR the bind of KEEP_DIR (rd-rrfs RAM mode)? A bind shows the very dir it binds: the same device and inode.
+keep_bound() {
+  perl -e 'my @a = stat $ARGV[0]; my @b = stat $ARGV[1]; exit !(@a && @b && $a[0] == $b[0] && $a[1] == $b[1])' "$1" "$2"
+}
 # is MOUNTPOINT mounted from IMAGE's loop device?
 mounted_from() { local dev; dev=$(losetup -j "$2" -nO NAME 2>/dev/null | head -1)
   [ -n "$dev" ] && mountpoint -q "$1" 2>/dev/null && [ "$(findmnt -no SOURCE "$1" | head -1)" = "$dev" ]; }
@@ -288,11 +292,16 @@ fi
 say "step rr-volume"
 RR=${RD_HOME:+$RD_HOME/rr}
 if unit_is_ours rd-rrfs.service; then act systemctl disable --now rd-rrfs.service >/dev/null 2>&1; fi
-# RAM mode binds ~/rr/log onto the volume: off first, or ~/rr cannot be unmounted
-LOG_BOUND=0
-if [ -n "$RR" ] && mountpoint -q "$RR/log" 2>/dev/null && ! unmount_all "$RR/log"; then
-  LOG_BOUND=1; FAILED+=("could not unmount ~$RD_USER/rr/log (the RAM volume's log bind): $RR_KEEP kept")
-fi
+# RAM mode binds ~/rr/log and ~/rr/spool onto the volume: off first, or ~/rr cannot be unmounted. Only the
+# bind from $RR_KEEP, one layer: any other mount there is the box's own.
+KEEP_BOUND=0
+for d in log spool; do
+  [ -n "$RR" ] && mountpoint -q "$RR/$d" 2>/dev/null && keep_bound "$RR/$d" "$RR_KEEP/$d" || continue
+  if [ "$DRY" = 1 ]; then echo "+ umount $RR/$d" >&3
+  elif ! umount "$RR/$d" 2>/dev/null; then
+    KEEP_BOUND=1; FAILED+=("could not unmount ~$RD_USER/rr/$d (the RAM volume's bind): $RR_KEEP kept")
+  fi
+done
 for img in "$RR_IMG" "$RR_RAM_IMG"; do
   [ -f "$img" ] || continue
   for mp in "$RR_STAGE" ${RR:+"$RR"}; do mounted_from "$mp" "$img" && unmount_all "$mp"; done
@@ -308,8 +317,8 @@ if mountpoint -q "$RR_RAM_DIR" 2>/dev/null && ! unmount_all "$RR_RAM_DIR"; then
   FAILED+=("could not unmount $RR_RAM_DIR (the RAM ~/rr volume's tmpfs)")
 fi
 rmdir_empty "$RR_RAM_DIR"
-# the RAM volume's runs.log: it goes the way a disk-mode box's does with its image
-[ -d "$RR_KEEP" ] && [ "$LOG_BOUND" = 0 ] && act rm -rf "$RR_KEEP" && gone "$RR_KEEP (~$RD_USER/rr/log of the RAM ~/rr volume)"
+# the RAM volume's runs.log and spool: they go the way a disk-mode box's do with its image
+[ -d "$RR_KEEP" ] && [ "$KEEP_BOUND" = 0 ] && act rm -rf "$RR_KEEP" && gone "$RR_KEEP (~$RD_USER/rr/log and spool of the RAM ~/rr volume)"
 # the empty mountpoint rd-rrfs left is immutable (chattr +i): clear the flag so it can go with the home
 if [ -n "$RR" ] && [ -d "$RR" ] && ! mountpoint -q "$RR"; then act chattr -i "$RR" 2>/dev/null; fi
 

@@ -576,6 +576,19 @@ class Drain(DoctorBase):
         self.doctor(RD_RRFS_IMG=none, RD_RRFS_KEEP=os.path.join(self.tmp, "no-keep"))
         self.assertFalse(os.path.exists(self.drain))
 
+    def test_a_linux_tick_saves_what_the_ram_volume_keeps(self):
+        """rd-rrfs RAM mode: the owner's share switch is copied to the root disk each tick, so a crash keeps it."""
+        marker = os.path.join(self.tmp, "rrfs-calls")
+        rrfs = self.stub("fake-rrfs", 'echo "$*" >> %s' % marker)
+        self.doctor(RD_RRFS_BIN=rrfs)
+        self.assertEqual(read(marker), "save\n")
+        os.remove(marker)
+        self.doctor(RD_RRFS_BIN=rrfs, os_name="darwin")
+        self.assertFalse(os.path.exists(marker))
+        failing = self.stub("fake-rrfs-fail", "echo 'rd-rrfs: cannot write' >&2; exit 1")
+        self.doctor(RD_RRFS_BIN=failing)
+        self.assertIn("rrfs-save fail", self.log())
+
     def test_unhealthy_tick_resets_the_streak(self):
         self.doctor(RD_MEM_PCT="3")
         self.doctor()

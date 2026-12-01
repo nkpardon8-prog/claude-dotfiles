@@ -343,6 +343,19 @@ if [ -f "$SRC/rd-rrfs.sh" ]; then
     fi
     to_ram="rd-rrfs create --ram --gb $ram; rd-rrfs presync; rd-rrfs cutover"
     if [ "$rr_mode" != disk ]; then
+      # an earlier run (maybe cut short after the mode file): the unit written and enabled again, and a live
+      # volume mounted now. Its binds are only checked: a running worker gets a missing one from
+      # `rd-rrfs mount` once idle, or at its next boot.
+      rr_gb=${rr_mode#*gb=}; rr_gb=${rr_gb%% *}
+      if ! rrfs create --ram --gb "$rr_gb"; then
+        echo "RDPROV note the RAM ~/rr volume could not be set up again: see rd-rrfs above"
+      elif [ "${rr_mode##*live=}" = 1 ]; then
+        if ! { systemctl start rd-rrfs.service && mountpoint -q "$RD_HOME/rr"; }; then
+          echo "RDPROV note the RAM ~/rr volume is not mounted: runs fail until it is (systemctl status rd-rrfs)"
+        elif ! { mountpoint -q "$RD_HOME/rr/log" && mountpoint -q "$RD_HOME/rr/spool"; }; then
+          echo "RDPROV note ~/rr/log or ~/rr/spool is still on the RAM volume: run rd-rrfs mount with no job running, or reboot"
+        fi
+      fi
       echo "RDPROV note ~/rr volume: $rr_mode (rd-rrfs status)"
     elif [ -n "$(ls -A "$RD_HOME/rr" 2>/dev/null)" ] && ! mountpoint -q "$RD_HOME/rr"; then
       if [ "$ram" != 0 ]; then echo "RDPROV note ~/rr already has data: move it to RAM when idle with $to_ram"

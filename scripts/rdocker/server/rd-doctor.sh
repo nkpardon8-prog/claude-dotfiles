@@ -31,7 +31,7 @@
 #                    a lid close cuts every running job (no heartbeat while asleep), and each one is logged
 #                    `lost rc=N` at once on wake; that is the sleep, not a sick worker.
 #  disk              ~/rr (and /var/lib/docker, the disk holding rd-rrfs's ~/rr image, and in RAM mode the
-#                    root-disk dir holding ~/rr/log) below
+#                    root-disk dir holding ~/rr/log and ~/rr/spool) below
 #                    DOCTOR_DISK_CRIT_PCT % free -> a `critical` line
 #                    (at most every 10 min). rd-tune owns pruning; the doctor never deletes data.
 #  colima            macOS only: rd's Colima socket is there but `docker info` has not answered for
@@ -41,6 +41,9 @@
 #                    Never starts it: the next job that needs Docker starts it fresh.
 #  spotlight         macOS only: ~/rr a real directory -> while no slot is held and no runner runs, move it
 #                    to ~/rr.noindex and leave the symlink ~/rr -> rr.noindex (Spotlight skips *.noindex).
+#  (not a rule)      Linux, before the rules, also under the kill switch: `rd-rrfs save` (a RAM ~/rr's share
+#                    switch and the other files it keeps, to the root disk; a no-op otherwise). A failure logs
+#                    `rrfs-save fail` at most hourly.
 #
 # Slot cap precedence (one writer per input, the runner and probe take the minimum of all):
 #   owner share switch (off/some/max, never written here) > doctor drain (cap 0) > rd-tune live cap > fleet slots.
@@ -99,10 +102,19 @@ LOG="$RR/log/doctor.log"
 # rd-rrfs: ~/rr can be a sparse XFS image; the disk under it must keep room too (the drain counts the lower of
 # the two, so a full root disk stops new jobs before the image runs out of blocks to allocate)
 RRFS_IMG="${RD_RRFS_IMG:-/var/lib/rdocker-rr.xfs}"
-# RAM mode: ~/rr/log is bind-mounted from this root-disk dir. The tmpfs under the RAM image is not watched: it
+# RAM mode: ~/rr/log and ~/rr/spool are bind-mounted from this root-disk dir. The tmpfs under the RAM image is not watched: it
 # is 1 GB larger than the image, so it cannot fill before ~/rr's own XFS does (rd-rrfs.sh header).
 RRFS_KEEP="${RD_RRFS_KEEP:-/var/lib/rdocker-rr-keep}"
 rrfs_under() { [ -f "$RRFS_IMG" ] && dirname "$RRFS_IMG"; [ -d "$RRFS_KEEP" ] && echo "$RRFS_KEEP"; return 0; }
+# Linux, each tick: `rd-rrfs save` copies what a RAM ~/rr must keep (the owner's share switch above all) to the
+# root disk, so a crash loses at most one tick of it (a no-op off RAM mode; rd-rrfs.sh header)
+RRFS_BIN="${RD_RRFS_BIN:-/usr/local/bin/rd-rrfs}"
+rrfs_save() {
+  local err
+  [ "$OS" = linux ] && [ -x "$RRFS_BIN" ] || return 0
+  err=$("$RRFS_BIN" save 2>&1 >/dev/null) && return 0
+  cooldown_ok rrfs-save 3600 && logl rrfs-save fail "$RRFS_BIN" "${err%%$'\n'*}"
+}
 CAP_FILE="$RR/slots.cap"
 RD_UID=$(id -u "$RD_USER" 2>/dev/null || echo -1)
 RD_GID=$(id -g "$RD_USER" 2>/dev/null || echo -1)
@@ -672,6 +684,7 @@ main() {
     echo "rd-doctor: $RR is a symlink; refusing" >&2; return 1
   fi
   take_lock || return 0
+  rrfs_save
   if [ "$DOCTOR_DISABLE" = 1 ]; then
     [ -f "$DRAIN" ] && drain_off "kill switch (DOCTOR_DISABLE=1)"
     cooldown_ok disabled 3600 && logl doctor note all "disabled by DOCTOR_DISABLE=1 in $CONF"

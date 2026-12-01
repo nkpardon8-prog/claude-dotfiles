@@ -475,6 +475,26 @@ class Unprovision(unittest.TestCase):
         for f in re.search(r"for p in (/etc/docker/daemon.json[^;]+);", read(PROV)).group(1).replace("\\\n", " ").split():
             self.assertIn(f, u)
 
+    def test_only_rd_rrfs_own_binds_under_rr_are_unmounted(self):
+        """~/rr/log or ~/rr/spool is ours only when it is the bind from the keep dir; another mount there is
+        the box's own and is never touched (and only one layer of ours comes off)."""
+        u = read(UNPROV)
+        fn = re.search(r"^keep_bound\(\) \{.*?^\}\n", u, re.M | re.S).group(0)
+        tmp = tempfile.mkdtemp(prefix="rdk-unprov-", dir="/tmp")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        keep, other = os.path.join(tmp, "keep", "log"), os.path.join(tmp, "other")
+        os.makedirs(keep)
+        os.makedirs(other)
+        os.symlink(keep, os.path.join(tmp, "bound"))                   # what a bind shows: the same dir
+        def bound(a, b):
+            return subprocess.run(["/bin/bash", "-c", fn + 'keep_bound "$1" "$2"', "_", a, b]).returncode == 0
+        self.assertTrue(bound(os.path.join(tmp, "bound"), keep))
+        self.assertFalse(bound(other, keep))
+        self.assertFalse(bound(os.path.join(tmp, "absent"), os.path.join(tmp, "absent")))
+        step = u[u.index("# --- 4. ~/rr on its reflink XFS image"):u.index("# --- 5. unit files")]
+        self.assertIn('keep_bound "$RR/$d" "$RR_KEEP/$d"', step)
+        self.assertNotIn('unmount_all "$RR/log"', step)
+
     def test_only_ours_and_never_tailscale(self):
         u = read(UNPROV)
         self.assertIn('OUR_LABELS="rdocker.rrun rdocker.keep rdocker.ttl rdocker.placed"', u)

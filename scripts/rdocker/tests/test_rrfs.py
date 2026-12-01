@@ -24,7 +24,8 @@ NPM_MTIME = 499162500   # 1985-10-26T08:15:00Z: npm's fixed mtime for every pack
 KEY = 'k() { printf "%s" "$1" | tr "/." "__"; }\n'
 FAKES = {
     "mountpoint": '[ "$1" = -q ] && shift; grep -qxF -- "$1" "$FS/mounted" 2>/dev/null\n',
-    "findmnt": (KEY + 'for a; do p=$a; done\ncase " $* " in *" SOURCE "*) cat "$FS/src$(k "$p")" 2>/dev/null; exit 0 ;; esac\n'
+    "findmnt": (KEY + 'for a; do p=$a; done\ncase " $* " in *" SOURCE "*) cat "$FS/src$(k "$p")" 2>/dev/null; exit 0 ;;\n'
+                '  *" OPTIONS "*) cat "$FS/opts$(k "$p")" 2>/dev/null; exit 0 ;; esac\n'
                 'while IFS= read -r m; do case "$p/" in "$m"/*) echo xfs; exit 0 ;; esac; done '
                 '< "$FS/mounted" 2>/dev/null\necho ext4\n'),
     "losetup": (KEY + 'case "$1" in\n  -j) cat "$FS/loop$(k "$2")" 2>/dev/null ;;\n'
@@ -32,8 +33,9 @@ FAKES = {
                 '  *) for a; do i=$a; done; echo "$*" >> "$FS/losetup.args"\n'
                 '     echo "/dev/loop$(k "$i")" > "$FS/loop$(k "$i")"; cat "$FS/loop$(k "$i")" ;;\nesac\n'),
     "mount": (KEY + 'd=""; for a; do s=$d; d=$a; done\ncase " $* " in\n'
-              '  *" -t tmpfs "*) mkdir -p "$d"; echo "$d" >> "$FS/mounted"; echo "$d" >> "$FS/tmpfs"; echo "$*" > "$FS/tmpfs.args"; exit 0 ;;\n'
-              '  *" --bind "*) [ -f "$FS/fail-bind" ] && exit 32; rmdir "$d" || exit 32; ln -s "$s" "$d"; echo "$d" >> "$FS/mounted"; echo "$d" >> "$FS/binds"; exit 0 ;;\nesac\n'
+              '  *" -t tmpfs "*) mkdir -p "$d"; echo "$d" >> "$FS/mounted"; echo "$d" >> "$FS/tmpfs"; echo "$*" > "$FS/tmpfs.args"\n'
+              '    echo "$*" | sed -n "s/.* -o \\([^ ]*\\).*/\\1/p" > "$FS/opts$(k "$d")"; exit 0 ;;\n'
+              '  *" --bind "*) [ -f "$FS/fail-bind" ] && exit 32; [ "$d" = . ] && d=$(pwd -P); rmdir "$d" || exit 32; ln -s "$s" "$d"; echo "$d" >> "$FS/mounted"; echo "$d" >> "$FS/binds"; exit 0 ;;\nesac\n'
               'key=${s#/dev/loop}\n[ -d "$FS/vol$key" ] || { echo "fake mount: no volume" >&2; exit 32; }\n'
               'rmdir "$d" || exit 32\nmv "$FS/vol$key" "$d" && echo "$d" >> "$FS/mounted"\n'
               'echo "$key" > "$FS/at$(k "$d")"; echo "$s" > "$FS/src$(k "$d")"; echo "$*" >> "$FS/mount.args"\n'),
@@ -43,7 +45,7 @@ FAKES = {
                'elif grep -qxF -- "$1" "$FS/tmpfs" 2>/dev/null; then rm -rf "$1" && mkdir "$1"\n'
                'else mv "$1" "$FS/vol$(cat "$FS/at$(k "$1")")" && mkdir "$1"; rm -f "$FS/src$(k "$1")"; fi\n'
                'for f in mounted binds tmpfs; do [ -f "$FS/$f" ] || continue; grep -vxF -- "$1" "$FS/$f" > "$FS/m.tmp"; mv "$FS/m.tmp" "$FS/$f"; done\n'),
-    "chattr": "exit 0\n",
+    "chattr": '[ "$1 $2" = "+i ." ] && [ -f "$FS/chattr-hook" ] && sh "$FS/chattr-hook"\nexit 0\n',   # the hook: a job racing the pin
     "chown": "exit 0\n",                  # everything here is the test user's already
     "blkid": KEY + 'for a; do i=$a; done\n[ -f "$FS/formatted$(k "$i")" ] && echo xfs\n',
     "mkfs.xfs": (KEY + 'for a; do i=$a; done\ntouch "$FS/formatted$(k "$i")"; rm -rf "$FS/vol$(k "$i")"; mkdir -p "$FS/vol$(k "$i")"\n'
@@ -74,7 +76,7 @@ def deps_key(slug, rel, stamp):   # rr_runner.pl deps_key
 
 class RrfsBase(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="rdk-rrfs-", dir="/tmp")
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="rdk-rrfs-", dir="/tmp"))   # a bind names its dir by pwd -P
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.rr, self.stage, self.fs = (os.path.join(self.tmp, d) for d in ("home/rr", "stage", "fs"))
         self.img = os.path.join(self.tmp, "img", "rr.xfs")
@@ -186,6 +188,13 @@ class Static(unittest.TestCase):
         self.assertIn("auto) ram=$(rrfs ram-auto)", prov)
         self.assertIn('rrfs create --ram --gb "$ram"', prov)
         self.assertLess(prov.index('rr_mode=$(rrfs mode)'), prov.index("ram=$(rrfs ram-auto)"))
+        # a box already in RAM mode (an earlier run, maybe cut short): the unit is repaired and a live volume
+        # must be mounted, or provision says so
+        ram_branch = prov[prov.index('if [ "$rr_mode" != disk ]; then'):prov.index("elif [ -n \"$(ls -A")]
+        self.assertIn('rrfs create --ram --gb "$rr_gb"', ram_branch)
+        self.assertIn('systemctl start rd-rrfs.service && mountpoint -q "$RD_HOME/rr"', ram_branch)
+        self.assertIn('mountpoint -q "$RD_HOME/rr/spool"', ram_branch)      # checked, never repaired live here
+        self.assertNotRegex(ram_branch, r"&& rrfs mount|^\s*rrfs mount")
 
 
 class Sizing(RrfsBase):
@@ -503,6 +512,40 @@ class RamSizing(RamBase):
         self.assertNotIn("ExecStop", unit)
         self.assertNotIn("shutdown.target", unit)
 
+    def test_sizes_with_leading_zeros_are_decimal(self):
+        r = self.run_rrfs("create", "--ram", "--gb", "040")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.mode()["gb"], "40")
+        self.assertEqual(os.path.getsize(self.ram_img), 39 << 30)
+        self.assertIn("size=40g", open(os.path.join(self.fs, "tmpfs.args")).read())
+
+    def test_a_partial_create_is_never_reused_at_another_size(self):
+        """A 48 GB create cut short before its mode file: a 20 GB retry must not keep the 48 GB tmpfs/image."""
+        etc = os.path.dirname(self.mode_file)
+        open(etc, "w").close()                                       # the mode file cannot be written
+        r = self.run_rrfs("create", "--ram", "--gb", "48")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(os.path.getsize(self.ram_img), 47 << 30)
+        os.remove(etc)
+        r = self.run_rrfs("create", "--ram", "--gb", "20")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.mode()["gb"], "20")
+        self.assertEqual(os.path.getsize(self.ram_img), 19 << 30)
+        self.assertIn("size=20g", open(os.path.join(self.fs, "tmpfs.args")).read())
+
+    def test_the_unit_stops_before_the_kept_dirs_are_unmounted(self):
+        """At shutdown the binds must stay until the save (which runs after the runner sessions stop)."""
+        esc = os.path.join(self.bin, "systemd-escape")
+        with open(esc, "w") as f:      # not systemd's escaping, enough to name each mount apart
+            f.write('#!/bin/sh\nfor a; do p=$a; done\nprintf "%s.mount\\n" "$(printf %s "${p#/}" | tr / -)"\n')
+        os.chmod(esc, 0o755)
+        self.assertEqual(self.run_rrfs("create", "--ram", "--gb", "40").returncode, 0)
+        unit = open(os.path.join(self.tmp, "units", "rd-rrfs.service")).read()
+        after = [ln for ln in unit.splitlines() if ln.startswith("After=")][0].split("=", 1)[1].split()
+        rr = os.path.realpath(self.rr).lstrip("/").replace("/", "-")
+        for want in ("%s.mount" % rr, "%s-log.mount" % rr, "%s-spool.mount" % rr):
+            self.assertIn(want, after)
+
 
 class RamAuto(RamBase):
     def auto(self, gib, rota, mbps="500"):
@@ -560,6 +603,148 @@ class RamBoot(RamBase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("cannot bind", r.stderr)
         self.assertNotIn(self.rr, self.mounted())
+
+    def test_share_and_spool_survive_a_reboot(self):
+        """The owner's share switch and the spool (finished detached jobs' results) are not a cache."""
+        self.assertIn(os.path.join(self.rr, "spool"), self.mounted())
+        self.write("share", "off\n")
+        self.assertEqual(self.run_rrfs("save").returncode, 0)        # ExecStop, and rd-doctor's every tick
+        self.write("spool/1234.rc", "rc=0\n")                       # after the save: on the root disk already
+        self.reboot()
+        r = self.run_rrfs("mount")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(open(os.path.join(self.rr, "share")).read(), "off\n")
+        self.assertEqual(open(os.path.join(self.rr, "spool/1234.rc")).read(), "rc=0\n")
+        os.remove(os.path.join(self.rr, "share"))                    # back to full sharing
+        self.assertEqual(self.run_rrfs("save").returncode, 0)
+        self.reboot()
+        self.assertEqual(self.run_rrfs("mount").returncode, 0)
+        self.assertFalse(os.path.exists(os.path.join(self.rr, "share")))
+
+    def test_binding_over_a_spool_with_results_keeps_them(self):
+        """A live volume from before the spool was kept (an upgrade in place): `mount` binds it without hiding
+        the results already there."""
+        spool = os.path.join(self.rr, "spool")
+        subprocess.run([os.path.join(self.bin, "umount"), spool], env={**os.environ, "FS": self.fs}, check=True)
+        self.write("spool/5678.out", "output\n")                    # on the RAM volume
+        self.write("spool/9999.rc", "old\n", root=self.keep)
+        r = self.run_rrfs("mount")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(spool, self.mounted())
+        self.assertEqual(sorted(os.listdir(spool)), ["5678.out", "9999.rc"])
+
+    def unmount_all(self):
+        """A stop with no reboot: the RAM image (and what the rd user left in it) is still there."""
+        for m in reversed(self.mounted()):
+            if m != self.ramdir:
+                subprocess.run([os.path.join(self.bin, "umount"), m], env={**os.environ, "FS": self.fs}, check=True)
+
+    def test_the_restore_never_writes_through_a_planted_symlink(self):
+        victim = os.path.join(self.tmp, "victim")
+        self.write("victim", "precious\n", root=self.tmp)
+        self.write("share", "off\n")
+        self.assertEqual(self.run_rrfs("save").returncode, 0)
+        os.remove(os.path.join(self.rr, "share"))
+        os.symlink(victim, os.path.join(self.rr, "share.rd-rrfs.tmp"))
+        self.unmount_all()
+        r = self.run_rrfs("mount")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(open(victim).read(), "precious\n")
+        self.assertEqual(open(os.path.join(self.rr, "share")).read(), "off\n")
+
+    def test_a_mount_cut_short_before_its_restore_is_finished_by_the_next(self):
+        pending = os.path.join(self.keep, "restore-pending")
+        self.assertFalse(os.path.exists(pending))                    # cleared once the restore is done
+        self.write("share", "off\n")
+        self.assertEqual(self.run_rrfs("save").returncode, 0)
+        os.remove(os.path.join(self.rr, "share"))                    # killed after the mount and binds,
+        open(pending, "w").close()                                   # before the restore
+        r = self.run_rrfs("mount")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(open(os.path.join(self.rr, "share")).read(), "off\n")
+        self.assertFalse(os.path.exists(pending))
+
+    def test_a_kept_dir_moved_while_being_bound_is_not_bound(self):
+        spool = os.path.join(self.rr, "spool")
+        subprocess.run([os.path.join(self.bin, "umount"), spool], env={**os.environ, "FS": self.fs}, check=True)
+        with open(os.path.join(self.fs, "chattr-hook"), "w") as f:
+            f.write('d=$(pwd -P); mv "$d" "$d.moved"; mkdir "$d"\n')
+        r = self.run_rrfs("mount")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("was moved while being bound", r.stderr)
+        self.assertNotIn(spool + ".moved", self.mounted())
+        self.assertFalse(os.path.islink(spool + ".moved"))
+
+    def test_a_share_switch_that_cannot_be_put_back_leaves_rr_unmounted(self):
+        """No share file reads as full sharing: a boot that cannot restore it must not take runs."""
+        self.write("share", "off\n")
+        self.assertEqual(self.run_rrfs("save").returncode, 0)
+        self.reboot()
+        saved = os.path.join(self.keep, "files", "share")
+        os.chmod(saved, 0)
+        self.addCleanup(os.chmod, saved, 0o600)
+        r = self.run_rrfs("mount")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertNotIn(self.rr, self.mounted())
+
+    def test_a_symlink_or_another_mount_at_a_kept_dir_is_never_bound_through(self):
+        spool = os.path.join(self.rr, "spool")
+        subprocess.run([os.path.join(self.bin, "umount"), spool], env={**os.environ, "FS": self.fs}, check=True)
+        os.rmdir(spool)
+        victim = os.path.join(self.tmp, "victim")
+        self.write("x", "mine\n", root=victim)
+        os.symlink(victim, spool)                                    # planted by a job
+        r = self.run_rrfs("mount")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(os.readlink(spool), os.path.join(self.keep, "spool"))   # the fake bind: to $KEEP
+        self.assertEqual(os.listdir(victim), ["x"])
+
+    def test_binding_a_spool_with_results_waits_for_free_slots(self):
+        spool = os.path.join(self.rr, "spool")
+        subprocess.run([os.path.join(self.bin, "umount"), spool], env={**os.environ, "FS": self.fs}, check=True)
+        self.write("spool/5678.out", "output\n")
+        open(os.path.join(self.rr, "slots", "0"), "w").close()
+        with open(os.path.join(self.rr, "slots", "0"), "r+") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            r = self.run_rrfs("mount")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("busy: slot 0 is held", r.stderr)
+        self.assertNotIn(spool, self.mounted())
+        self.assertEqual(os.listdir(spool), ["5678.out"])
+        with open(os.path.join(self.fs, "pids"), "w") as f:            # a runner is running: still busy
+            f.write("4242\n")
+        r = self.run_rrfs("mount")
+        self.assertIn("1 runner(s) running", r.stderr)
+        self.assertNotIn(spool, self.mounted())
+        os.remove(os.path.join(self.fs, "pids"))
+        self.assertEqual(self.run_rrfs("mount").returncode, 0)
+        self.assertEqual(os.listdir(spool), ["5678.out"])
+        self.assertIn(spool, self.mounted())
+
+    def test_an_empty_unbound_spool_on_a_live_volume_is_bound_only_when_idle(self):
+        spool = os.path.join(self.rr, "spool")
+        subprocess.run([os.path.join(self.bin, "umount"), spool], env={**os.environ, "FS": self.fs}, check=True)
+        with open(os.path.join(self.fs, "pids"), "w") as f:
+            f.write("4242\n")
+        r = self.run_rrfs("mount")
+        self.assertIn("runner(s) running", r.stderr)
+        self.assertNotIn(spool, self.mounted())
+
+    def test_mount_on_a_volume_in_use_never_puts_back_a_removed_share_switch(self):
+        self.write("share", "off\n")
+        self.assertEqual(self.run_rrfs("save").returncode, 0)
+        os.remove(os.path.join(self.rr, "share"))                   # the owner, not saved yet
+        self.assertEqual(self.run_rrfs("mount").returncode, 0)
+        self.assertFalse(os.path.exists(os.path.join(self.rr, "share")))
+
+    def test_boot_shrinks_a_volume_over_40_pct_of_the_ram_now(self):
+        self.mem_gib(64)                                             # 40% = 25 GB; the mode file says 40
+        self.reboot()
+        r = self.run_rrfs("mount")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.mode()["gb"], "25")
+        self.assertIn("size=25g", open(os.path.join(self.fs, "tmpfs.args")).read())
+        self.assertEqual(os.path.getsize(self.ram_img), 24 << 30)
 
 
 class RamCutover(RamBase):
@@ -729,7 +914,7 @@ class RamCutover(RamBase):
         self.assertIn("is newer than", r.stderr)
         self.assertEqual(open(keep_log).read(), "one\nlogged on the RAM volume\n")
 
-    def test_rollback_puts_back_a_cutover_cut_short_before_it_went_live(self):
+    def test_boot_puts_back_a_cutover_cut_short_before_it_went_live(self):
         self.assertEqual(self.run_rrfs("create", "--ram", "--gb", "40").returncode, 0)
         self.assertEqual(self.run_rrfs("presync").returncode, 0)
         before = tree(self.rr)
@@ -737,13 +922,147 @@ class RamCutover(RamBase):
         os.makedirs(self.rr)
         self.reboot()
         r = self.run_rrfs("mount")
-        self.assertEqual(r.returncode, 0, r.stderr)                     # staged: nothing mounted, ~/rr empty
-        self.assertEqual(os.listdir(self.rr), [])
+        self.assertEqual(r.returncode, 0, r.stderr)                     # staged: the old copy goes back
+        self.assertEqual(tree(self.rr), before)
+        self.assertFalse(os.path.exists(self.old))
         r = self.run_rrfs("rollback")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(tree(self.rr), before)
-        self.assertFalse(os.path.exists(self.old))
         self.assertFalse(os.path.exists(self.mode_file))
+
+    def test_a_populated_rr_beside_the_old_copy_is_refused(self):
+        """Both hold data: neither boot nor rollback may pick one silently."""
+        self.assertEqual(self.run_rrfs("create", "--ram", "--gb", "40").returncode, 0)
+        os.rename(self.rr, self.old)
+        self.write("log/runs.log", "written after\n")
+        for cmd in ("mount", "rollback"):
+            r = self.run_rrfs(cmd)
+            self.assertNotEqual(r.returncode, 0, cmd)
+            self.assertIn("both hold data", r.stderr)
+        self.assertTrue(os.path.isdir(os.path.join(self.old, "deps", "k1")))
+        self.assertEqual(self.runs_log(), "written after\n")
+
+    def disk_image_staged_for_ram(self):
+        self.make_image()
+        self.assertEqual(self.run_rrfs("presync").returncode, 0)
+        self.assertEqual(self.run_rrfs("cutover").returncode, 0)
+        self.assertEqual(self.run_rrfs("drop-old").returncode, 0)
+        self.assertEqual(self.run_rrfs("create", "--ram", "--gb", "40").returncode, 0)
+        self.assertEqual(self.mode()["live"], "0")
+
+    def umount_rr(self):
+        subprocess.run([os.path.join(self.bin, "umount"), self.rr], env={**os.environ, "FS": self.fs}, check=True)
+
+    def test_an_unmounted_disk_image_is_never_taken_for_an_empty_source(self):
+        self.disk_image_staged_for_ram()
+        self.umount_rr()                                                # the image did not mount: ~/rr is empty
+        r = self.run_rrfs("presync")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("is not mounted at", r.stderr)
+        # staged while mounted, then the image goes away before the switch
+        subprocess.run([os.path.join(self.bin, "mount"), open(os.path.join(self.fs, "loop" + key(self.img))).read().strip(),
+                        self.rr], env={**os.environ, "FS": self.fs}, check=True)
+        self.assertEqual(self.run_rrfs("presync").returncode, 0)
+        self.umount_rr()
+        r = self.run_rrfs("cutover")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("is not mounted at", r.stderr)
+        self.assertFalse(os.path.exists(self.old))
+        self.assertEqual(self.mode()["live"], "0")
+
+    def test_cutover_moves_the_spool_to_the_root_disk_and_rollback_brings_it_back(self):
+        self.write("spool/aaaa.rc", "rc=0\n")
+        self.cut_to_ram()
+        self.assertIn(os.path.join(self.rr, "spool"), self.mounted())
+        self.assertEqual(open(os.path.join(self.keep, "spool", "aaaa.rc")).read(), "rc=0\n")
+        self.write("spool/bbbb.rc", "rc=1\n")                          # a result while on the RAM volume
+        r = self.run_rrfs("rollback")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(sorted(os.listdir(os.path.join(self.rr, "spool"))), ["aaaa.rc", "bbbb.rc"])
+
+    def test_rollback_carries_the_share_switch_set_on_the_ram_volume(self):
+        self.write("share", "low\n")                                  # the old copy's
+        self.cut_to_ram()
+        self.write("share", "off\n")                                  # the owner, on the RAM volume
+        r = self.run_rrfs("rollback")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(open(os.path.join(self.rr, "share")).read(), "off\n")
+
+    def test_rollback_carries_a_removed_share_switch(self):
+        self.write("share", "off\n")
+        self.cut_to_ram()
+        os.remove(os.path.join(self.rr, "share"))
+        self.assertEqual(self.run_rrfs("rollback").returncode, 0)
+        self.assertFalse(os.path.exists(os.path.join(self.rr, "share")))
+
+    def test_a_commit_that_cannot_be_written_puts_rr_straight_back(self):
+        self.assertEqual(self.run_rrfs("create", "--ram", "--gb", "40").returncode, 0)
+        self.assertEqual(self.run_rrfs("presync").returncode, 0)
+        before = tree(self.rr)
+        etc = os.path.dirname(self.mode_file)
+        os.chmod(etc, 0o555)                                         # the mode file cannot change
+        self.addCleanup(os.chmod, etc, 0o755)
+        r = self.run_rrfs("cutover")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(tree(self.rr), before)
+        self.assertFalse(os.path.exists(self.old))
+        self.assertNotIn(self.rr, self.mounted())
+        self.assertEqual(self.mode()["live"], "0")
+
+    def test_a_tmpfs_that_cannot_be_freed_keeps_rollback_retryable(self):
+        self.cut_to_ram()
+        with open(os.path.join(self.fs, "busy"), "w") as f:
+            f.write(self.ramdir + "\n")
+        r = self.run_rrfs("rollback")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("rollback again", r.stderr)
+        self.assertEqual(self.mode()["live"], "0")
+        self.assertEqual(open(os.path.join(self.rr, "speed")).read(), "2.0\n")   # ~/rr is the old copy
+        os.remove(os.path.join(self.fs, "busy"))
+        r = self.run_rrfs("rollback")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(os.path.exists(self.mode_file))
+        self.assertEqual(self.mounted(), [])
+
+    def test_a_staged_volume_after_a_reboot_fits_the_ram_now(self):
+        self.assertEqual(self.run_rrfs("create", "--ram", "--gb", "40").returncode, 0)
+        self.reboot()
+        self.mem_gib(64)
+        r = self.run_rrfs("presync")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.mode(), {"mode": "ram", "gb": "25", "live": "0"})
+        self.assertIn("size=25g", open(os.path.join(self.fs, "tmpfs.args")).read())
+
+    def test_rollback_never_copies_through_a_symlinked_log(self):
+        self.cut_to_ram()
+        victim = os.path.join(self.tmp, "elsewhere")
+        self.write("precious", "keep me\n", root=victim)
+        shutil.rmtree(os.path.join(self.old, "log"))
+        os.symlink(victim, os.path.join(self.old, "log"))              # planted by a job in the old ~/rr
+        self.write("log/runs.log", "one\ntwo\nthree\n")
+        r = self.run_rrfs("rollback")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(open(os.path.join(victim, "precious")).read(), "keep me\n")
+        self.assertFalse(os.path.islink(os.path.join(self.rr, "log")))
+        self.assertEqual(self.runs_log(), "one\ntwo\nthree\n")
+
+    def test_rollback_keeps_every_line_logged_while_the_log_was_reachable(self):
+        """A run that ends during the rollback logs through ~/rr/log as long as it is the bind: every line it
+        managed to write must be in the log rollback restores."""
+        self.cut_to_ram()
+        fake = os.path.join(self.bin, "rsync-late")
+        with open(fake, "w") as f:      # a real copy; right after the copy out of the keep log, a run logs
+            f.write('#!/bin/sh\n/usr/bin/rsync "$@"; rc=$?\n'
+                    'case " $* " in *" %s/log/ "*) [ -e "$FS/late-tried" ] || { touch "$FS/late-tried"\n'
+                    '  [ -d "%s/log" ] && printf "late\\n" >> "%s/log/runs.log" && touch "$FS/late-ok"; } ;; esac\n'
+                    'exit $rc\n' % (self.keep, self.rr, self.rr))
+        os.chmod(fake, 0o755)
+        self.write("log/runs.log", "one\ntwo\nthree\n")
+        r = self.run_rrfs("rollback", RD_RRFS_RSYNC=fake)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(os.path.exists(os.path.join(self.fs, "late-tried")))
+        want = "one\ntwo\nthree\n" + ("late\n" if os.path.exists(os.path.join(self.fs, "late-ok")) else "")
+        self.assertEqual(self.runs_log(), want)
 
     def test_rollback_of_a_staged_volume_abandons_it(self):
         self.assertEqual(self.run_rrfs("create", "--ram", "--gb", "40").returncode, 0)
