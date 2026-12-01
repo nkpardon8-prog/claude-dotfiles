@@ -481,10 +481,22 @@ def wt_lane():
     return min(WT["held"]) if WT["held"] else 0
 
 
-def probe_mirror_id(wt):
-    """The mirror id this job's first run on a worker sends (attempt_on: process lane 0), for the
-    placement probe's warm_wt; "" outside a worktree."""
-    return lane_mirror_id(wt["wt12"], wt_lane(), 0) if wt else ""
+def probe_lanes(cfg, wt, held=None):
+    """rd_pool.plan()'s mirrors / lanes: the mirror ids of process lanes 0, 1, ... under this worktree
+    lane (enough for rr_shard_max or RRUN_SHARD shards on one worker, and past every lane held now), and
+    per worker the process lane its next run takes (take_lane: the lowest free there) - for held=(host key, n), the
+    lane n that run already holds. {} outside a worktree (no setup_lanes asked)."""
+    if not wt:
+        return {}
+    with _LANES_LOCK:
+        nxt = {k: next(i for i in range(len(u) + 1) if i not in u) for k, u in _LANES.items() if u}
+        top = max([max(u) + 1 for u in _LANES.values() if u] or [0])   # lanes below this may be held
+    if held:
+        nxt[held[0]] = held[1]
+    forced = rd_pool.shard_mode(cfg)                     # RRUN_SHARD=n: up to n shards on one worker
+    want = max(int(cfg.get("rr_shard_max", rd_pool.SHARD_MAX)), min(64, forced) if forced != "auto" else 0)
+    n = want + top                                       # that many free lanes past the ones held now
+    return {"mirrors": [lane_mirror_id(wt["wt12"], wt_lane(), i) for i in range(n)], "lanes": nxt}
 
 
 def own_worktree(argv, t0):
@@ -2149,7 +2161,7 @@ def _rrun(argv, env_args, environ0):
     try:
         plan = rd_pool.plan(cfg, job, wt["slug"] if wt else "", dshas, force=opts.host, probe=opts.where,
                             fresh=bool(opts.where), rcache=shared.req(lease=not opts.where) if shared else None,
-                            mirror=probe_mirror_id(wt))
+                            **probe_lanes(cfg, wt))
     except ValueError as e:
         note(str(e))
         RESULT["job"] = False
@@ -2171,7 +2183,7 @@ def _rrun(argv, env_args, environ0):
             ROUTE_EXTRA["pwait_s"] = "%.1f" % got["waited"]
             if not (got["st"] == "hit" and pool_hit_ok(got["meta"], shared)):
                 plan = rd_pool.plan(cfg, job, wt["slug"], dshas, force=opts.host,   # time passed: place it afresh
-                                    mirror=probe_mirror_id(wt))
+                                    **probe_lanes(cfg, wt))
         if pans["st"] == "hit" and pool_hit_ok(pans["meta"], shared):
             return replay_pool_hit(pans["meta"], pans["frames"], argv, t0)
         if shared.leased:
@@ -2749,7 +2761,7 @@ def replan(ctx, hosts):
     caller ends with exit 75 and plan.ineligible's reasons): never the stale list."""
     try:
         p = rd_pool.plan(ctx.cfg, ctx.job, ctx.wt["slug"], rd_pool.deps_shas(ctx.wt["top"], ctx.deps),
-                         force=ctx.force, mirror=probe_mirror_id(ctx.wt))
+                         force=ctx.force, **probe_lanes(ctx.cfg, ctx.wt))
     except Exception:            # a fleet that changed under us: keep trying the old list
         return hosts
     ctx.plan = p
@@ -2764,8 +2776,8 @@ def attempt_on(ctx, h, argv, give_up=None, out=None, err=None, tag="", frac=1.0,
     mid = lane_mirror_id(ctx.wt["wt12"], wt_lane(), n)
     lane = Lane(out, err, None if mid == ctx.wt["wt12"] else mid)
     lane.tag = tag
-    hedge = Hedge(ctx, h, argv, lane, tag, frac, out, err) if hedge_on(ctx) else None
-    mv = Mover(ctx, h, lane) if mover else None
+    hedge = Hedge(ctx, h, argv, lane, tag, frac, out, err, n) if hedge_on(ctx) else None
+    mv = Mover(ctx, h, lane, n) if mover else None
     lane.may_move = bool(mover)
     try:
         if hedge:
@@ -2806,8 +2818,8 @@ class Mover:
     (MOVE: runs.log `moved`; the runner refuses it once it holds a slot) and host_loop starts there.
     host_loop allows rr_move_max (1) per job, so a job moves at most once."""
 
-    def __init__(self, ctx, h, lane):
-        self.ctx, self.h, self.lane = ctx, h, lane
+    def __init__(self, ctx, h, lane, n=0):
+        self.ctx, self.h, self.lane, self.n = ctx, h, lane, n      # n: the process lane it holds on h
         self.poll = float(ctx.cfg.get("rr_move_poll_s", MOVE_POLL_S))
         self.first = float(ctx.cfg.get("rr_move_first_s", MOVE_FIRST_S))
         self.ratio = float(ctx.cfg.get("rr_move_gain_ratio", MOVE_GAIN_RATIO))
@@ -2841,7 +2853,7 @@ class Mover:
         ctx = self.ctx
         try:
             p = rd_pool.plan(ctx.cfg, ctx.job, ctx.wt["slug"], rd_pool.deps_shas(ctx.wt["top"], ctx.deps),
-                             force=ctx.force, mirror=probe_mirror_id(ctx.wt))
+                             force=ctx.force, **probe_lanes(ctx.cfg, ctx.wt, held=(self.h.cfg.get("host"), self.n)))
         except Exception:            # a fleet that changed under us: stay
             return None, None, None
         here = self.here_finish(p, s)
@@ -2902,12 +2914,13 @@ class Hedge:
     wins: the duplicate's win stops the original (its output so far stays on screen; the
     duplicate's follows, marked); the original's win stops the duplicate (its output is dropped)."""
 
-    def __init__(self, ctx, h, argv, lane, tag, frac, out, err):
+    def __init__(self, ctx, h, argv, lane, tag, frac, out, err, n=0):
         self.ctx, self.h, self.argv, self.lane, self.tag = ctx, h, argv, lane, tag
         cost = h.run_s if h.run_s is not None else rd_pool.default_cost(ctx.cfg, ctx.job["cls"]) / max(0.01, h.speed)
         self.expect = cost * frac
         self.frac = frac
-        self.ref = (h.setup_s or 0.0) + min(h.rtt or 0.0, rd_pool.RTT_CAP_S) + self.expect
+        # the original's setup on the process lane n it holds there (a shard past lane 0: that mirror's)
+        self.ref = (rd_pool.lane_setup_s(h, n) or 0.0) + min(h.rtt or 0.0, rd_pool.RTT_CAP_S) + self.expect
         self.out_stream = out.stream if out is not None else std_stream("stdout")
         self.err_stream = err.stream if err is not None else std_stream("stderr")
         self.prefix = out.prefix if out is not None else ""
@@ -2927,7 +2940,7 @@ class Hedge:
         ctx = self.ctx
         try:
             p = rd_pool.plan(ctx.cfg, ctx.job, ctx.wt["slug"], rd_pool.deps_shas(ctx.wt["top"], ctx.deps),
-                             probe=True, mirror=probe_mirror_id(ctx.wt))
+                             probe=True, **probe_lanes(ctx.cfg, ctx.wt))
         except Exception:            # a fleet that changed under us: no hedge, the run goes on
             return None
         for c in p.hosts:            # fresh: a worker that just came online counts

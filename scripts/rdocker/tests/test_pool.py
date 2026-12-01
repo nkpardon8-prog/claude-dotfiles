@@ -28,6 +28,17 @@ rd_common = rdmods.owner("RRUN_STATE")
 rd_run = rdmods.owner("rrun")
 
 
+def hashlib_sha256_files(top, names):
+    """rr_runner.pl sha_files() written out: name + NUL, then the file's bytes."""
+    import hashlib
+    h = hashlib.sha256()
+    for n in names:
+        h.update(n.encode() + b"\0")
+        with open(os.path.join(top, n), "rb") as f:
+            h.update(f.read())
+    return h.hexdigest()
+
+
 def worker(name, speed=1.0, max_slots=2, heavy_slots=1, enabled=True, mem_gb=16):
     return {"name": name, "alias": name, "ip": "100.64.0.%d" % (len(name) + ord(name[-1]) % 50),
             "port": 22, "user": "rd", "os": "linux", "roles": ["worker"], "speed": speed,
@@ -798,34 +809,182 @@ class ProbeSnippet(unittest.TestCase):
         self.assertEqual(self.run_probe(req)["warm_deps"], 1)
         self.assertEqual(self.run_probe(dict(req, slug="../x"))["warm_git"], 0)   # never a path
 
-    def test_warm_wt_is_this_worktrees_own_mirror(self):
-        """warm_wt: the job's own mirror (q.wt, the runner's w2/<repo_slug>-<wt12>) holds every lockfile's
-        packages. The store or another worktree's mirror is warm_deps only (a clone); no q.wt = no field."""
+    def node_bin(self, out):
+        """RR_PATH with a `node` that prints `out` for `node -v` (None: no node at all)."""
+        b = tempfile.mkdtemp(dir=self.d)
+        if out is not None:
+            test_run.wfile(os.path.join(b, "node"), "#!/bin/sh\nprintf '%s'\n" % out)
+            os.chmod(os.path.join(b, "node"), 0o755)
+        self.env = dict(self.env, RR_PATH=b)
+
+    def test_setup_lanes_follow_the_runners_full_stamp(self):
+        """setup_lanes: per q.wt mirror id, the runner's own deps() decision on its FULL stamp (digest, the
+        worker's raw `node -v`, the install args): ready = the mirror holds it; npm clone = only the store
+        entry deps/<deps_key> does; cold otherwise - a stamp of another Node version, or packages only in
+        another worktree's mirror, is not there (no store clone can take them). warm_deps / warm_wt are lane
+        0's; no q.wt: neither setup_lanes nor a change to the digest guesses."""
+        import hashlib
         repo = os.path.join(self.d, "repo")
         for rel in ("", "server"):
             test_run.wfile(os.path.join(repo, rel, "package.json"), "{}")
             test_run.wfile(os.path.join(repo, rel, "package-lock.json"), "{\"v\": %d}" % len(rel))
         shas = rd_pool.deps_shas(repo, ["", "server"])
-        req = {"slots": 2, "slug": "app.1234abcd", "deps": shas, "wt": "0123456789ab"}
+        self.assertEqual([r[2] for r in shas], ["npm", "npm"])
+        slug, ids = "app.1234abcd", ["0123456789ab", "aaaaaaaaaaaa"]
+        req = {"slots": 2, "slug": slug, "deps": shas, "wt": ids}
+        self.node_bin("v22.9.0\n")
+        full = {rel: "%s v22.9.0\n ci --no-audit --no-fund" % sha for rel, sha, _ in shas}
 
-        def stamp(top, rel, sha):
-            test_run.wfile(os.path.join(self.root, top, rel, "node_modules", ".rr-deps-stamp"), "%s v22 ci" % sha)
-        self.assertNotIn("warm_wt", self.run_probe(dict(req, wt="")))
-        self.assertNotIn("warm_wt", self.run_probe(dict(req, wt="../../x")))     # never a path
-        self.assertEqual((lambda o: (o["warm_deps"], o["warm_wt"]))(self.run_probe(req)), (0, 0))
-        for rel, sha in shas:                                   # in the store: a clone into this mirror
-            stamp(os.path.join("deps", "k" + rel), "", sha)
-        self.assertEqual((lambda o: (o["warm_deps"], o["warm_wt"]))(self.run_probe(req)), (1, 0))
-        for rel, sha in shas:                                   # another worktree's mirror: still a clone
-            stamp(os.path.join("w2", "app.1234abcd-ffffffffffff"), rel, sha)
-            stamp(os.path.join("w", "app.1234abcd-0123456789ab"), rel, sha)    # pre-w2 runners' dir
+        def plant(top, rel, text):
+            test_run.wfile(os.path.join(self.root, top, rel, "node_modules", ".rr-deps-stamp"), text)
+
+        def store(rel, text):
+            key = hashlib.sha256(("%s\0%s\0%s" % (slug, rel, full[rel])).encode()).hexdigest()[:32]
+            plant(os.path.join("deps", key), "", text)
+
+        def got(r=req):
+            o = self.run_probe(r)
+            return o.get("setup_lanes"), o.get("setup_fresh"), o["warm_deps"], o.get("warm_wt")
+        self.assertEqual(got(), (["cold", "cold"], "cold", 0, 0))
+        # another worktree's mirror holds the exact packages: the runner cannot clone from it
+        for rel in full:
+            plant(os.path.join("w2", slug + "-ffffffffffff"), rel, full[rel])
+        self.assertEqual(got(), (["cold", "cold"], "cold", 0, 0))
+        # this mirror holds them, but from Node 20: not this stamp
+        for rel, sha, _ in shas:
+            plant(os.path.join("w2", slug + "-" + ids[0]), rel, "%s v20.1.0\n ci --no-audit --no-fund" % sha)
+        self.assertEqual(got(), (["cold", "cold"], "cold", 0, 0))
+        # the store holds ./server's only: still an install for ./
+        store("server", full["server"])
+        self.assertEqual(got(), (["cold", "cold"], "cold", 0, 0))
+        store("", full[""])
+        self.assertEqual(got(), (["clone", "clone"], "clone", 1, 0))
+        # this mirror holds ./ exactly: ./server is still a clone
+        plant(os.path.join("w2", slug + "-" + ids[0]), "", full[""])
+        self.assertEqual(got(), (["clone", "clone"], "clone", 1, 0))
+        plant(os.path.join("w2", slug + "-" + ids[0]), "server", full["server"])
+        self.assertEqual(got(), (["ready", "clone"], "clone", 1, 1))
+        # npm remembered --legacy-peer-deps for this repo: the runner's stamp carries it, so no entry matches
+        test_run.wfile(os.path.join(self.root, "state", slug + ".legacy-peer-deps"), "1\n")
+        self.assertEqual(got(), (["cold", "cold"], "cold", 0, 0))
+        os.unlink(os.path.join(self.root, "state", slug + ".legacy-peer-deps"))
+        # no node on the run's PATH: the runner's version is "" and so is the probe's
+        self.node_bin(None)
+        self.assertEqual(got(), (["cold", "cold"], "cold", 0, 0))
+        plant(os.path.join("w2", slug + "-" + ids[1]), "", "%s  ci --no-audit --no-fund" % shas[0][1])
+        plant(os.path.join("w2", slug + "-" + ids[1]), "server", "%s  ci --no-audit --no-fund" % shas[1][1])
+        self.assertEqual(got()[0], ["cold", "ready"])
+        # `node -v` not answering: no exact state (the digest guesses), and the probe still answers in time
+        b = tempfile.mkdtemp(dir=self.d)
+        test_run.wfile(os.path.join(b, "node"), "#!/bin/sh\nexec /bin/sleep 20\n")
+        os.chmod(os.path.join(b, "node"), 0o755)
+        self.env = dict(self.env, RR_PATH=b)
+        t = time.monotonic()
+        o = self.run_probe(req)
+        self.assertLess(time.monotonic() - t, 3.0)
+        self.assertNotIn("setup_lanes", o)
+        self.assertEqual(o["warm_wt"], 1)                          # lane 0's digest-prefix guess, as before
+        plant(os.path.join("w2", slug + "-" + ids[0]), "server", "%s v20 ci" % ("0" * 64))
         self.assertEqual(self.run_probe(req)["warm_wt"], 0)
-        stamp(os.path.join("w2", "app.1234abcd-0123456789ab"), "", shas[0][1])
-        self.assertEqual(self.run_probe(req)["warm_wt"], 0)     # ./server's packages are not there yet
-        stamp(os.path.join("w2", "app.1234abcd-0123456789ab"), "server", "0" * 64)
-        self.assertEqual(self.run_probe(req)["warm_wt"], 0)     # a stale stamp (another lockfile)
-        stamp(os.path.join("w2", "app.1234abcd-0123456789ab"), "server", shas[1][1])
-        self.assertEqual(self.run_probe(req)["warm_wt"], 1)
+        # a node that closes its output and lingers (a wrapper's child): still bounded, nothing on stderr
+        test_run.wfile(os.path.join(b, "node"), "#!/bin/sh\nprintf 'v1\\n'\nexec >&-\n/bin/sleep 20 &\nexec /bin/sleep 20\n")
+        t = time.monotonic()
+        p = subprocess.run(["/usr/bin/perl", "-e", rd_pool.PROBE], input=json.dumps(req), env=self.env,
+                           capture_output=True, text=True, timeout=30)
+        self.assertLess(time.monotonic() - t, 3.0)
+        self.assertEqual((p.returncode, p.stderr), (0, ""))
+        self.assertNotIn("setup_lanes", json.loads(p.stdout))
+        self.node_bin("v22.9.0\n")
+        o = self.run_probe(dict(req, deps=[]))                    # no lockfile: nothing to install anywhere
+        self.assertEqual((o["setup_lanes"], o["warm_deps"], o["warm_wt"]), (["ready", "ready"], 1, 1))
+        # no mirror ids, or entries without their tool (an older client): the digest guesses, no setup_lanes
+        o = self.run_probe(dict(req, wt=[]))
+        self.assertNotIn("setup_lanes", o)
+        self.assertEqual((o["warm_deps"], "warm_wt" in o), (1, False))
+        self.assertNotIn("setup_lanes", self.run_probe(dict(req, wt=["../../x"])))     # never a path
+        self.assertNotIn("setup_lanes", self.run_probe(dict(req, deps=[r[:2] for r in shas])))
+
+    def test_a_deps_dir_with_a_non_ascii_name(self):
+        """The deps dir is a UTF-8 byte path on the worker (rr_runner.pl to_bytes): the probe answers, and
+        the store key it checks is the runner's."""
+        import hashlib
+        repo = os.path.join(self.d, "urepo")
+        for rel in ("caf\u00e9", "\u65e5\u672c"):
+            test_run.wfile(os.path.join(repo, rel, "package.json"), "{}")
+            test_run.wfile(os.path.join(repo, rel, "package-lock.json"), "{}")
+        shas = rd_pool.deps_shas(repo, ["caf\u00e9", "\u65e5\u672c"])
+        slug = "u.1"
+        self.node_bin("v22.9.0\n")
+        for rel, sha, _ in shas:
+            stamp = "%s v22.9.0\n ci --no-audit --no-fund" % sha
+            key = hashlib.sha256(("%s\0%s\0%s" % (slug, rel, stamp)).encode()).hexdigest()[:32]
+            test_run.wfile(os.path.join(self.root, "deps", key, "node_modules", ".rr-deps-stamp"), stamp)
+        o = self.run_probe({"slots": 2, "slug": slug, "deps": shas, "wt": ["0123456789ab"]})
+        self.assertEqual((o["setup_lanes"], o["warm_deps"]), (["clone"], 1))
+
+    def test_pnpm_is_ready_only_on_its_full_stamp_and_never_a_clone(self):
+        """pnpm (rr_runner.pl pnpm_deps): the stamp adds every other install input (package.json files
+        below, patches/, pnpm-workspace.yaml) and the pnpm version; it is there or it is an install -
+        pnpm has no store clone, so another mirror's packages are cold."""
+        repo = os.path.join(self.d, "prepo")
+        test_run.wfile(os.path.join(repo, "package.json"), '{"packageManager": "pnpm@9.1.2+sha512.ab"}')
+        test_run.wfile(os.path.join(repo, "pnpm-lock.yaml"), "lockfileVersion: 9\n")
+        test_run.wfile(os.path.join(repo, "pnpm-workspace.yaml"), "packages: [pkgs/*]\n")
+        test_run.wfile(os.path.join(repo, "pkgs", "a", "package.json"), '{"name": "a"}')
+        test_run.wfile(os.path.join(repo, "dist", "package.json"), "{}")          # ignored: not in the mirror
+        test_run.wfile(os.path.join(repo, ".pnpmfile.cjs"), "x")                  # ignored too
+        test_run.wfile(os.path.join(repo, ".gitignore"), "dist/\n.pnpmfile.cjs\n")
+        os.makedirs(os.path.join(repo, "pkgs", "b"))
+        os.symlink(os.path.join(repo, "pkgs", "a", "package.json"), os.path.join(repo, "pkgs", "b", "package.json"))
+        # (an untracked symlink: the overlay never ships it)
+        git = ["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+        subprocess.run(["git", "init", "-q", repo], check=True)
+        subprocess.run(git + ["add", "package.json", "pnpm-lock.yaml", ".gitignore"], check=True)
+        subprocess.run(git + ["commit", "-qm", "init"], check=True)        # the rest: untracked or changed
+        test_run.wfile(os.path.join(repo, "package.json"), '{"packageManager": "pnpm@9.1.2+sha512.ab"} ')
+        row = rd_pool.deps_shas(repo, [""])[0]
+        self.assertEqual(row[2:3] + row[4:], ["pnpm", "9.1.2"])
+        h = hashlib_sha256_files(repo, ["package.json", "pkgs/a/package.json", "pnpm-workspace.yaml"])
+        self.assertEqual(row[3], h)
+        slug, wt = "p.1", "0123456789ab"
+        req = {"slots": 2, "slug": slug, "deps": [row], "wt": [wt]}
+        self.node_bin("v22.9.0\n")
+        full = "%s %s v22.9.0\n pnpm@9.1.2 install --frozen-lockfile" % (row[1], row[3])
+        mine = os.path.join(self.root, "w2", "%s-%s" % (slug, wt), "node_modules", ".rr-deps-stamp")
+        test_run.wfile(os.path.join(self.root, "w2", slug + "-ffffffffffff", "node_modules", ".rr-deps-stamp"), full)
+        o = self.run_probe(req)
+        self.assertEqual((o["setup_lanes"], o["warm_deps"], o["warm_wt"]), (["cold"], 0, 0))
+        test_run.wfile(mine, "%s %s v22.9.0\n pnpm@9.1.2 install --frozen-lockfile" % (row[1], "0" * 64))
+        self.assertEqual(self.run_probe(req)["setup_lanes"], ["cold"])         # a workspace package.json changed
+        test_run.wfile(mine, full)
+        o = self.run_probe(req)
+        self.assertEqual((o["setup_lanes"], o["warm_deps"], o["warm_wt"]), (["ready"], 1, 1))
+        # what the mirror gets is HEAD's checkout + the overlay: a committed file dropped from the index but
+        # kept here (now ignored) is still in the checkout; an ignored file never committed is not
+        test_run.wfile(os.path.join(repo, ".gitignore"), "dist/\n")
+        subprocess.run(git + ["add", "-A"], check=True, capture_output=True)
+        subprocess.run(git + ["commit", "-qm", "x"], check=True, capture_output=True)
+        subprocess.run(git + ["rm", "-q", "--cached", ".pnpmfile.cjs"], check=True, capture_output=True)
+        test_run.wfile(os.path.join(repo, ".gitignore"), "dist/\n.pnpmfile.cjs\n")
+        got = rd_pool.deps_shas(repo, [""])[0][3]
+        self.assertEqual(got, hashlib_sha256_files(repo, [".pnpmfile.cjs", "package.json", "pkgs/a/package.json",
+                                                          "pkgs/b/package.json", "pnpm-workspace.yaml"]))
+
+    def test_the_probe_uses_the_runners_own_rules(self):
+        """The probe's stamp parts come from rr_runner.pl itself (node_dir, PNPM_DEFAULT) and must match
+        its npm args; a runner refactor that breaks the extraction fails here, not silently in placement."""
+        self.assertIn("use constant NODE_DIR_OK => 1;", rd_pool.PROBE)
+        self.assertNotIn("print STDERR", rd_pool.node_dir_pl())
+        self.assertRegex(rd_pool.pnpm_default() or "", r"^\d+\.\d+\.\d+$")
+        with open(os.path.join(os.path.dirname(rd_pool.__file__), "rr_runner.pl")) as f:
+            src = f.read()
+        self.assertIn("my @args = ('ci', '--no-audit', '--no-fund', @{ $h{stamps}{npm_args} }, "
+                      "(-e $legacy ? '--legacy-peer-deps' : ()));", src)
+        self.assertIn('my $stamp = sha_files($lock, "$dir/package.json", "$dir/.npmrc") . " $nodev @args";', src)
+        self.assertIn('" $nodev pnpm\\@$ver install --frozen-lockfile";', src)
+        self.assertIn('sub deps_key { substr(Digest::SHA::sha256_hex("$h{repo_slug}\\0$_[0]\\0$_[1]"), 0, 32) }', src)
+        with open(os.path.join(os.path.dirname(rd_pool.__file__), "rd_run.py")) as f:
+            self.assertIn('"stamps": {"dirs": deps, "npm_args": []}', f.read())
 
 
 # nickmbp's measured slowdown at 1..7 jobs (research section 5: 1.9x at 5, 3.8x at 7)
@@ -1338,18 +1497,23 @@ class PoolE2E(test_run.RunBase):
 
     def test_where_shows_ready_where_the_runner_keeps_this_worktrees_mirror(self):
         """The mirror id rrun probes for is the one the runner names this worktree's mirror with: after
-        a real run made the mirror on w1, its packages planted there read "ready" on w1, and the same
-        packages only in w2's store read "clone"."""
+        a real run made the mirror on w1, its packages planted there (the runner's full stamp) read "ready"
+        on w1, and the same packages only in w2's store entry for that stamp read "clone"."""
         r = self.rrun("/bin/sh", "-c", "echo hi")              # no lockfile yet: no install on w1
         self.assertEqual((r.returncode, r.stdout), (0, "hi\n"), r.stderr)
         made = [n for n in os.listdir(os.path.join(self.whome["w1"], "rr", "w2")) if not n.startswith(".")]
         self.assertEqual(len(made), 1, made)                    # the runner's own <repo_slug>-<id> mirror
         test_run.wfile(os.path.join(self.wt, "package.json"), "{}")
         test_run.wfile(os.path.join(self.wt, "package-lock.json"), "{}")
+        import hashlib
         sha = rd_pool.deps_shas(self.wt, [""])[0][1]
+        node = shutil.which("node", path=self.env()["RR_PATH"])     # the runner's `node -v` there
+        nv = subprocess.run([node, "-v"], capture_output=True, text=True).stdout if node else ""
+        stamp = "%s %s ci --no-audit --no-fund" % (sha, nv)
+        key = hashlib.sha256(("%s\0\0%s" % (made[0].rsplit("-", 1)[0], stamp)).encode()).hexdigest()[:32]
         for top in (os.path.join(self.whome["w1"], "rr", "w2", made[0]),
-                    os.path.join(self.whome["w2"], "rr", "deps", "k")):
-            test_run.wfile(os.path.join(top, "node_modules", ".rr-deps-stamp"), "%s v22 ci" % sha)
+                    os.path.join(self.whome["w2"], "rr", "deps", key)):
+            test_run.wfile(os.path.join(top, "node_modules", ".rr-deps-stamp"), stamp)
         r = self.rrun("--where", "npx", "tsc", "--noEmit")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertRegex(r.stdout, r"\nw1 +w1 .* ready +\d+s ")

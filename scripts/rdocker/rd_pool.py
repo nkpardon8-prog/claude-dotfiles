@@ -512,6 +512,7 @@ class Host:
         self.name, self.cfg, self.entry = name, cfg, entry
         self.probe, self.state = None, "-"
         self.eta = self.run_s = self.setup_s = self.setup_state = self.queue_s = self.eff = None   # set by score()
+        self.lane = 0                          # the process lane this job's next run here takes (plan(lanes))
         self.run_hi = self.rank_s = None       # pessimistic run; the run the eta ranks on
         self.ahead = 0                         # runs already waiting for a slot there (probe "waiting")
         self.free = None                       # score(): open slots of the job's kind not held or waited for
@@ -554,22 +555,44 @@ def host_for(cfg, entry):
 
 # ---------------------------------------------------------------------------- probe
 
-def share_spec_pl():
-    """The share-spec block of rr_runner.pl (format, presets, caps, memory guard), comment lines dropped:
-    the probe applies exactly the runner's rules, from the one copy the runner ships with every run.
-    None when rr_runner.pl (or its block) is missing: importing rd_pool must never fail on it (the docker
-    daemon imports it too); probe_one then answers why instead of probing."""
+def _runner_pl(pattern):
+    """The first match of `pattern` in rr_runner.pl (beside this file), comment lines dropped; None when
+    the file or the match is missing: importing rd_pool must never fail on it (the docker daemon imports
+    it too)."""
     try:
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "rr_runner.pl")) as f:
-            m = re.search(r"^# >>> share-spec.*?^# <<< share-spec\n", f.read(), re.S | re.M)
+            m = re.search(pattern, f.read(), re.S | re.M)
     except OSError:
         return None
     return re.sub(r"(?m)^\s*#.*\n", "", m.group(0)) if m else None
 
 
+def share_spec_pl():
+    """The share-spec block of rr_runner.pl (format, presets, caps, memory guard): the probe applies
+    exactly the runner's rules, from the one copy the runner ships with every run. None when missing:
+    probe_one then answers why instead of probing."""
+    return _runner_pl(r"^# >>> share-spec.*?^# <<< share-spec\n")
+
+
+def node_dir_pl():
+    """rr_runner.pl's own `sub node_dir` (which node a run uses: RR_NODE through mise, else brew's), for
+    the probe's full deps stamp. Missing: a stand-in that turns the exact setup state off (NODE_DIR_OK 0)."""
+    sub = _runner_pl(r"^sub node_dir \{.*?^\}\n")
+    sub = sub and re.sub(r"(?m)^\s*print STDERR .*\n", "", sub)     # the probe prints only its JSON line
+    return ("use constant NODE_DIR_OK => 1;\n" + sub) if sub else "use constant NODE_DIR_OK => 0;\nsub node_dir { undef }\n"
+
+
+def pnpm_default():
+    """rr_runner.pl PNPM_DEFAULT: the pnpm version a repo without a packageManager field installs with
+    (None when it cannot be read: deps_shas then sends no pnpm stamp parts)."""
+    m = re.search(r"PNPM_DEFAULT => '([^']+)'", _runner_pl(r"^use constant \{[^\n]*PNPM_DEFAULT[^\n]*\n") or "")
+    return m.group(1) if m else None
+
+
 # Read-only snapshot of a worker, one JSON line. stdin: {"slots", "heavy_slots", "mem_gb", "need_gb", "slug",
-# "deps": [[rel, sha], ...]}. RR_ROOT / RR_PROC (with RR_TEST=1) / RR_SYS / RR_SYSCTL_* / RR_USED_MB: same
-# overrides as the runner (tests).
+# "deps": [[rel, sha, tool, ...], ...] (deps_shas), "wt": [mirror id per process lane], "env": {RR_NODE}}.
+# RR_ROOT / RR_PATH / RR_PROC (with RR_TEST=1) / RR_SYS / RR_SYSCTL_* / RR_USED_MB: same overrides as the
+# runner (tests).
 PROBE = r'''
 use strict; use warnings; use JSON::PP; use POSIX (); use Fcntl qw(:flock O_RDONLY O_RDWR O_NOFOLLOW O_NONBLOCK);
 my $R = $ENV{RR_ROOT} || "$ENV{HOME}/rr";
@@ -722,7 +745,9 @@ my ($sp) = -l "$R/speed" ? () : slurp("$R/speed") =~ /^\s*(\d+(?:\.\d+)?)\s*$/;
 $o{speed} = $sp + 0 if defined $sp;
 my $slug = $q->{slug} // ""; $slug = "" unless $slug =~ /^(?!\.)[A-Za-z0-9._-]+$/;
 $o{warm_git} = $slug ne "" && -d "$R/git/$slug.git" ? 1 : 0;
-my @deps = grep { ref eq "ARRAY" && ($_->[1] // "") =~ /^[0-9a-f]{64}$/ && ($_->[0] // "") !~ m{(^|/)\.\.(/|$)} } @{ $q->{deps} || [] };
+my @deps = grep { ref eq "ARRAY" && ($_->[1] // "") =~ /^[0-9a-f]{64}$/ && ($_->[0] // "") !~ m{(^|/)\.\.(/|$)} && !ref $_->[0] } @{ $q->{deps} || [] };
+# the deps dir as UTF-8 bytes, as the runner holds it (to_bytes): file paths and the store key need bytes
+@deps = map { my @c = @$_; utf8::encode($c[0]); \@c } @deps;
 my @stamps = map { slurp($_) } glob("$R/deps/*/node_modules/.rr-deps-stamp");
 my $warm = 1;
 for my $d (@deps) {
@@ -731,17 +756,80 @@ for my $d (@deps) {
     $warm = 0 unless grep { index($_, "$sha ") == 0 } @stamps, @mine;
 }
 $o{warm_deps} = $warm;
-# warm_wt: this job's own mirror (q.wt, the runner's w2/<repo_slug>-<wt12>) already holds these packages, so
-# its prepare is a checkout ("ready"); warm_deps without it means a store clone into a new or stale mirror.
-# No q.wt asked: no field (rd_pool then prices warm and clone together).
-my $wt = $q->{wt} // "";
-if ($slug ne "" && $wt =~ /^[0-9a-f]{12}$/) {
-    my $ready = 1;
-    for my $d (@deps) {
-        my ($rel, $sha) = @$d; my $sub = $rel eq "" ? "" : "/$rel";
-        $ready = 0 unless index(slurp("$R/w2/$slug-$wt$sub/node_modules/.rr-deps-stamp"), "$sha ") == 0;
+# The setup this job meets on each of its mirrors (q.wt: the runner's mirror ids, process lanes 0, 1, ... -
+# w2/<repo_slug>-<id>), decided by rr_runner.pl's own rule (deps(), store_clone(), pnpm_deps()) on its FULL
+# deps stamp - lockfile digest, then the worker's raw `node -v` on the run's PATH (node_dir) and the install
+# args - so a stamp left by another Node version or another install is not "there":
+#   npm   ready: the mirror's stamp is this stamp; clone: the store entry deps/<deps_key> holds it; else cold
+#   pnpm  ready: the mirror's stamp is this stamp; else cold (an install: pnpm has no store clone)
+# A mirror is cold when any deps dir is, clone when any is, else ready. -> setup_lanes [state per q.wt id],
+# setup_fresh (a mirror holding none of them), and warm_deps / warm_wt become lane 0's (not cold / ready).
+# Asked only with q.wt and every q.deps entry carrying its tool (rd_pool.deps_shas); without them, or with
+# `node -v` not answering in 1.5 s: none of these - warm_deps / warm_wt stay the digest-prefix guesses.
+my @wts = grep { defined && !ref && /^[0-9a-f]{12}$/ } @{ ref $q->{wt} eq "ARRAY" ? $q->{wt} : [] };
+my @full = grep { ($_->[2] // "") eq "npm"
+                  || (($_->[2] // "") eq "pnpm" && ($_->[3] // "") =~ /^[0-9a-f]{64}$/
+                      && ($_->[4] // "") =~ /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$/) } @deps;
+my %h = (env => { ref $q->{env} eq "HASH" && defined $q->{env}{RR_NODE} && !ref $q->{env}{RR_NODE}
+                  ? (RR_NODE => $q->{env}{RR_NODE}) : () });
+''' + node_dir_pl() + r'''
+sub node_v {    # rr_runner.pl node_version(): raw `node -v` on the run's PATH ("" when it fails); undef = no answer
+    # one child in its own process group resolves the node (node_dir: maybe mise) and execs `node -v`; the
+    # deadline holds until it has exited, then the whole group is killed and reaped
+    my $pid = open(my $ph, '-|') // return undef;
+    if (!$pid) {
+        setpgrp(0, 0);
+        open STDERR, '>', '/dev/null'; open STDIN, '<', '/dev/null';
+        $ENV{PATH} = $ENV{RR_PATH}
+            // join ':', grep { defined } node_dir(), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin';
+        { no warnings 'exec'; exec 'node', '-v' }
+        POSIX::_exit(127);
     }
-    $o{warm_wt} = $ready;
+    my $out = '';
+    my $ok = eval {
+        local $SIG{ALRM} = sub { die "t\n" };
+        require Time::HiRes;
+        Time::HiRes::alarm(1.5);    # inside PROBE_TIMEOUT_S with the ssh round trip; `node -v` takes ~20 ms
+        while (my $n = sysread($ph, my $buf, 4096)) { $out .= $buf if length $out < 4096 }
+        waitpid($pid, 0);
+        Time::HiRes::alarm(0);
+        1;
+    };
+    Time::HiRes::alarm(0);
+    if (!$ok) { kill 'KILL', -$pid, $pid; waitpid($pid, 0) }
+    close $ph;
+    $ok ? $out : undef;
+}
+my $exact = NODE_DIR_OK && $slug ne "" && @wts && @full == @deps;
+my $nv = !$exact ? undef : @deps ? node_v() : "";
+if (defined $nv) {
+    require Digest::SHA;
+    my $legacy = -e "$R/state/$slug.legacy-peer-deps" ? " --legacy-peer-deps" : "";
+    my @need;    # [/rel, stamp, a store clone can supply it]
+    for my $d (@deps) {
+        my ($rel, $sha, $tool, $ws, $ver) = @$d;
+        my $stamp = $tool eq "npm" ? "$sha $nv ci --no-audit --no-fund$legacy"     # (rd_run's stamps.npm_args: [])
+                  : "$sha $ws $nv pnpm\@$ver install --frozen-lockfile";
+        my $e = "$R/deps/" . substr(Digest::SHA::sha256_hex("$slug\0$rel\0$stamp"), 0, 32);
+        my $store = $tool eq "npm" && !-l $e && -d "$e/node_modules" && !-l "$e/node_modules"
+                    && slurp("$e/node_modules/.rr-deps-stamp") eq $stamp ? 1 : 0;
+        push @need, [$rel eq "" ? "" : "/$rel", $stamp, $store];
+    }
+    my $state = sub {
+        my ($m) = @_; my $s = "ready";
+        for my $n (@need) {
+            next if defined $m && slurp("$m$n->[0]/node_modules/.rr-deps-stamp") eq $n->[1];
+            $s = $n->[2] && $s ne "cold" ? "clone" : "cold";
+        }
+        $s;
+    };
+    $o{setup_lanes} = [map { $state->("$R/w2/$slug-$_") } @wts];
+    $o{setup_fresh} = $state->(undef);
+    $o{warm_deps} = $o{setup_lanes}[0] eq "cold" ? 0 : 1;
+    $o{warm_wt} = $o{setup_lanes}[0] eq "ready" ? 1 : 0;
+} elsif ($slug ne "" && @wts) {    # no exact answer: lane 0's mirror on the digest prefix, the earlier guess
+    $o{warm_wt} = (grep { index(slurp("$R/w2/$slug-$wts[0]" . ($_->[0] eq "" ? "" : "/$_->[0]")
+                                      . "/node_modules/.rr-deps-stamp"), "$_->[1] ") != 0 } @deps) ? 0 : 1;
 }
 # the highest pool_version any client declared here (rr_runner.pl raise_pool_version): layer 2 of the
 # version guarantee - an older client updates itself before it runs anything
@@ -1070,9 +1158,12 @@ def _median(xs):
 #            6. JOB_COST_S[class] / bench speed (the last resort; rr_job_cost_s overrides)
 #            then, with < OWN_MIN own runs: a wild miss of this command (ev.miss, a run over MISS_X x
 #            its pred_s, any outcome) on any worker lifts it to that run's time ("+miss")
-#   setup_s  by the job's setup state there (setup_state): ready = this worktree's own mirror holds the
-#            packages (probe warm_wt), clone = only the store or another mirror does (warm_deps), cold =
-#            nowhere (an install); without warm_wt (no worktree id asked) ready and clone are one "warm".
+#   setup_s  by the job's setup state on the mirror of the process lane its run takes there (host.lane;
+#            a worker's k-th shard: lane k): ready = that mirror holds the runner's full deps stamp, clone
+#            = only the store entry the runner clones from does, cold = an install (probe setup_lanes:
+#            rr_runner.pl's own deps() rule; another worktree's mirror never counts). A probe without
+#            setup_lanes: warm_wt / warm_deps, lane 0's digest guess; with no worktree id asked, ready and
+#            clone are one "warm".
 #            p75 of this worker's runs.log prepares of that setup= kind (>= OWN_MIN), else
 #            WARM_SETUP_S / CLONE_SETUP_S / COLD_DEPS_S (setup_base: logged as runs.log spred_s); cold: x the overrun
 #            factor (setup_over: the median actual / spred_s of its last cold prepares, 1..SETUP_OVER_MAX)
@@ -1260,9 +1351,9 @@ def p_infra(host):
     return (infra + PRIOR_P * PRIOR_N) / (len(rows) + PRIOR_N)
 
 
-# The prepare this job meets on a worker (probe warm_deps / warm_wt): which runs.log rows predict it and
-# the estimate without OWN_MIN of them. "warm" = a probe without warm_wt (no worktree id asked): ready and
-# clone priced together, from every non-cold row.
+# The prepare this job meets on a worker's mirror lane (probe setup_lanes, else warm_deps / warm_wt): which
+# runs.log rows predict it and the estimate without OWN_MIN of them. "warm" = a probe without warm_wt (no
+# worktree id asked): ready and clone priced together, from every non-cold row.
 SETUP_STATES = {
     "ready": (lambda r: r[3] == "warm", WARM_SETUP_S),
     "clone": (lambda r: r[3] == "clone", CLONE_SETUP_S),
@@ -1271,11 +1362,18 @@ SETUP_STATES = {
 }
 
 
-def setup_state(host):
-    """"ready" (this worktree's mirror holds the packages: a checkout), "clone" (they are in the store
-    or another mirror: a copy into this one), "cold" (an install), or "warm" (ready or clone, unknown
-    which)."""
+def setup_state(host, lane=None):
+    """"ready" (the mirror of process lane `lane` - default host.lane, the lane this job's next run there
+    takes - holds the packages: a checkout), "clone" (the runner copies them in from the store), "cold"
+    (an install), or "warm" (ready or clone, unknown which). The probe's setup_lanes says it per lane
+    (setup_fresh past the ids asked); a probe without them: warm_deps / warm_wt, lane 0's guess."""
     p = host.probe or {}
+    lanes = p.get("setup_lanes")
+    if isinstance(lanes, list):
+        k = host.lane if lane is None else lane
+        s = lanes[k] if k < len(lanes) else p.get("setup_fresh")
+        if s in ("ready", "clone", "cold"):
+            return s
     if not p.get("warm_deps"):
         return "cold"
     if "warm_wt" not in p:
@@ -1296,13 +1394,13 @@ def cold_p75(host):
     return _pct(xs, 0.75) if len(xs) >= OWN_MIN else None
 
 
-def setup_base(host):
+def setup_base(host, lane=None):
     """The prepare estimate before any overrun correction: the p75 of this worker's prepares of the
     job's setup state (>= OWN_MIN of them), else that state's default (SETUP_STATES). rd_run sends the
     chosen worker's as the runner header spred_s (runs.log) when it expected a cold setup, the reference
     setup_over measures against - so the factor is measured against the uncorrected estimate and cannot
     feed on itself."""
-    state = setup_state(host)
+    state = setup_state(host, lane)
     xs = setup_samples(host, state)
     if len(xs) >= OWN_MIN:
         return _pct(xs, 0.75)
@@ -1317,8 +1415,8 @@ def setup_over(host):
     return min(SETUP_OVER_MAX, max(1.0, _median(xs))) if xs else 1.0
 
 
-def setup_s(host):
-    """Predicted prepare seconds for this job on this worker (probe: warm_git, setup_state). Cold:
+def setup_s(host, lane=None):
+    """Predicted prepare seconds for this job on this worker's mirror lane (probe: warm_git, setup_state). Cold:
     the base x its measured overrun factor, and never below the SLOWEST of this repo's recent cold
     prepares there (ev.scold: its last 10 in the history window). A big lockfile installs slower than
     the worker's typical cold setup, and runs.log keys a prepare by repo, not lockfile: so one overrun
@@ -1327,8 +1425,8 @@ def setup_s(host):
     did, 2026-11-21 review). The worker-wide factor stays a median: one repo's lockfile is not every
     repo's."""
     p = host.probe or {}
-    s = setup_base(host)
-    if not p.get("warm_deps"):
+    s = setup_base(host, lane)
+    if setup_state(host, lane) == "cold":
         own = [x for x in (_num(v) for v in ev(host).get("scold") or []) if x is not None]
         s = max(s * setup_over(host), max(own) if own else 0.0)
     return s + (0.0 if p.get("warm_git") else COLD_GIT_S)
@@ -1498,7 +1596,7 @@ def eligibility(host, job, cost_s=None, probed=False):
         return "has no heavy-job slot now (its share level's RAM cap is under 6 GB)"
     if not probed:
         return None
-    if host.probe is not None and not host.probe.get("warm_deps") and _f(host.entry, "cold_ok") is False:
+    if host.probe is not None and setup_state(host) == "cold" and _f(host.entry, "cold_ok") is False:
         return "its packages for this lockfile are not prepared yet (cold_ok: false)"
     return None
 
@@ -1835,7 +1933,7 @@ def score(host, job, cfg=None, model=None):
     # rd_run sends it as spred_s (runs.log), setup_over's reference - only for a placement that expected a
     # cold setup: a warm estimate whose run then installed (a lockfile the probe did not see) is a warm
     # misprediction, and would inflate the worker's cold factor
-    host.setup_base = setup_base(host) if not p.get("warm_deps") else None
+    host.setup_base = setup_base(host) if host.setup_state == "cold" else None
     if overloaded:
         # oversubscribed: held off like a busy worker (ranked after the free ones), its compute
         # slower in proportion to the overload (x above), so it only gets a job when it still finishes first
@@ -1872,26 +1970,85 @@ def add_risk(hosts):
 
 # ---------------------------------------------------------------------------- deps stamps
 
-def deps_shas(top, dirs):
-    """[[rel, sha]] per deps dir: the same digest rr_runner.pl's sha_files() puts first in a deps
-    stamp (lockfile + package.json + .npmrc, names relative to the repo), so the probe can tell
-    whether a worker already has these packages."""
+def _sha_files(top, names):
+    """rr_runner.pl sha_files(): each name (repo-relative) + NUL, then its bytes when it is a file."""
     import hashlib
+    h = hashlib.sha256()
+    for n in names:
+        h.update(n.encode("utf-8", "surrogateescape") + b"\0")
+        p = os.path.join(top, n)
+        if os.path.isfile(p):
+            with open(p, "rb") as f:
+                h.update(f.read())
+    return h.hexdigest()
+
+
+def _pnpm_inputs(top, rel):
+    """rr_runner.pl pnpm_deps()'s second digest's files: every package.json below the deps dir and every
+    file under its patches/ (never inside node_modules or .git), then pnpm-workspace.yaml and .pnpmfile.cjs
+    - as the mirror holds them: HEAD's files (the runner's checkout) and what the overlay ships over it
+    (build_overlay: files changed against HEAD and untracked-not-ignored ones, regular files only - never
+    a symlink or an ignored file). None when git cannot list them."""
+    pre = rel + "/" if rel else ""
+    lists = []
+    for args in (["ls-tree", "-r", "--name-only", "-z", "HEAD"], ["diff", "--name-only", "--no-renames", "-z", "HEAD"],
+                 ["ls-files", "-z", "-o", "--exclude-standard"]):
+        try:
+            p = subprocess.run(["git", "-C", top] + args + ["--", rel or "."], capture_output=True, timeout=30)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        if p.returncode != 0:
+            return None
+        lists.append([os.fsdecode(x) for x in p.stdout.split(b"\0") if x])
+    head, changed, untracked = lists
+    changed = set(changed)
+    tracked = [n for n in head if n not in changed]                  # the checkout's own files
+    untracked = untracked + sorted(changed)                         # the overlay: regular files only
+    there = lambda n, t: os.path.isfile(os.path.join(top, n)) and (t or not os.path.islink(os.path.join(top, n)))  # noqa: E731
+    names = set()
+    for n, t in [(n, True) for n in tracked] + [(n, False) for n in untracked]:
+        parts = n[len(pre):].split("/")
+        wanted = parts[-1] == "package.json" or (parts[0] == "patches" and len(parts) > 1) \
+            or n[len(pre):] in ("pnpm-workspace.yaml", ".pnpmfile.cjs")
+        if n.startswith(pre) and wanted and not {"node_modules", ".git"} & set(parts[:-1]) and there(n, t):
+            names.add(n)
+    return sorted(names, key=lambda n: n.encode("utf-8", "surrogateescape"))
+
+
+def _pnpm_version(pkg_json):
+    """rr_runner.pl pnpm_version(): package.json's packageManager pnpm@x.y.z, else PNPM_DEFAULT."""
+    try:
+        with open(pkg_json, "rb") as f:
+            pm = json.loads(f.read()).get("packageManager")
+    except (OSError, ValueError, AttributeError):
+        pm = None
+    m = re.match(r"^pnpm@(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)(?:\+[0-9A-Za-z.]+)?\n?\Z", pm) if isinstance(pm, str) else None
+    return m.group(1) if m else pnpm_default()
+
+
+def deps_shas(top, dirs):
+    """Per deps dir the runner installs (rr_runner.pl deps(): an npm lockfile - npm-shrinkwrap.json, else
+    package-lock.json, never a symlink - else a pnpm-lock.yaml; with a package.json):
+        [rel, sha, "npm"]                  sha: the digest sha_files() puts first in its deps stamp
+        [rel, sha, "pnpm", ws_sha, ver]    + pnpm_deps()'s second digest and the pnpm version
+    the parts of the runner's full stamp this machine knows (the worker adds its `node -v`: the probe).
+    A pnpm dir whose other parts cannot be had is [rel, sha] (the probe then guesses on the digest)."""
     out = []
     for rel in dirs:
         d = os.path.join(top, rel) if rel else top
-        lock = next((n for n in ("npm-shrinkwrap.json", "package-lock.json", "pnpm-lock.yaml")
-                     if os.path.isfile(os.path.join(d, n))), None)
-        if not lock or not os.path.isfile(os.path.join(d, "package.json")):
+        pre = rel + "/" if rel else ""
+        if not os.path.isfile(os.path.join(d, "package.json")):
             continue
-        h = hashlib.sha256()
-        for n in (lock, "package.json", ".npmrc"):
-            h.update(((rel + "/" + n) if rel else n).encode("utf-8", "surrogateescape") + b"\0")
-            p = os.path.join(d, n)
-            if os.path.isfile(p):
-                with open(p, "rb") as f:
-                    h.update(f.read())
-        out.append([rel, h.hexdigest()])
+        lock = next((n for n in ("npm-shrinkwrap.json", "package-lock.json") if os.path.isfile(os.path.join(d, n))), None)
+        if lock:
+            if not os.path.islink(os.path.join(d, lock)):
+                out.append([rel, _sha_files(top, [pre + n for n in (lock, "package.json", ".npmrc")]), "npm"])
+            continue
+        if not os.path.isfile(os.path.join(d, "pnpm-lock.yaml")) or os.path.islink(os.path.join(d, "pnpm-lock.yaml")):
+            continue
+        row = [rel, _sha_files(top, [pre + n for n in ("pnpm-lock.yaml", "package.json", ".npmrc")])]
+        ws, ver = _pnpm_inputs(top, rel), _pnpm_version(os.path.join(d, "package.json"))
+        out.append(row + (["pnpm", _sha_files(top, ws), ver] if ws is not None and ver else []))
     return out
 
 
@@ -1993,9 +2150,20 @@ def rank(hosts, cfg, pool):
     return own + [h for h in order if h not in own]
 
 
-def plan(cfg, job, slug="", deps=(), force=None, probe=None, rcache=None, fresh=False, mirror=""):
-    """-> Plan with hosts in the order rd_run should try them. mirror: the runner's mirror id for this
-    job (rd_run.probe_mirror_id; "" = unknown: the probe reports no warm_wt). Probes only in a real pool (or when
+def header_node_env(cfg):
+    """{"RR_NODE": v} when a runner header would carry it (rd_run.ship_env: an rr_env_pass match from this
+    environment), else {}: the probe resolves the run's node the runner's way (node_dir)."""
+    import fnmatch
+    v = os.environ.get("RR_NODE")
+    ok = v is not None and any(fnmatch.fnmatchcase("RR_NODE", g) for g in cfg.get("rr_env_pass") or [])
+    return {"RR_NODE": v} if ok else {}
+
+
+def plan(cfg, job, slug="", deps=(), force=None, probe=None, rcache=None, fresh=False, mirrors=(), lanes=None):
+    """-> Plan with hosts in the order rd_run should try them. mirrors: the runner's mirror ids of this job's
+    process lanes 0, 1, ... (rd_run.probe_lanes; none = unknown: the probe reports no setup_lanes / warm_wt);
+    lanes: {host key: the lane its next run takes} (default 0), the lane each host's setup is priced on.
+    Probes only in a real pool (or when
     probe=True, for `rrun --where`). fresh=True (`rrun --where`): no host is skipped on its down memo. rcache (rd_cache.Shared.req()): rides on the home worker's
     probe; its answer is plan.rcache (None: no home worker, not probed, or it did not answer)."""
     skipped = []
@@ -2007,7 +2175,8 @@ def plan(cfg, job, slug="", deps=(), force=None, probe=None, rcache=None, fresh=
         p.self_skip = self_skip
         return p
     home = home_of(hosts) if rcache else None
-    req = {"slug": slug, "wt": mirror, "deps": [list(d) for d in deps], "sig": job.get("sig") or "",
+    req = {"slug": slug, "wt": list(mirrors), "deps": [list(d) for d in deps], "env": header_node_env(cfg),
+           "sig": job.get("sig") or "",
            "kind": kind_of(job.get("sig") or ""), "fam": family_of(kind_of(job.get("sig") or "")),
            "kinds": [list(k) for k in KINDS],
            "days": int(_num(cfg.get("rr_history_days"), EV_DAYS)), "rows": int(_num(cfg.get("rr_history_rows"), EV_ROWS)),
@@ -2029,6 +2198,7 @@ def plan(cfg, job, slug="", deps=(), force=None, probe=None, rcache=None, fresh=
     model = Model(hosts, job, cfg)
     bad = []
     for h in hosts:
+        h.lane = int((lanes or {}).get(h.cfg.get("host"), 0))
         score(h, job, cfg, model)
         if h.pred_s is None and h.probe is None:
             h.pred_s, h.src = model.predict(h)      # a down worker: still judged on its cost
@@ -2120,6 +2290,14 @@ def shardable(argv, job, cwd=None, forced=False):
     return True, ""
 
 
+def lane_setup_s(host, lane):
+    """setup_s on process lane `lane` there: host.setup_s (scored for host.lane) unless the probe priced
+    that lane's own mirror (setup_lanes)."""
+    if lane == host.lane or not isinstance((host.probe or {}).get("setup_lanes"), list):
+        return host.setup_s
+    return setup_s(host, lane)
+
+
 def shard_assign(cfg, plan, job, n=None):
     """Free workers -> [host per shard] (shard i/n runs on result[i-1]), or None when sharding would
     not help. Shares follow each worker's PREDICTED rate for this job (1 / its run_s: the evidence's
@@ -2128,6 +2306,8 @@ def shard_assign(cfg, plan, job, n=None):
     over SHARD_SLOW_X x the fastest worker's gets none (2026-11-11: a laptop shard hit the 30-min
     cap). Auto: every free worker that can start before the best one would have FINISHED the whole
     job alone, n = sum of round(rate / lower-median rate) (>= 1, <= its free slots, <= rr_shard_max).
+    A worker's k-th shard takes its k-th process lane (rd_run take_lane), so it pays the setup of that
+    lane's mirror (lane_setup_s): a second shard on a worker whose lane 0 is ready may need a clone.
     Forced n: across the free workers by eta. A "shards": false worker never gets one. Auto, with this
     Mac's own worker first and free (is_own): None, the job runs there whole (own worker first)."""
     if not plan.pool:
@@ -2146,7 +2326,7 @@ def shard_assign(cfg, plan, job, n=None):
             return None
     best = free[0].eta if free[0].eta is not None else 0
     run = lambda h: h.run_s or (h.pred_s or 60.0)                               # noqa: E731
-    setup = lambda h: (h.setup_s or 0.0) + min(h.rtt or 0, RTT_CAP_S)          # noqa: E731
+    setup = lambda h, j=0: (lane_setup_s(h, h.lane + j) or 0.0) + min(h.rtt or 0, RTT_CAP_S)   # noqa: E731
     elig = [h for h in free if h is free[0] or setup(h) < best]
     fastest = min(run(h) for h in elig)
     elig = [h for h in elig if run(h) <= SHARD_SLOW_X * fastest]
@@ -2164,8 +2344,17 @@ def shard_assign(cfg, plan, job, n=None):
         cap = lambda h: n                                                      # noqa: E731
     k = {h.name: 0 for h in elig}
     for _ in range(n):
-        open_ = [h for h in elig if k[h.name] < cap(h)] or elig
-        h = min(open_, key=lambda x: (setup(x) + (k[x.name] + 1) * run(x) / n, x.eta))
+        # a "cold_ok": false worker never gets a shard on a lane whose mirror would install
+        # (no setup_lanes: only the lane the probe's guess is about)
+        lane_ok = [h for h in elig if _f(h.entry, "cold_ok") is not False
+                   or (setup_state(h, h.lane + k[h.name]) != "cold"
+                       and (k[h.name] == 0 or isinstance((h.probe or {}).get("setup_lanes"), list)))]
+        if not lane_ok:
+            break
+        open_ = [h for h in lane_ok if k[h.name] < cap(h)] or lane_ok
+        # its (k+1)-th shard runs on the next process lane there, with that lane's mirror's setup
+        h = min(open_, key=lambda x: (max(setup(x, j) for j in range(k[x.name] + 1)) + (k[x.name] + 1) * run(x) / n,
+                                      x.eta))
         k[h.name] += 1
     hs = [h for h in elig if k[h.name]]
     if len(hs) < 2 and not forced:

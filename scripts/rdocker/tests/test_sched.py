@@ -263,6 +263,36 @@ class Eta(unittest.TestCase):
         self.assertRegex("\n".join(lines), r"\nb .* ready +0s ")
         self.assertRegex("\n".join(lines), r"\na .* clone +112s ")
 
+    def test_each_worker_is_priced_on_the_lane_its_next_run_takes(self):
+        """A retry, a re-plan or a hedge while this rrun already holds lane 0 on a worker runs there on
+        its next lane (rd_run take_lane), whose own mirror may need a clone: plan(lanes) prices that lane
+        (probe setup_lanes), so the other worker whose lane 0 is ready wins."""
+        rows = self.READY + self.CLONE
+        ans = {"a": dict(probe(warm_wt=1, ncpu=8), ev=ev(sig=[20] * 3, rows=rows), setup_lanes=["ready", "clone"],
+                         setup_fresh="clone"),
+               "b": dict(probe(warm_wt=1, ncpu=8), ev=ev(sig=[20] * 3, rows=rows), setup_lanes=["ready", "clone"],
+                         setup_fresh="clone")}
+        p, _ = self.plan([worker("a", 1.1), worker("b", 1.0)], ans, job=TSC)
+        self.assertEqual(self.names(p)[0], "a")                       # both ready on lane 0: the faster
+        p, _ = self.plan([worker("a", 1.1), worker("b", 1.0)], ans, job=TSC, lanes={"a": 1})
+        self.assertEqual(self.names(p)[0], "b")
+        self.assertEqual({h.name: (h.lane, h.setup_state, h.setup_s) for h in p.hosts},
+                         {"a": (1, "clone", 112.0), "b": (0, "ready", 0.4)})
+        # past the ids asked: setup_fresh; a probe without setup_lanes: lane 0's guess, as before
+        p, _ = self.plan([worker("a", 1.1)], ans, job=TSC, lanes={"a": 5}, probe=True)
+        self.assertEqual(p.hosts[0].setup_state, "clone")
+        p, _ = self.plan([worker("a", 1.1)], {"a": dict(probe(warm_wt=1, ncpu=8), ev=ev(sig=[20] * 3, rows=rows))},
+                         job=TSC, lanes={"a": 1}, probe=True)
+        self.assertEqual(p.hosts[0].setup_state, "ready")
+        # "cold_ok": false judges the lane the run takes: lane 1 would install there
+        strict = dict(worker("a", 1.1), cold_ok=False)
+        cold1 = dict(ans["a"], setup_lanes=["ready", "cold"])
+        p, _ = self.plan([strict, worker("b", 1.0)], {"a": cold1, "b": ans["b"]}, job=TSC)
+        self.assertEqual(self.names(p)[0], "a")
+        p, _ = self.plan([strict, worker("b", 1.0)], {"a": cold1, "b": ans["b"]}, job=TSC, lanes={"a": 1})
+        self.assertEqual(self.names(p), ["b"])
+        self.assertIn("not prepared", dict((h.name, w) for h, w in p.ineligible)["a"])
+
     def test_cold_setup_overrun_feeds_the_next_estimate(self):
         """A cold placement whose install overran its estimate (runs.log prepare_s vs spred_s, probe
         ev.sover) lifts that worker's next cold estimate, capped; this repo's own cold prepares there
@@ -868,6 +898,33 @@ class MoverUnit(unittest.TestCase):
         self.assertEqual(err.getvalue(), "")
 
 
+    def test_plans_price_the_lane_each_worker_takes_next(self):
+        """probe_lanes: the mirror ids of process lanes 0.. (enough for rr_shard_max shards, past every
+        lane held) and per worker the lane its next run takes (take_lane: the lowest free); the Mover's
+        own worker is priced on the lane its waiting run holds."""
+        wt = {"wt12": "0123456789ab", "slug": "s", "top": "/x"}
+        with mock.patch.dict(rd_run._LANES, {"w1": {0}, "w2": {0, 2}}, clear=True):
+            got = rd_run.probe_lanes({}, wt)
+            self.assertEqual(got["lanes"], {"w1": 1, "w2": 1})
+            # rr_shard_max free lanes past the held ones (lanes 0..2 may be held: 3 more)
+            self.assertEqual(got["mirrors"], [rd_run.lane_mirror_id("0123456789ab", 0, i) for i in range(rd_pool.SHARD_MAX + 3)])
+            self.assertEqual(got["mirrors"][0], "0123456789ab")
+            self.assertEqual(len(rd_run.probe_lanes({"rr_shard_max": 2}, wt)["mirrors"]), 5)
+            self.assertEqual(rd_run.probe_lanes({}, wt, held=("w1", 0))["lanes"], {"w1": 0, "w2": 1})
+            with mock.patch.dict(os.environ, {"RRUN_SHARD": "12"}):         # forced: 12 shards may share a worker
+                self.assertEqual(len(rd_run.probe_lanes({}, wt)["mirrors"]), 15)
+            with mock.patch.dict(os.environ, {"RRUN_SHARD": "100000"}):     # bounded however large
+                self.assertEqual(len(rd_run.probe_lanes({}, wt)["mirrors"]), 67)
+            here = mock.Mock(probe=None, queue_s=0.0, setup_s=0.0, rank_s=0.0, run_s=0.0, cfg={"host": "w1"})
+            ctx = mock.Mock(cfg={}, job={"cls": "normal"}, wt=wt, deps=[], force=None)
+            mv = rd_run.Mover(ctx, here, mock.Mock(), 0)
+            sess = rd_run.Session({"rr_wait_min": 5}, [], "0" * 32, rd_run.Timing(False))
+            with mock.patch.object(rd_pool, "plan", return_value=mock.Mock(hosts=[])) as pl, \
+                    mock.patch.object(rd_pool, "deps_shas", return_value=[]):
+                mv.candidate(sess)
+            self.assertEqual(pl.call_args.kwargs["lanes"], {"w1": 0, "w2": 1})
+        self.assertEqual(rd_run.probe_lanes({}, None), {})
+
     def test_the_earliest_finish_that_clears_the_gain_rule_wins(self):
         """rank() puts this Mac's own worker first while free, not by finish, so the scan looks at every
         worker (2026-11-25: no early break on the first one that fails the gain rule) and takes the
@@ -1172,6 +1229,25 @@ class Shards(unittest.TestCase):
     def plan(self, *hosts):
         p = rd_pool.Plan(list(hosts), True)
         return p
+
+    def test_each_shard_pays_the_setup_of_its_own_lane(self):
+        """A worker's second shard takes its lane 1, whose mirror is not lane 0's: with lane 0 ready (2 s)
+        and lane 1 a 112 s clone there, two forced shards split across the workers instead of both going
+        to the one whose lane 0 alone is ready."""
+        a, b = fake_host("a", 20, setup=2.0), fake_host("b", 20, setup=15.0)
+        a.probe.update(warm_git=1, warm_deps=1, warm_wt=1, setup_lanes=["ready", "clone"], setup_fresh="clone",
+                       ev=ev(rows=[["pass", 112.0, 0, "clone"]] * 4))
+        self.assertEqual([x.name for x in rd_pool.shard_assign({}, self.plan(a, b), VITEST, 2)], ["a", "b"])
+        a.probe["setup_lanes"] = ["ready", "ready"]                       # lane 1 ready too: both there
+        self.assertEqual([x.name for x in rd_pool.shard_assign({}, self.plan(a, b), VITEST, 2)], ["a", "a"])
+        del a.probe["setup_lanes"]                                        # not asked: lane 0's price, as before
+        self.assertEqual([x.name for x in rd_pool.shard_assign({}, self.plan(a, b), VITEST, 2)], ["a", "a"])
+        # a "cold_ok": false worker gets no shard on a lane that would install, however cheap
+        a.entry = dict(a.entry, cold_ok=False)
+        a.probe.update(setup_lanes=["ready", "cold"], setup_fresh="cold")
+        self.assertEqual([x.name for x in rd_pool.shard_assign({}, self.plan(a, b), VITEST, 3)], ["a", "b", "b"])
+        del a.probe["setup_lanes"]                     # only lane 0's guess (node -v did not answer): one shard
+        self.assertEqual([x.name for x in rd_pool.shard_assign({}, self.plan(a, b), VITEST, 3)], ["a", "b", "b"])
 
     def test_shares_follow_the_predicted_rate(self):
         """2026-11-11: a laptop shard hit the 30-min cap - shares are by PREDICTED rate (the
