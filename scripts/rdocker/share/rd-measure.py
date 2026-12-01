@@ -721,7 +721,7 @@ WV_METHOD = ("value per job = the best credible other worker's (wait for its own
              "arrival, else until it freed one) + its time there - this worker's actual. A credible worker takes "
              "the job by the router's hard rules (classes, memory, heavy slots: rd_pool.eligibility) and, over its "
              "max_cost_s, beats this worker by the router's slow margin (rd_pool.slow_wins). Exact command (argv "
-             "with its file arguments, never one cut at %d chars) run by another worker in-window: like for like, "
+             "with its file arguments, never one cut at %d bytes or with a redacted value) run by another worker in-window: like for like, "
              "its p50 of submit->finish minus its slot / lock wait vs this worker's submit->finish. Else, the "
              "norm_cmd group (low-confidence): its setup p50 + this job's run x its median paired-command run ratio "
              "to this worker, vs this job's slot wait + setup + run. Neither = unknown (counted, not summed)" % ARGV_CUT)
@@ -1089,7 +1089,7 @@ def print_worker_value(res, window):
               o["moved"], mmss(o["moved_s"]), o["abandoned"], mmss(o["abandoned_s"]), o["cold"], mmss(o["cold_prepare_s"]),
               o["clone"], mmss(o["clone_prepare_s"]), o["warm"], (", other %d" % o["other"]) if o["other"] else ""))
     print("machine-failure rate (machine / (ok + code + machine); exit 126 / 127 is the command's when another "
-          "worker got the same exit on the same uncut argv): " + ", ".join(
+          "worker got the same exit on the same exact argv, never a cut or redacted one): " + ", ".join(
               "%s%s %.1f %% (%d/%d)" % ("*" if k == w else "", k, 100 * v["rate"], v["machine"], v["attempts"])
               for k, v in sorted(res["machine_rate"].items(), key=lambda kv: (kv[0] != w, kv[0]))))
     print("\ncommands (exact argv vs the other workers' runs of the same argv in the same window; `[norm]` = no "
