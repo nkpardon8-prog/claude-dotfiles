@@ -254,22 +254,31 @@ cache; `--cache ''` turns it off. The cache dir has the `--logs` layout, so `--l
 
 **Worker value** (`--worker-value W`, with `--hours` / `--since` / `--until`, `--json`): one honest
 answer to "is worker W worth keeping?", in seconds agents waited on rrun. It prints only this report.
-Every attempt on W counts (results, code failures, machine failures - timeout, lost, interrupted,
-abandoned setup, OOM / SIGILL, and exit 126 / 127 unless another worker got the same on that command
-group in the window (then the command is wrong: counted, never timed) - and moves off W, whose wait there is pure loss), and
-the machine-failure rate is shown beside every other worker's. W is compared only on the same command
-against the other workers' runs in the same window (the router's selection cannot fake a win): the exact
-argv first; with no exact match, the normalized-command group as a low-confidence fallback, with the run
-scaled by the comparator's measured run ratio to W on the commands both ran. Commands no other worker ran
-are listed apart and never counted. Per W job: was another eligible worker free at its arrival (the same
-slot timeline)? Value = the wait there (0, or until its first slot freed) + that worker's time - W's.
-Totals: net minutes saved (window and per day), losses (moves, machine failures, regrets with the worst
-5, each with wait / setup / run / other on both sides and which cost most), how often W was the only free
-capacity, and the router's cmd_s / pred_s ratio for W and its comparators. Verdict: INSUFFICIENT DATA
-under 20 started runs; DROP under 10 min/day net or a machine-failure rate over 2x the `--reference`
-worker's (default hp); KEEP-NARROW when some compared commands lose on their job values (the winners are named; move and
-failure losses count in the net only); else KEEP. The client's own worktree-lane wait (`lock_s`) is
-left out on both sides.
+Every attempt on W counts (results, code failures, machine failures - timeout, lost, interrupted after
+the start, deps-failed, OOM / SIGILL, and exit 126 / 127 unless another worker exited the same on the same
+uncut argv in the window (then the command is wrong: counted, never timed) - and moves off W, whose wait
+there is pure loss), and the machine-failure rate is shown beside every other worker's. A setup the client
+abandoned before the start is shown with its minutes but kept out of the failure rate and the net: the log
+cannot tell a cancel from a worker fault. W is compared only on the same command against the other
+workers' runs in the same window (the router's selection cannot fake a win): the exact argv first (never
+one the runner cut at 120 bytes or logged with a `<redacted>` value - two commands can log alike); otherwise the normalized-command group as a
+low-confidence fallback, with the run scaled by the comparator's measured run ratio to W on the exact
+commands both ran. Commands no other worker ran are listed apart and never counted. Only workers the router
+could have used count: its hard rules (classes, memory need - the worst case for a cut or redacted heavy / build / db argv -, heavy slots:
+`rd_pool.eligibility`), and one
+over its `max_cost_s` only when it beats W by the router's slow margin. Per W job, each such worker is
+judged whole: its own wait for a slot (0 when free at the arrival; abandoned and failed prepares hold
+slots too) + its own time there; value = the best of those - W's. An rrun that retried is valued on its
+final attempt's runner timings, so a failed attempt is charged once. Totals: net minutes saved (window and
+per day), losses (moves, machine failures, regrets - slower than the best alternative free at the arrival - with
+the worst 5, each with wait / setup / run / other on both sides and which cost most), how often W was the
+only free capacity, and the router's cmd_s / pred_s ratio for W and its comparators. Verdict: INSUFFICIENT
+DATA under 20 started runs; DROP on a machine-failure rate over 2x the `--reference` worker's (default
+hp); INSUFFICIENT DATA when under 5 results were compared; DROP under 10 min/day net; KEEP-NARROW when
+some compared commands lose on their job values (the winners are named; move and failure losses count in
+the net only); else KEEP. The client's own worktree-lane wait (`lock_s`) is left out on both sides. An
+empty or reversed window is refused. It warns that forced runs (`rrun --host W`) cannot be told apart
+from routed ones: neither log marks a forced placement yet.
 
 ```sh
 python3 ~/.claude-dotfiles/scripts/rdocker/share/rd-measure.py --since "2026-11-21 22:30" --until "2026-11-22 08:30"

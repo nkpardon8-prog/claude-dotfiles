@@ -26,7 +26,7 @@ touches it. Per job class (runs.log cls: light / normal / heavy / db / build):
                   the client that logs it) and cmd_s vs pred_s
 
 Wasted capacity (owner, 2026-11-21): a per-minute timeline rebuilt from runs.log. Busy = a slot held
-by a started run or a warm ([end - cmd_s - prepare_s, end]); waiting = a job's slot_s + lock_s before
+by a started run or a warm ([end - cmd_s - prepare_s, end]), or by a prepare that never started (held()); waiting = a job's slot_s + lock_s before
 that (incl. runs that then moved or were abandoned). A worker counts at a minute only when it is
 enabled in fleet.json and online (busy then, or a started / warm runs.log row in the ONLINE_S before
 it, up to 5 min after - never judged on later rows; a busy / refused / moved row is a worker turning
@@ -103,35 +103,41 @@ norm_cmd, runs.log peak_mb p50 / p90 and cores (cpu_s / cmd_s) p50. Waits by wga
 
 Worker value (`--worker-value W`, printed instead of everything above; --json gives its dict): is W
 worth keeping, in seconds agents waited (submit->finish: the joined route.log wall less its mvwait_s,
-else runs.log slot + lock + prepare + run). Every runs.log row on W in the window counts: results
-(rc 0 and code failures), machine failures (timeout, lost, interrupted, rc 130 / 137 / 143, SIGILL 132,
-OOM 134, deps-failed, runner error, abandoned setup: slot wait + prepare + run lost; exit 126 / 127 too,
-unless another worker exited 126 / 127 on the same norm_cmd group in the window - then the command is
-wrong and it is a code failure, on every worker alike, counted but never valued nor used as a
-comparator: it found no tool to time) and moves off W (moved / busy / refused / off:
-their slot wait lost), with cold / clone setup time; the machine-failure rate beside every other
-worker's. Selection bias: the router sends W what it predicts W is good at, so W is only compared on the
-same command against other enabled workers' results in the same window. The exact command (repo + argv,
-file arguments kept) first: like for like, the comparator's p50 of submit->finish less its slot / lock
-wait, against W's submit->finish less its lock_s (the client's worktree-lane wait, the same whichever
-worker runs it). With no exact match, the norm_cmd group (file arguments dropped, so a 2-file and a 50-file run
-fall together) as a low-confidence fallback: the comparator's setup p50 + this job's run x the
-comparator's run ratio to W (median over the exact commands both ran in the window), against W's slot
-wait + setup + run; neither = the "no comparison" list, never a win. The best comparator prefers
-workers with >= GROUP_MIN runs; fewer on either side is low-confidence. Per W result: the other workers
-that take its class with a slot free at its arrival (online, below the knee top else max_slots,
-heavy_slots), from the same held() slot intervals as the timeline. Value = the wait there (0 when one
-was free; the chosen comparator's first freed slot when it was busy but another was free; else the
-first slot freed on any eligible worker, searched WV_HORIZON_S ahead) + the
-comparator's time (the best free one that ran the command, else the best) - W's; no comparator =
-unknown, counted and not summed. Net = the known values - machine-failure and move losses, per window
-and per day (the losses go to the net only, never to a command's net); regrets = W results slower than a free alternative (worst WV_WORST listed, with wait /
-setup / run / other - push, client lock, waits elsewhere - on both sides and which cost most; argv is
-runs.log's display form, cut at ~120 chars, so two long commands can match as one); "only free capacity" = results with no other
-worker free. Prediction check: cmd_s / pred_s p50 on W and on each comparator, over W's groups. Verdict
-(wv_verdict): < WV_MIN_JOBS started runs on W = INSUFFICIENT DATA; DROP when net < WV_DROP_MIN_PER_DAY
-min / day or W's machine-failure rate > WV_FAIL_X x the --reference worker's; KEEP-NARROW when some
-command's net is negative (the ones that gain are named); else KEEP.
+else - and for an rrun that retried, retry_s, whose wall spans the earlier attempts charged on their own
+rows - runs.log slot + lock + prepare + run). Every runs.log row on W in the window counts: results (rc 0
+and code failures), machine failures (timeout, lost / interrupted after the start, rc 130 / 137 / 143,
+SIGILL 132, OOM 134, deps-failed, runner error: slot wait + prepare + run lost; exit 126 / 127 too, unless
+another worker exited the same code on the same exact argv (inexact: never a cut or redacted one) in the window - then the command is wrong
+and it is a code failure, counted but never valued nor used as a comparator), setups the client abandoned
+before the start (ABANDONED: shown with their minutes, in neither the failure rate nor the net - a cancel
+and a worker fault log alike) and moves off W (moved / busy / refused / off: their slot wait lost), with
+cold / clone setup time; the machine-failure rate beside every other worker's. Selection bias: the router
+sends W what it predicts W is good at, so W is only compared on the same command against other enabled
+workers' results in the same window. The exact command (repo + argv, file arguments kept; never an argv
+the runner cut at ARGV_CUT bytes or logged with a <redacted> value, which two commands can share) first: like for like, the comparator's p50
+of submit->finish less its slot / lock wait, against W's submit->finish less its lock_s (the client's
+worktree-lane wait, the same whichever worker runs it). Otherwise the norm_cmd group (file arguments
+dropped, so a 2-file and a 50-file run fall together) as a low-confidence fallback: the comparator's setup
+p50 + this job's run x the comparator's run ratio to W (median over the exact commands both ran in the
+window); a worker with the exact command is judged on it alone, never again through this fallback, against W's slot wait + setup + run; neither = the "no comparison" list, never a win. Per W
+result the candidates are the other workers the router could have used (rd_pool.eligibility on the
+logged class and the argv's memory need - the worst case for a cut or redacted heavy / build / db argv: classes, mem_gb, heavy_slots; one over its max_cost_s only when
+rd_pool.slow_wins against W's actual) with that comparison; each is judged whole, its own wait (0 when it
+had a slot free at the arrival - online, below the knee top else max_slots, heavy_slots - else until it
+freed one, searched WV_HORIZON_S ahead, from the held() intervals of the timeline, failed prepares
+included; the wait between READY and GO of a prepare the client then left is not logged) + its own time,
+preferring those with >= GROUP_MIN runs; value = the best of those - W's; none = unknown, counted and not
+summed. Net = the known values - machine-failure and move losses, per window and
+per day (the losses go to the net only, never to a command's net); regrets = W results slower than the best
+alternative free at the arrival (judged apart from the value, which may use a faster busy one) (worst WV_WORST listed, with wait / setup / run / other - push, client
+lock, waits elsewhere - on both sides and which cost most); "only free capacity" = results with no other
+eligible worker free. Prediction check: cmd_s / pred_s p50 on W and on each comparator, over W's groups.
+Caveats printed as WARNING lines: forced runs (rrun --host W) cannot be told apart from routed ones (no log
+marks a forced placement), and how many results had a cut or redacted argv. Verdict (wv_verdict): < WV_MIN_JOBS
+started runs on W = INSUFFICIENT DATA; DROP when W's machine-failure rate > WV_FAIL_X x the --reference
+worker's; fewer than GROUP_MIN results compared = INSUFFICIENT DATA; DROP when net < WV_DROP_MIN_PER_DAY
+min / day; KEEP-NARROW when some command's net is negative (the ones that gain are named); else KEEP. An
+empty or reversed window is refused.
 """
 import argparse
 import bisect
@@ -141,6 +147,7 @@ import os
 import re
 import subprocess
 import sys
+import types
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, ".."))
@@ -209,6 +216,7 @@ def parse_runs(text, worker):
             continue
         kv = dict(x.split("=", 1) for x in (tail or "").split(" ") if "=" in x)
         rows.append({"w": worker, "end": end, "repo": repo, "wt": wt, "out": out, "prep": num(ps, 0.0), "cmd": num(cs, 0.0),
+                     "prep_logged": ps != "-",
                      "argv": re.sub(r" \[cpu_share=[^\]]*\]$", "", argv), "cls": kv.get("cls", "-"),
                      "setup": kv.get("setup", "-"), "slot": num(kv.get("slot_s"), 0.0),
                      "lock": num(kv.get("lock_s"), 0.0), "pred": num(kv.get("pred_s")),
@@ -244,7 +252,7 @@ def parse_route(text, client):
         out.append({"client": client, "end": end, "host": m.group(2), "rc": int(r.group(1)), "wall": float(r.group(2)),
                     "pred": num(kv.get("pred_s")), "slot": num(kv.get("slot_s"), 0.0), "lock": num(kv.get("lock_s"), 0.0),
                     "start": num(kv.get("start_s")), "qpred": num(kv.get("qpred_s")),
-                    "mvwait": num(kv.get("mvwait_s"), 0.0), "rev": kv.get("client")})
+                    "mvwait": num(kv.get("mvwait_s"), 0.0), "retry": num(kv.get("retry_s")), "rev": kv.get("client")})
     return out
 
 
@@ -289,11 +297,14 @@ def join(route, runs):
 
 
 def held(r):
-    """-> the [start, end) a runs.log row held a slot (started runs and warms: [end - cmd - prepare, end];
-    a warm holds it for its prepare only), or None for a row that never held one."""
+    """-> the [start, end) a runs.log row held a slot (started runs: [end - cmd - prepare, end]; a warm, and
+    a prepare that never started - abandoned-setup, deps-failed, a runner error - for its prepare only), or
+    None for a row that never held one. The runner logs prepare_s `-` exactly when it took no slot
+    (rr_runner.pl run_log: $t_slot unset); a prepare that finished before the client left holds its slot
+    until the row's end too, which this undercounts."""
     if r["started"]:
         return r["end"] - r["cmd"] - r["prep"], r["end"]
-    if r["out"] == "warm":
+    if r["out"] == "warm" or r["prep_logged"]:
         return r["end"] - r["prep"], r["end"]
     return None
 
@@ -696,25 +707,39 @@ MACHINE_RC = (132, 134, 137)
 # same group in the window means the command itself is wrong (run where its bin does not exist).
 NOT_FOUND_RC = (126, 127)
 MOVED_OFF = re.compile(r"^(?:moved|busy|refused|off)$")
-MACHINE_NOT_STARTED = re.compile(r"^(?:abandoned-setup|deps-failed|lost|interrupted|error rc=\d+|refused rc=\d+)$")
-WV_METHOD = ("value per job = (wait for a slot on the chosen other worker: 0 if one was free at the arrival, else "
-             "until the first slot freed on any eligible worker) + its time there - this worker's actual. Exact "
-             "command (argv with its file arguments) run by another worker in-window: like for like, its p50 of "
-             "submit->finish minus its slot / lock wait vs this worker's submit->finish. Else, the norm_cmd group "
-             "(low-confidence): its setup p50 + this job's run x its median paired-command run ratio to this worker, "
-             "vs this job's slot wait + setup + run. Neither = unknown (counted, not summed)")
+# The client left before the command started (rr_runner.pl run_outcome: an INT / KILL from the client, or
+# the runner's own ssh link dropping); bare `lost` / `interrupted` are the pre-2026-11-11 names for it. The
+# log cannot tell a cancellation from a worker fault, so it is shown, never in the failure rate or the net.
+ABANDONED = re.compile(r"^(?:abandoned-setup|lost|interrupted)$")
+MACHINE_NOT_STARTED = re.compile(r"^(?:deps-failed|error rc=\d+|refused rc=\d+)$")
+# rr_runner.pl redact_argv cuts the display argv at 120 bytes (Perl byte length: a multibyte character can
+# be split, read back as U+FFFD) and adds "...", and logs every `--name=value` / `-e` value as <redacted>:
+# two commands that differ after the cut or in a redacted value (`--shard=1/4` vs `--shard=2/4`) log the same
+# argv, so neither is an exact command identity.
+ARGV_CUT = 120
+WV_METHOD = ("value per job = the best credible other worker's (wait for its own slot: 0 if it was free at the "
+             "arrival, else until it freed one) + its time there - this worker's actual. A credible worker takes "
+             "the job by the router's hard rules (classes, memory, heavy slots: rd_pool.eligibility) and, over its "
+             "max_cost_s, beats this worker by the router's slow margin (rd_pool.slow_wins). Exact command (argv "
+             "with its file arguments, never one cut at %d chars) run by another worker in-window: like for like, "
+             "its p50 of submit->finish minus its slot / lock wait vs this worker's submit->finish. Else, the "
+             "norm_cmd group (low-confidence): its setup p50 + this job's run x its median paired-command run ratio "
+             "to this worker, vs this job's slot wait + setup + run. Neither = unknown (counted, not summed)" % ARGV_CUT)
 
 
 def wv_outcome(r, not_found_elsewhere=False):
-    """-> ok | code_fail | machine | moved | warm | other for one runs.log row; the same split as rd_pool's
-    probe (pass / fail / infra / isa / aband / moved / busy), with interrupted and abandoned setups as
-    machine failures: whatever killed them, the waiting agent got no answer from that worker. An exit
-    126 / 127 is the command's own failure when `not_found_elsewhere` (NOT_FOUND_RC), else the worker's."""
+    """-> ok | code_fail | machine | abandoned | moved | warm | other for one runs.log row; the same split as
+    rd_pool's probe (pass / fail / infra / isa / aband / moved / busy). A started run that was interrupted
+    is a machine failure (that includes the worker owner's "Off now"); a client that left before the start
+    is `abandoned` (ABANDONED). An exit 126 / 127 is the command's own failure when `not_found_elsewhere`
+    (NOT_FOUND_RC), else the worker's."""
     o = r["out"]
     if o == "warm":
         return "warm"
     if MOVED_OFF.match(o):
         return "moved"
+    if ABANDONED.match(o):
+        return "abandoned"
     if MACHINE_NOT_STARTED.match(o) or o.startswith("timeout") or interrupted_kind(r):
         return "machine"
     m = re.match(r"^rc=(\d+)$", o)
@@ -741,6 +766,30 @@ def ekey(r):
     return "%s | %s" % (r["repo"].split(".")[0], r["argv"])
 
 
+def is_cut(r):
+    """The runner cut this row's argv (ARGV_CUT bytes + "..."; an uncut one is at most ARGV_CUT bytes)."""
+    return r["argv"].endswith("...") and len(r["argv"].encode("utf-8")) > ARGV_CUT
+
+
+def inexact(r):
+    """This row's logged argv names no one exact command: cut, or a value redacted (ARGV_CUT)."""
+    return is_cut(r) or "<redacted>" in r["argv"]
+
+
+def wv_job(r):
+    """A runs.log row -> the job dict rd_pool.eligibility reads (cls, need_gb): rd_pool.classify on the
+    logged argv, the logged class kept (a build's outputs and a db test's cwd are not in the argv). A cut or
+    redacted argv (inexact) may hide what raises the need - a guard script or a db type-check, which the
+    router classes heavy, build (with outputs) or db, never light / normal - so those get that worst case:
+    no worker is credited that the full command might not fit on."""
+    job = rd_pool.classify(r["argv"].split(), pg="logged" if r["cls"] == "db" else None)
+    cls = r["cls"] if r["cls"] in CLASSES else job["cls"]
+    need = max(job["need_gb"], rd_pool.NEED_GB.get(cls, 0))
+    if inexact(r) and cls in ("heavy", "db", "build"):
+        need = max(need, rd_pool.NEED_GB_DB_TYPECHECK)
+    return {"cls": cls, "need_gb": need}
+
+
 def level_fn(rows, heavy=False):
     """One worker's rows -> (f(t) = slots held at t, sorted event times) from held()."""
     ev = []
@@ -765,18 +814,21 @@ def worker_value(runs, route, fleet, lo, hi, w, ref="hp", tops=None):
     """The worker-value audit (module doc): every attempt on w in [lo, hi], its comparison with the other
     workers' runs of the same command in the same window, the per-job counterfactual and the totals.
     `route` must be join()ed: a joined row's submit->finish is its route.log wall less mvwait_s (waits on
-    another worker before it moved here), any other row's is slot + lock + prepare + run."""
+    another worker before it moved here), any other row's - and one whose rrun retried (retry_s: the wall
+    spans the earlier attempts, charged on their own rows) - is slot + lock + prepare + run."""
+    if not hi > lo:
+        raise ValueError("an empty or reversed window (%s -> %s)" % (lo, hi))
     tops = tops or {}
     ms = {m["name"]: m for m in fleet["machines"] if "worker" in (m.get("roles") or []) and m.get("enabled", True)}
-    wall = {id(e["row"]): e["wall"] - e["mvwait"] for e in route if e["row"] is not None}
+    wall = {id(e["row"]): e["wall"] - e["mvwait"] for e in route if e["row"] is not None and e["retry"] is None}
     e2e = lambda r: wall.get(id(r), r["slot"] + r["lock"] + r["prep"] + r["cmd"])  # noqa: E731
     after = lambda r: max(0.0, e2e(r) - r["slot"] - r["lock"])  # noqa: E731
     win = [r for r in runs if lo <= r["end"] <= hi]
-    nf = {}
+    nf = {}                          # (exact command, 126 / 127) -> the workers that exited so on it
     for r in win:
-        if re.match(r"^rc=(126|127)$", r["out"]):
-            nf.setdefault(gkey(r), set()).add(r["w"])
-    kind = lambda r: wv_outcome(r, bool(nf.get(gkey(r), set()) - {r["w"]}))  # noqa: E731
+        if not inexact(r) and re.match(r"^rc=(126|127)$", r["out"]):
+            nf.setdefault((ekey(r), r["out"]), set()).add(r["w"])
+    kind = lambda r: wv_outcome(r, not inexact(r) and bool(nf.get((ekey(r), r["out"]), set()) - {r["w"]}))  # noqa: E731
     mine = [r for r in win if r["w"] == w]
     kinds = {}
     for r in mine:
@@ -801,6 +853,8 @@ def worker_value(runs, route, fleet, lo, hi, w, ref="hp", tops=None):
     outcomes = {"started": len(started), "ok": len(kinds.get("ok", [])), "code_fail": len(kinds.get("code_fail", [])),
                 "machine": len(kinds.get("machine", [])), "machine_by_kind": mk,
                 "machine_s": sum(wv_lost_s(r) for r in kinds.get("machine", [])),
+                "abandoned": len(kinds.get("abandoned", [])),
+                "abandoned_s": sum(wv_lost_s(r) for r in kinds.get("abandoned", [])),
                 "moved": len(kinds.get("moved", [])), "moved_s": sum(wv_lost_s(r) for r in kinds.get("moved", [])),
                 "warm": len(kinds.get("warm", [])), "other": len(kinds.get("other", [])),
                 "joined": sum(1 for r in results if id(r) in wall), "results": len(results)}
@@ -809,13 +863,13 @@ def worker_value(runs, route, fleet, lo, hi, w, ref="hp", tops=None):
         outcomes[s], outcomes[s + "_prepare_s"] = len(xs), sum(r["prep"] for r in xs)
 
     # Other workers' results of the same commands in the same window: the only fair comparison. The exact
-    # command first; the norm_cmd group (file arguments dropped: a 2-file and a 50-file run alike) only
-    # as a scaled, low-confidence fallback.
-    mine_e, mine_n = {ekey(r) for r in valued}, {gkey(r) for r in valued}
+    # command first (never a cut or redacted argv: inexact); the norm_cmd group (file arguments dropped: a 2-file and a
+    # 50-file run alike) only as a scaled, low-confidence fallback.
+    mine_e, mine_n = {ekey(r) for r in valued if not inexact(r)}, {gkey(r) for r in valued}
     comp_e, comp_n = {}, {}
     for r in win:
         if r["w"] != w and r["w"] in ms and kind(r) in ("ok", "code_fail") and not not_found(r):
-            if ekey(r) in mine_e:
+            if not inexact(r) and ekey(r) in mine_e:
                 comp_e.setdefault(ekey(r), {}).setdefault(r["w"], []).append(r)
             if gkey(r) in mine_n:
                 comp_n.setdefault(gkey(r), {}).setdefault(r["w"], []).append(r)
@@ -828,7 +882,8 @@ def worker_value(runs, route, fleet, lo, hi, w, ref="hp", tops=None):
     st_n = {k: {o: stats(xs) for o, xs in by.items()} for k, by in comp_n.items()}
     my_cmd = {}
     for r in valued:
-        my_cmd.setdefault(ekey(r), []).append(r["cmd"])
+        if not inexact(r):
+            my_cmd.setdefault(ekey(r), []).append(r["cmd"])
     ratio = {}                       # other worker -> median over paired exact commands of its run / w's run
     for o in {x for by in comp_e.values() for x in by}:
         rs = [med([r["cmd"] for r in by[o]]) / med(my_cmd[k]) for k, by in comp_e.items()
@@ -836,31 +891,12 @@ def worker_value(runs, route, fleet, lo, hi, w, ref="hp", tops=None):
         if rs:
             ratio[o] = med(rs)
 
-    def pick(cands, cost):
-        """The cheapest candidate, preferring those with >= GROUP_MIN runs: (name, stats) or None."""
-        sure = {o: s for o, s in cands.items() if s["n"] >= GROUP_MIN} or cands
-        return min(sure.items(), key=lambda kv: (cost(kv[0], kv[1]), kv[0])) if sure else None
-
-    def choose(r, among):
-        """-> (basis, name, stats, est setup, est run, est after-slot) for one W result, or None."""
-        cs = st_e.get(ekey(r), {})
-        for pool in ([o for o in cs if o in among], list(cs)):
-            c = pick({o: cs[o] for o in pool}, lambda o, s: s["after_p50"])
-            if c:
-                return "exact", c[0], c[1], c[1]["setup_p50"], c[1]["run_p50"], c[1]["after_p50"]
-        cs = {o: s for o, s in st_n.get(gkey(r), {}).items() if o in ratio}
-        cost = lambda o, s: s["setup_p50"] + r["cmd"] * ratio[o]  # noqa: E731
-        for pool in ([o for o in cs if o in among], list(cs)):
-            c = pick({o: cs[o] for o in pool}, cost)
-            if c:
-                return "norm", c[0], c[1], c[1]["setup_p50"], r["cmd"] * ratio[c[0]], cost(*c)
-        return None
-
     byw = {}
     for r in runs:
         if r["w"] in ms and r["w"] != w:
             byw.setdefault(r["w"], []).append(r)
     lvl = {o: (level_fn(rs), level_fn(rs, True)[0], online_index(rs)) for o, rs in byw.items()}
+    hosts = {o: rd_pool.Host(o, {}, ms[o]) for o in lvl}
 
     def free(o, t, cls):
         m = ms[o]
@@ -872,47 +908,81 @@ def worker_value(runs, route, fleet, lo, hi, w, ref="hp", tops=None):
             return False
         return not (cls == "heavy" and hv(t) >= m.get("heavy_slots", 99))
 
-    def first_free(elig, t0, cls):
-        best_t = None
-        for o in elig:
-            ts = lvl[o][0][1]
-            for t in ts[bisect.bisect_right(ts, t0):bisect.bisect_right(ts, t0 + WV_HORIZON_S)]:
-                if best_t is not None and t >= best_t:
-                    break
-                if free(o, t, cls):
-                    best_t = t
-                    break
-        return None if best_t is None else best_t - t0
+    def own_wait(o, t0, cls):
+        """Seconds from t0 until worker o itself had a slot of the kind (0 when free then; None: not within
+        WV_HORIZON_S)."""
+        if free(o, t0, cls):
+            return 0.0
+        ts = lvl[o][0][1]
+        for t in ts[bisect.bisect_right(ts, t0):bisect.bisect_right(ts, t0 + WV_HORIZON_S)]:
+            if free(o, t, cls):
+                return t - t0
+        return None
+
+    def mine_s(r, basis):
+        """W's side: submit->finish less the client's worktree-lane lock_s (it waits whichever worker runs
+        the job) for an exact match; slot wait + setup + run for the scaled fallback (no `other` either side)."""
+        return e2e(r) - r["lock"] if basis == "exact" else r["slot"] + r["prep"] + r["cmd"]
+
+    def choose(r, elig, t0):
+        """-> (basis, {name: (est setup, est run, est after-slot, own wait, runs)}) of the credible
+        alternatives for one W result, or None. Each candidate is
+        judged whole - its own wait + its own time there - and a worker over its max_cost_s only when it
+        beats W's actual by the router's slow margin. A worker with the exact command is judged on it alone:
+        it never comes back through the scaled fallback."""
+        exact = {} if inexact(r) else {o: s for o, s in st_e.get(ekey(r), {}).items() if o in elig}
+        tiers = [("exact", {o: (s, s["setup_p50"], s["run_p50"], s["after_p50"]) for o, s in exact.items()}),
+                 ("norm", {o: (s, s["setup_p50"], r["cmd"] * ratio[o], s["setup_p50"] + r["cmd"] * ratio[o])
+                           for o, s in st_n.get(gkey(r), {}).items() if o in elig and o in ratio and o not in exact})]
+        for b, cands in tiers:
+            ours, opts = mine_s(r, b), {}
+            for o, (s, setup, run, aft) in cands.items():
+                wait = own_wait(o, t0, r["cls"])
+                if wait is None:
+                    continue
+                mc = num(ms[o].get("max_cost_s"))
+                if mc is not None and run > mc and not rd_pool.slow_wins(types.SimpleNamespace(eta=wait + aft), ours):
+                    continue
+                opts[o] = (setup, run, aft, wait, s["n"])
+            if opts:
+                return b, opts
+        return None
 
     def label(r):
         """Where a row's value is summed: its exact command, or its norm_cmd group when only that compares."""
-        scaled = ekey(r) not in st_e and any(o in ratio for o in st_n.get(gkey(r), {}))
+        scaled = (inexact(r) or ekey(r) not in st_e) and any(o in ratio for o in st_n.get(gkey(r), {}))
         return gkey(r) + " [norm]" if scaled else ekey(r)
-    jobs, gnet, basis = [], {}, {}
+    jobs, gnet = [], {}
     for r in sorted(valued, key=lambda r: r["end"]):
-        t0, actual = r["end"] - r["cmd"] - r["prep"] - r["slot"], e2e(r)
-        elig = [o for o in lvl if takes(ms[o], r["cls"])]
+        t0, actual, job = r["end"] - r["cmd"] - r["prep"] - r["slot"], e2e(r), wv_job(r)
+        elig = [o for o in lvl if rd_pool.eligibility(hosts[o], job) is None]
         freew = [o for o in elig if free(o, t0, r["cls"])]
         j = {"group": label(r), "basis": None, "end": r["end"], "actual_s": actual, "cls": r["cls"], "free": freew,
              "value_s": None, "comparator": None, "wait_there_s": None, "cause": None,
-             "parts": None, "est_parts": None}
-        c = choose(r, freew)
+             "parts": None, "est_parts": None, "inexact": inexact(r)}
+        c = choose(r, elig, t0)
         if c is not None:
-            b, name, _, setup, run, aft = c
-            j["basis"] = basis[j["group"]] = b
-            # A free alternative starts at once; the chosen one when busy, at its own first free slot; with
-            # every other worker full, at the first slot freed anywhere.
-            wait = 0.0 if name in freew else first_free([name] if freew else elig, t0, r["cls"])
-            if wait is not None:
-                # other = what submit->finish holds beyond slot wait + setup + run (push, waits elsewhere);
-                # the client's worktree-lane lock_s is out on both sides (it waits whichever worker runs
-                # the job), and the scaled fallback compares without `other` on both sides.
-                mine_s = actual - r["lock"] if b == "exact" else r["slot"] + r["prep"] + r["cmd"]
-                mine_p = [r["slot"], r["prep"], r["cmd"], mine_s - r["slot"] - r["prep"] - r["cmd"]]
+            b, opts = c
+            j["basis"] = b
+            ours = mine_s(r, b)
+            # other = what submit->finish holds beyond slot wait + setup + run (push, waits elsewhere)
+            mine_p = [r["slot"], r["prep"], r["cmd"], ours - r["slot"] - r["prep"] - r["cmd"]]
+
+            def vs(o):
+                setup, run, aft, wait, _ = opts[o]
                 est_p = [wait, setup, run, aft - setup - run]
                 excess = {k: a - z for k, a, z in zip(("wait", "setup", "run", "other"), mine_p, est_p)}
-                j.update(value_s=wait + aft - mine_s, comparator=name, wait_there_s=wait,
-                         cause=max(excess, key=lambda k: excess[k]), parts=mine_p, est_parts=est_p)
+                return {"value_s": wait + aft - ours, "comparator": o, "wait_there_s": wait,
+                        "cause": max(excess, key=lambda k: excess[k]), "parts": mine_p, "est_parts": est_p}
+            # the value: the best alternative, busy or not, preferring those with >= GROUP_MIN runs; a regret:
+            # slower than the best one free at once, however few its runs (its own low confidence)
+            sure = [o for o in opts if opts[o][4] >= GROUP_MIN] or list(opts)
+            j.update(vs(min(sure, key=lambda o: (opts[o][3] + opts[o][2], o))))
+            free_now = [o for o in opts if opts[o][3] == 0]
+            if free_now:
+                rg = vs(min(free_now, key=lambda o: (opts[o][2], o)))
+                if rg["value_s"] < 0:
+                    j["regret"] = rg
         jobs.append(j)
         if j["value_s"] is not None:
             gnet[j["group"]] = gnet.get(j["group"], 0.0) + j["value_s"]
@@ -920,22 +990,24 @@ def worker_value(runs, route, fleet, lo, hi, w, ref="hp", tops=None):
     groups_out, nocomp, by = {}, [], {}
     for r, j in zip(sorted(valued, key=lambda r: r["end"]), jobs):
         by.setdefault(j["group"], []).append(r)
+    chosen = {}                      # group -> the (basis, comparator) its valued jobs were judged against
+    for j in jobs:
+        if j["comparator"] is not None:
+            chosen.setdefault(j["group"], []).append((j["basis"], j["comparator"]))
     for k, xs in by.items():
         s = stats(xs)
-        if basis.get(k) is None:
+        if k not in chosen:
             nocomp.append({"group": k, "n": len(xs), "p50": s["p50"], "total_s": sum(e2e(r) for r in xs)})
             continue
-        if basis[k] == "exact":
-            b = pick(st_e[k], lambda o, x: x["after_p50"])
-        else:
-            b = pick({o: x for o, x in st_n[gkey(xs[0])].items() if o in ratio},
-                     lambda o, x: x["setup_p50"] + s["run_p50"] * ratio[o])
-        groups_out[k] = {"basis": basis[k], "w": s, "best": dict(b[1], name=b[0], ratio=ratio.get(b[0])),
-                         "low_conf": basis[k] == "norm" or s["n"] < GROUP_MIN or b[1]["n"] < GROUP_MIN,
+        # the table shows the comparator its jobs were valued against (the most used), never another pick
+        cb, name = max(set(chosen[k]), key=lambda p: (chosen[k].count(p), p))
+        b = (st_e[ekey(xs[0])] if cb == "exact" else st_n[gkey(xs[0])])[name]
+        groups_out[k] = {"basis": cb, "w": s, "best": dict(b, name=name, ratio=ratio.get(name)),
+                         "low_conf": any(x == "norm" for x, _ in chosen[k]) or s["n"] < GROUP_MIN or b["n"] < GROUP_MIN,
                          "net_s": gnet.get(k)}
     known = [j for j in jobs if j["value_s"] is not None]
-    regrets = sorted((j for j in known if j["free"] and j["value_s"] < 0), key=lambda j: j["value_s"])
-    days = max(1e-9, (hi - lo) / 86400.0)
+    regrets = sorted((dict(j, **j["regret"]) for j in known if j.get("regret")), key=lambda j: j["value_s"])
+    days = (hi - lo) / 86400.0
     net = sum(j["value_s"] for j in known) - outcomes["machine_s"] - outcomes["moved_s"]
 
     pred = {}
@@ -943,12 +1015,18 @@ def worker_value(runs, route, fleet, lo, hi, w, ref="hp", tops=None):
         xs = [r for r in win if r["w"] == o and gkey(r) in mine_n and kind(r) in ("ok", "code_fail")
               and r["pred"] and r["cmd"] > 0]
         pred[o] = {"n": len(xs), "ratio_p50": med([r["cmd"] / r["pred"] for r in xs])}
+    n_cut = sum(1 for j in jobs if j["inexact"])
+    caveats = ["forced runs (rrun --host %s) cannot be told apart from routed ones: neither route.log nor runs.log "
+               "marks a forced placement, so a steward's diagnostic runs count as ordinary traffic here" % w]
+    if n_cut:
+        caveats.append("%d of %d results have an argv cut at %d bytes or with a redacted value (two commands can log "
+                       "alike): compared only by their norm_cmd group, low-confidence" % (n_cut, len(jobs), ARGV_CUT))
     res = {"worker": w, "reference": ref, "days": days, "method": WV_METHOD, "outcomes": outcomes,
            "machine_rate": rates, "groups": groups_out, "no_comparison": sorted(nocomp, key=lambda x: -x["n"]),
-           "run_ratio": ratio,
+           "run_ratio": ratio, "caveats": caveats,
            "jobs": {"n": len(jobs), "known": len(known), "unknown": len(jobs) - len(known),
                     "exact": sum(1 for j in known if j["basis"] == "exact"),
-                    "norm": sum(1 for j in known if j["basis"] == "norm"),
+                    "norm": sum(1 for j in known if j["basis"] == "norm"), "inexact": n_cut,
                     "not_found": len(results) - len(valued),
                     "free_alt": sum(1 for j in jobs if j["free"]), "only_free": sum(1 for j in jobs if not j["free"]),
                     "value_s": sum(j["value_s"] for j in known)},
@@ -963,18 +1041,26 @@ def worker_value(runs, route, fleet, lo, hi, w, ref="hp", tops=None):
 
 def wv_verdict(res):
     """-> (INSUFFICIENT DATA | DROP | KEEP-NARROW | KEEP, why). Fewer than WV_MIN_JOBS started runs:
-    insufficient. DROP when the net saved is under WV_DROP_MIN_PER_DAY min / day or the worker's
-    machine-failure rate is over WV_FAIL_X x the reference worker's (skipped when the reference ran nothing
-    in the window). KEEP-NARROW when some groups lose (net < 0): keep only the groups that gain. Else KEEP."""
+    insufficient. DROP when the worker's machine-failure rate is over WV_FAIL_X x the reference worker's
+    (skipped when the reference ran nothing in the window). With fewer than GROUP_MIN results compared
+    with another worker the net says nothing: insufficient. DROP when the net saved is under
+    WV_DROP_MIN_PER_DAY min / day. KEEP-NARROW when some groups lose (net < 0): keep only the groups that
+    gain. Else KEEP."""
     w, ref, n = res["worker"], res["reference"], res["outcomes"]["started"]
     if n < WV_MIN_JOBS:
         return "INSUFFICIENT DATA", "%d started runs on %s in the window (< %d)" % (n, w, WV_MIN_JOBS)
     mine, theirs = res["machine_rate"].get(w), res["machine_rate"].get(ref)
     why = []
-    if res["net_min_per_day"] < WV_DROP_MIN_PER_DAY:
-        why.append("net saved %.1f min/day < %g" % (res["net_min_per_day"], WV_DROP_MIN_PER_DAY))
     if ref != w and mine and theirs and mine["rate"] > WV_FAIL_X * theirs["rate"]:
         why.append("machine-failure rate %.1f %% > %gx %s's %.1f %%" % (100 * mine["rate"], WV_FAIL_X, ref, 100 * theirs["rate"]))
+    known = res["jobs"]["known"]
+    if known < GROUP_MIN:
+        if why:
+            return "DROP", why[0]
+        return "INSUFFICIENT DATA", "%d of %d results compared with another worker's same command (< %d): the net " \
+            "is not judged" % (known, res["jobs"]["n"], GROUP_MIN)
+    if res["net_min_per_day"] < WV_DROP_MIN_PER_DAY:
+        why.insert(0, "net saved %.1f min/day < %g" % (res["net_min_per_day"], WV_DROP_MIN_PER_DAY))
     if why:
         return "DROP", "; ".join(why)
     note = "" if theirs and ref != w else " (no %s runs in the window: failure rate not compared)" % ref
@@ -995,14 +1081,15 @@ def print_worker_value(res, window):
     print("unit: seconds an agent waited, submit to finish (route.log wall, else runs.log wait + setup + run); "
           "%d of %d result runs joined to route.log" % (o["joined"], o["results"]))
     print("\nattempts on %s: started %d (ok %d, code failures %d, the rest machine failures); machine failures %d "
-          "(%s; %s lost); moved off %d (%s waited there, all lost); setups: cold %d (%s), clone %d (%s); warms %d "
-          "(not agent work)%s" % (
+          "(%s; %s lost); moved off %d (%s waited there, all lost); abandoned before the start %d (%s: the client "
+          "left - a cancel or a lost link, cause not logged - in neither the failure rate nor the net); setups: "
+          "cold %d (%s), clone %d (%s); warms %d (not agent work)%s" % (
               w, o["started"], o["ok"], o["code_fail"], o["machine"],
               ", ".join("%s %d" % kv for kv in sorted(o["machine_by_kind"].items())) or "-", mmss(o["machine_s"]),
-              o["moved"], mmss(o["moved_s"]), o["cold"], mmss(o["cold_prepare_s"]), o["clone"], mmss(o["clone_prepare_s"]),
-              o["warm"], (", other %d" % o["other"]) if o["other"] else ""))
+              o["moved"], mmss(o["moved_s"]), o["abandoned"], mmss(o["abandoned_s"]), o["cold"], mmss(o["cold_prepare_s"]),
+              o["clone"], mmss(o["clone_prepare_s"]), o["warm"], (", other %d" % o["other"]) if o["other"] else ""))
     print("machine-failure rate (machine / (ok + code + machine); exit 126 / 127 is the command's when another "
-          "worker got it on the same group): " + ", ".join(
+          "worker got the same exit on the same uncut argv): " + ", ".join(
               "%s%s %.1f %% (%d/%d)" % ("*" if k == w else "", k, 100 * v["rate"], v["machine"], v["attempts"])
               for k, v in sorted(res["machine_rate"].items(), key=lambda kv: (kv[0] != w, kv[0]))))
     print("\ncommands (exact argv vs the other workers' runs of the same argv in the same window; `[norm]` = no "
@@ -1027,13 +1114,14 @@ def print_worker_value(res, window):
         print("paired-command run ratio (their run / %s's, median over exact commands both ran): %s" % (
             w, ", ".join("%s %.2f" % kv for kv in sorted(res["run_ratio"].items()))))
     print("\nmethod: " + res["method"])
-    print("result jobs %d (+ %d command-not-found code failures, never valued): value known %d (exact %d, [norm] %d), unknown %d; another worker was free at the arrival "
-          "%d; %s was the only free capacity %d" % (j["n"], j["not_found"], j["known"], j["exact"], j["norm"], j["unknown"],
-                                                     j["free_alt"], w, j["only_free"]))
+    print("result jobs %d (+ %d command-not-found code failures, never valued): value known %d (exact %d, [norm] %d), "
+          "unknown %d; another worker that takes the job was free at the arrival %d; %s was the only free capacity %d"
+          % (j["n"], j["not_found"], j["known"], j["exact"], j["norm"], j["unknown"], j["free_alt"], w, j["only_free"]))
     print("TOTALS: job value %+.1f min - machine failures %.1f min - moves off %.1f min = NET %+.1f min "
           "(%+.1f min/day%s)" % (j["value_s"] / 60, lo_["machine_s"] / 60, lo_["moved_s"] / 60, res["net_s"] / 60,
                                  res["net_min_per_day"], ", extrapolated from %.1f h" % (24 * res["days"]) if res["days"] < 1 else ""))
-    print("losses: moves %.1f min, machine failures %.1f min, regrets (slower than a free alternative) %d jobs %.1f min"
+    print("losses: moves %.1f min, machine failures %.1f min, regrets (slower than an alternative free at the arrival) "
+          "%d jobs %.1f min"
           % (lo_["moved_s"] / 60, lo_["machine_s"] / 60, lo_["regrets"], lo_["regret_s"] / 60))
     for x in lo_["worst"]:
         print("  regret %s %s (%s): %s took %s s (%s), %s ~%s (%s): %+.0f s, mostly %s" % (
@@ -1043,12 +1131,15 @@ def print_worker_value(res, window):
     print("prediction check (cmd_s / pred_s p50 over these groups; > 1 = slower than the router expected): " + ", ".join(
         "%s%s %s (n %d)" % ("*" if k == w else "", k, "-" if v["ratio_p50"] is None else "%.2f" % v["ratio_p50"], v["n"])
         for k, v in sorted(res["pred"].items(), key=lambda kv: (kv[0] != w, kv[0]))))
+    for c in res["caveats"]:
+        print("WARNING: " + c)
     sure = sum(1 for g in res["groups"].values() if not g["low_conf"])
     n = len(res["groups"]) + len(res["no_comparison"])
     print("\nVERDICT %s%s: %s   [commands with >= %d exact runs on both sides: %d of %d]" % (
         res["verdict"], " (low confidence)" if 2 * sure < n else "", res["why"], GROUP_MIN, sure, n))
-    print("rule: < %d started runs = INSUFFICIENT DATA; DROP if net < %g min/day or machine-failure rate > %gx %s's; "
-          "KEEP-NARROW if some groups lose; else KEEP" % (WV_MIN_JOBS, WV_DROP_MIN_PER_DAY, WV_FAIL_X, res["reference"]))
+    print("rule: < %d started runs = INSUFFICIENT DATA; DROP if machine-failure rate > %gx %s's; < %d results compared "
+          "= INSUFFICIENT DATA; DROP if net < %g min/day; KEEP-NARROW if some groups lose; else KEEP" % (
+              WV_MIN_JOBS, WV_FAIL_X, res["reference"], GROUP_MIN, WV_DROP_MIN_PER_DAY))
 
 
 def main():
@@ -1074,7 +1165,10 @@ def main():
     a = ap.parse_args()
     now = dt.datetime.now().timestamp()
     hi = dt.datetime.strptime(a.until, "%Y-%m-%d %H:%M").timestamp() if a.until else now
-    lo = dt.datetime.strptime(a.since, "%Y-%m-%d %H:%M").timestamp() if a.since else hi - 3600 * (a.hours or 10)
+    lo = dt.datetime.strptime(a.since, "%Y-%m-%d %H:%M").timestamp() if a.since else hi - 3600 * (
+        10 if a.hours is None else a.hours)
+    if not hi > lo:
+        ap.error("the window is empty or reversed (--since must be before --until, --hours above 0)")
     with open(a.fleet) as f:
         fleet = json.load(f)
     workers = [(m["name"], m.get("alias")) for m in fleet["machines"] if "worker" in (m.get("roles") or [])]

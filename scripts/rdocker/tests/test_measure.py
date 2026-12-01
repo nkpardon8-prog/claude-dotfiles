@@ -390,8 +390,9 @@ class WorkerValue(unittest.TestCase):
         self.assertEqual(res["losses"]["regrets"], 0)
 
     def test_verdict_thresholds(self):
-        def res(started=40, per_day=30.0, rate_w=0.02, rate_ref=0.02, gnet=None):
+        def res(started=40, per_day=30.0, rate_w=0.02, rate_ref=0.02, gnet=None, known=30):
             return {"worker": "tv", "reference": "hp", "outcomes": {"started": started}, "net_min_per_day": per_day,
+                    "jobs": {"known": known, "n": 40},
                     "machine_rate": {"tv": {"rate": rate_w}, "hp": {"rate": rate_ref}},
                     "group_net_s": gnet if gnet is not None else {"a | x": 600.0}}
         v = lambda **k: m.wv_verdict(res(**k))[0]  # noqa: E731
@@ -401,9 +402,227 @@ class WorkerValue(unittest.TestCase):
         self.assertEqual(v(per_day=10.0), "KEEP")
         self.assertEqual(v(rate_w=0.041), "DROP")              # > 2x hp's 2 %
         self.assertEqual(v(rate_w=0.04), "KEEP")
+        self.assertEqual(v(known=4, per_day=-50.0), "INSUFFICIENT DATA")   # the net of 4 compared jobs says nothing
+        self.assertEqual(v(known=4, rate_w=0.041), "DROP")                # ... the failure rate still does
+        self.assertEqual(v(known=5, per_day=9.9), "DROP")
         verdict, why = m.wv_verdict(res(gnet={"a | x": 900.0, "a | y": -60.0, "a | z": 30.0}))
         self.assertEqual(verdict, "KEEP-NARROW")
         self.assertIn("keep only: a | x; a | z", why)
+
+
+WV_FLEET3 = {"machines": WV_FLEET["machines"] + [{"name": "x", "roles": ["worker"], "max_slots": 1, "speed": 1.0}]}
+
+
+def wv_fleet(fleet, runs_text_by_w, route=None, lo=T0 - 7200, hi=T0 + 7200):
+    runs = [r for w, t in runs_text_by_w.items() for r in rows(t, w)]
+    route = route or []
+    m.join(route, runs)
+    return m.worker_value(runs, route, fleet, lo, hi, "tv", "hp")
+
+
+class WorkerValueHonesty(unittest.TestCase):
+    """The worker-value review: cut argv, each worker's own wait, router eligibility, failed prepares in the
+    slot timeline, a retried attempt charged once, 126 / 127 only on the same command, client cancellations,
+    forced runs, no compared jobs and the window."""
+
+    def hp_tsc(self, n=3):
+        return "".join(line(T0 - 3000 + 100 * i, prep=1.0, cmd=10.0, run="h%d" % i) for i in range(n))
+
+    def test_cut_argv_is_never_an_exact_match(self):
+        """Two test files whose display argv share the 120-char cut: hp's 10 s file is not tv's 100 s one."""
+        full = "npx vitest run --reporter=dot " + "x" * 100
+        cut = full[:120] + "..."
+        res = wv({"tv": line(T0, cmd=100.0, argv=cut, run="t1"),
+                  "hp": "".join(line(T0 - 3000 + 100 * i, cmd=10.0, argv=cut, run="h%d" % i) for i in range(3))})
+        self.assertEqual((res["jobs"]["exact"], res["jobs"]["known"]), (0, 0))
+        self.assertEqual(res["jobs"]["inexact"], 1)
+        self.assertEqual(res["run_ratio"], {})
+
+    def test_the_counterfactual_uses_the_comparators_own_wait(self):
+        """Both busy at tv's arrival: hp (ran the command, 11 s) frees in 300 s, x (never ran it) in 30 s.
+        hp's finish is its own 300 + 11, never x's 30 + hp's 11: value 311 - 101 = 210."""
+        t0 = T0 - 101
+        hp = self.hp_tsc() + line(t0 + 300, prep=0.0, cmd=600.0, argv="npm run long", run="hlong")
+        x = line(t0 + 30, prep=0.0, cmd=100.0, argv="other", run="x1")
+        res = wv_fleet(WV_FLEET3, {"tv": line(T0, prep=1.0, cmd=100.0, run="t1"), "hp": hp, "x": x})
+        self.assertAlmostEqual(res["jobs"]["value_s"], 210.0)
+
+    def test_a_free_worker_the_router_rejects_is_no_alternative(self):
+        """A guard job needs 8 GB; the 8.5 GB laptop keeps 1 GB for its OS, so the router never sends it
+        there (rd_pool.eligibility). The laptop idle with a 10 s run of it is no regret: hp busy 300 s is."""
+        guard = "node scripts/run-guard-tier.mjs"
+        fleet = {"machines": WV_FLEET["machines"] + [{"name": "laptop", "roles": ["worker"], "max_slots": 3, "mem_gb": 8.5,
+                                                      "classes": ["light", "normal", "db", "heavy"], "heavy_slots": 1}]}
+        t0 = T0 - 101
+        hp = "".join(line(T0 - 3000 + 100 * i, cmd=10.0, argv=guard, cls="heavy", run="h%d" % i) for i in range(3))
+        hp += line(t0 + 300, prep=0.0, cmd=600.0, argv="npm run long", run="hlong")
+        lap = "".join(line(T0 - 3000 + 100 * i, cmd=10.0, argv=guard, cls="heavy", run="l%d" % i) for i in range(3))
+        res = wv_fleet(fleet, {"tv": line(T0, prep=1.0, cmd=100.0, argv=guard, cls="heavy", run="t1"), "hp": hp, "laptop": lap})
+        self.assertEqual((res["jobs"]["free_alt"], res["losses"]["regrets"]), (0, 0))
+        self.assertAlmostEqual(res["jobs"]["value_s"], 300.0 + 11.0 - 101.0)
+
+    def test_a_slow_worker_counts_only_when_it_wins_by_the_routers_margin(self):
+        """hp over its max_cost_s 60 (its run 100 s): the router puts it first only when it beats tv by 25 %
+        + 15 s. hp 101 s vs tv's 110 s does not: no comparison, no regret."""
+        fleet = {"machines": [WV_FLEET["machines"][0], dict(WV_FLEET["machines"][1], max_cost_s=60)]}
+        hp = "".join(line(T0 - 3000 + 100 * i, cmd=100.0, run="h%d" % i) for i in range(3))
+        res = wv_fleet(fleet, {"tv": line(T0, prep=10.0, cmd=100.0, run="t1"), "hp": hp})
+        self.assertEqual((res["jobs"]["known"], res["losses"]["regrets"]), (0, 0))
+
+    def test_an_abandoned_prepare_holds_its_slot(self):
+        """hp's one slot spends 90 s on a prepare its client then left (abandoned-setup): a job arriving 10 s
+        in waits 80 s for it, so hp's finish is 80 + 11 vs tv's 101 (-10 s), not a free 11 s (-90 s)."""
+        ta = T0 - 101
+        hp = self.hp_tsc() + line(ta + 80, out="abandoned-setup", prep=90.0, cmd="-", argv="npm run x", run="hab")
+        res = wv({"tv": line(T0, prep=1.0, cmd=100.0, run="t1"), "hp": hp})
+        self.assertAlmostEqual(res["jobs"]["value_s"], 80.0 + 11.0 - 101.0)
+        self.assertEqual((res["jobs"]["free_alt"], res["losses"]["regrets"]), (0, 0))
+
+    def test_a_retried_invocation_charges_the_failed_attempt_once(self):
+        """tv's first attempt is lost after 60 s (a machine failure, 60 s lost); the retry on tv takes 30 s.
+        route.log's wall (95 s, retry_s set) spans both: the result is valued on its own 30 s attempt."""
+        tv = line(T0 - 40, out="lost rc=143", prep=0.0, cmd=60.0, run="t1") + line(T0, prep=0.0, cmd=30.0, run="t2")
+        route = m.parse_route(route_line(T0 + 2, wall=95.0, host="tv").replace("\n", " retry_s=60.5\n"), "this-mac")
+        res = wv({"tv": tv, "hp": self.hp_tsc()}, route)
+        self.assertAlmostEqual(res["jobs"]["value_s"], 11.0 - 30.0)
+        self.assertAlmostEqual(res["net_s"], 11.0 - 30.0 - 60.0)
+
+    def test_another_commands_126_never_clears_a_127(self):
+        """tv exits 127 on a.test.ts; hp exits 126 on b.test.ts (same norm group): tv's is still its own."""
+        res = wv({"tv": line(T0, out="rc=127", prep=0.5, cmd=0.1, argv="npx vitest run a.test.ts", run="t1"),
+                  "hp": line(T0 - 50, out="rc=126", prep=0.5, cmd=0.1, argv="npx vitest run b.test.ts", run="h1")})
+        self.assertEqual((res["outcomes"]["machine"], res["outcomes"]["code_fail"]), (1, 0))
+
+    def test_a_client_cancellation_is_no_machine_failure(self):
+        """20 good runs and one abandoned setup on tv, none failed on hp: the abandonment is shown, but it
+        is not in the failure rate nor the net, so it cannot DROP tv."""
+        tv = "".join(line(T0 + 100 * i, prep=0.0, cmd=5.0, run="t%d" % i) for i in range(20))
+        tv += line(T0 + 3000, out="abandoned-setup", prep=40.0, cmd="-", slot=5.0, run="tab")
+        hp = "".join(line(T0 - 3000 + 100 * i, prep=0.0, cmd=10.0, run="h%d" % i) for i in range(20))
+        res = wv({"tv": tv, "hp": hp})
+        self.assertEqual(res["machine_rate"]["tv"], {"attempts": 20, "machine": 0, "rate": 0.0})
+        self.assertEqual((res["outcomes"]["abandoned"], res["outcomes"]["abandoned_s"]), (1, 45.0))
+        self.assertAlmostEqual(res["net_s"], 20 * (10.0 - 5.0))
+        self.assertNotIn("machine-failure", res["why"])
+
+    def test_the_report_warns_that_forced_runs_cannot_be_told_apart(self):
+        res = wv({"tv": line(T0, run="t1"), "hp": self.hp_tsc()})
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            m.print_worker_value(res, ["a", "b"])
+        self.assertIn("WARNING: forced runs (rrun --host tv) cannot be told apart", buf.getvalue())
+
+    def test_no_compared_job_is_insufficient_data_not_drop(self):
+        tv = "".join(line(T0 + 100 * i, prep=0.0, cmd=5.0, argv="npm run only-here", run="t%d" % i) for i in range(20))
+        res = wv({"tv": tv, "hp": self.hp_tsc()})
+        self.assertEqual(res["jobs"]["known"], 0)
+        self.assertEqual(res["verdict"], "INSUFFICIENT DATA")
+
+    def test_a_multibyte_cut_argv_is_never_an_exact_match(self):
+        """The runner cuts at 120 BYTES (a split character reads back as U+FFFD): still a cut argv."""
+        disp = ("npx vitest run src/" + "é" * 80).encode("utf-8")[:120].decode("utf-8", "replace") + "..."
+        res = wv({"tv": line(T0, cmd=100.0, argv=disp, run="t1"),
+                  "hp": "".join(line(T0 - 3000 + 100 * i, cmd=10.0, argv=disp, run="h%d" % i) for i in range(3))})
+        self.assertEqual((res["jobs"]["exact"], res["jobs"]["known"], res["run_ratio"]), (0, 0, {}))
+
+    def test_a_redacted_argv_is_no_exact_command(self):
+        """`--shard=1/4` and `--shard=2/4` both log `--shard=<redacted>`: no exact match, and two 127s on it
+        are not the same command."""
+        sh = "npx vitest run --shard=<redacted>"
+        res = wv({"tv": line(T0, cmd=100.0, argv=sh, run="t1"),
+                  "hp": "".join(line(T0 - 3000 + 100 * i, cmd=10.0, argv=sh, run="h%d" % i) for i in range(3))})
+        self.assertEqual((res["jobs"]["exact"], res["jobs"]["known"]), (0, 0))
+        pk = "npx --package=<redacted> -c mytool"
+        res = wv({"tv": line(T0, out="rc=127", prep=0.5, cmd=0.1, argv=pk, run="t1"),
+                  "hp": line(T0 - 50, out="rc=127", prep=0.5, cmd=0.1, argv=pk, run="h1")})
+        self.assertEqual((res["outcomes"]["machine"], res["outcomes"]["code_fail"]), (1, 0))
+
+    def test_a_cut_heavy_argv_gets_the_worst_case_memory_need(self):
+        """The guard script can sit past the cut: a cut heavy / db argv needs 8 GB, an uncut one what it says."""
+        cut = "node --require=<redacted> " + "x" * 94 + "..."
+        r = rows(line(T0, argv=cut, cls="heavy"))[0]
+        self.assertEqual(m.wv_job(r), {"cls": "heavy", "need_gb": 8})
+        self.assertEqual(m.wv_job(rows(line(T0, argv="npm run build:heavy", cls="heavy"))[0])["need_gb"], 6)
+
+    def test_a_slow_worker_rejected_on_the_exact_command_never_returns_scaled(self):
+        """hp (max_cost_s 60) runs a.test.ts in 100 s: it does not beat tv's 110 s by the slow margin. Its
+        0.1 run ratio on other commands must not bring it back as an 11 s scaled estimate."""
+        fleet = {"machines": [WV_FLEET["machines"][0], dict(WV_FLEET["machines"][1], max_cost_s=60)]}
+        tv = line(T0, prep=10.0, cmd=100.0, argv="npx vitest run a.test.ts", run="t1")
+        hp = "".join(line(T0 - 3000 + 100 * i, prep=1.0, cmd=100.0, argv="npx vitest run a.test.ts", run="ha%d" % i)
+                     for i in range(3))
+        for k, c in enumerate(("npx tsc --noEmit", "npx eslint .")):
+            tv += line(T0 + 1000 + 300 * k, prep=0.0, cmd=100.0, argv=c, run="tp%d" % k)
+            hp += "".join(line(T0 - 2000 + 100 * i + 1000 * k, prep=0.0, cmd=10.0, argv=c, run="hp%d%d" % (k, i))
+                          for i in range(3))
+        res = wv_fleet(fleet, {"tv": tv, "hp": hp})
+        self.assertEqual(res["run_ratio"], {"hp": 0.1})
+        self.assertIn("dentall | npx vitest run a.test.ts", [x["group"] for x in res["no_comparison"]])
+        self.assertNotIn("dentall | npx vitest run [norm]", res["groups"])
+
+    def test_a_faster_busy_worker_never_hides_a_regret(self):
+        """tv took 101 s. hp, busy 10 s more, finishes in 10 + 20 = 30; x, free, in 40. The value counts the
+        best (30 - 101 = -71); the regret is against the free one (40 - 101 = -61)."""
+        t0 = T0 - 101
+        hp = "".join(line(T0 - 3000 + 100 * i, prep=1.0, cmd=19.0, run="h%d" % i) for i in range(3))
+        hp += line(t0 + 10, prep=0.0, cmd=600.0, argv="npm run long", run="hlong")
+        x = "".join(line(T0 - 3000 + 100 * i, prep=1.0, cmd=39.0, run="x%d" % i) for i in range(3))
+        res = wv_fleet(WV_FLEET3, {"tv": line(T0, prep=1.0, cmd=100.0, run="t1"), "hp": hp, "x": x})
+        self.assertAlmostEqual(res["jobs"]["value_s"], -71.0)
+        self.assertEqual(res["losses"]["regrets"], 1)
+        self.assertEqual(res["losses"]["worst"][0]["comparator"], "x")
+        self.assertAlmostEqual(res["losses"]["worst"][0]["value_s"], -61.0)
+
+    def test_a_redacted_heavy_or_build_argv_gets_the_worst_case_memory_need(self):
+        """`--require=./scripts/run-guard-tier.mjs` logs as `--require=<redacted>`: the guard (8 GB) can hide in
+        any heavy / build / db argv that is cut or redacted; a light / normal one never had it."""
+        need = lambda argv, cls: m.wv_job(rows(line(T0, argv=argv, cls=cls))[0])["need_gb"]  # noqa: E731
+        self.assertEqual(need("node --require=<redacted> app.cjs", "heavy"), 8)
+        self.assertEqual(need("node --require=<redacted> app.cjs", "build"), 8)
+        self.assertEqual(need("node --require=<redacted> app.cjs", "normal"), 2)
+
+    def test_a_regret_counts_a_free_worker_with_few_runs(self):
+        """hp (5 runs, busy 10 s) finishes in 30 s, x (3 runs, free) in 40 s, tv took 101 s: the value prefers
+        hp's 5 runs (-71 s); x is still the regret (-61 s), however few its runs."""
+        t0 = T0 - 101
+        hp = "".join(line(T0 - 3000 + 100 * i, prep=1.0, cmd=19.0, run="h%d" % i) for i in range(5))
+        hp += line(t0 + 10, prep=0.0, cmd=600.0, argv="npm run long", run="hlong")
+        x = "".join(line(T0 - 3000 + 100 * i, prep=1.0, cmd=39.0, run="x%d" % i) for i in range(3))
+        res = wv_fleet(WV_FLEET3, {"tv": line(T0, prep=1.0, cmd=100.0, run="t1"), "hp": hp, "x": x})
+        self.assertAlmostEqual(res["jobs"]["value_s"], -71.0)
+        self.assertEqual((res["losses"]["regrets"], res["losses"]["worst"][0]["comparator"]), (1, "x"))
+        self.assertAlmostEqual(res["losses"]["worst"][0]["value_s"], -61.0)
+
+    def test_the_table_shows_the_comparator_the_jobs_were_valued_against(self):
+        """hp (max_cost_s 60) is rejected on a.test.ts; x, scaled (setup 1 + 100 x 0.4), values tv's 110 s job
+        at 41 - 110 = -69: the table names x, never hp's cheaper-looking scaled pick."""
+        fleet = {"machines": WV_FLEET3["machines"][:1] + [dict(WV_FLEET["machines"][1], max_cost_s=60)]
+                 + WV_FLEET3["machines"][2:]}
+        tv = line(T0, prep=10.0, cmd=100.0, argv="npx vitest run a.test.ts", run="t1")
+        tv += line(T0 + 1000, prep=0.0, cmd=100.0, run="t2") + line(T0 + 1300, prep=0.0, cmd=100.0, argv="npx eslint .", run="t3")
+        hp = "".join(line(T0 - 3000 + 100 * i, prep=1.0, cmd=100.0, argv="npx vitest run a.test.ts", run="ha%d" % i)
+                     for i in range(3))
+        hp += "".join(line(T0 - 2000 + 100 * i, prep=0.0, cmd=10.0, run="ht%d" % i) for i in range(3))
+        hp += "".join(line(T0 - 1000 + 100 * i, prep=0.0, cmd=10.0, argv="npx eslint .", run="he%d" % i) for i in range(3))
+        x = "".join(line(T0 - 2000 + 100 * i, prep=0.0, cmd=40.0, run="xt%d" % i) for i in range(3))
+        x += "".join(line(T0 - 1500 + 100 * i, prep=1.0, cmd=5.0, argv="npx vitest run b.test.ts", run="xb%d" % i)
+                     for i in range(3))
+        res = wv_fleet(fleet, {"tv": tv, "hp": hp, "x": x})
+        self.assertEqual(res["run_ratio"]["hp"], 0.1)          # hp's scaled 1 + 100 x 0.1 = 11 s looks cheapest
+        g = res["groups"]["dentall | npx vitest run a.test.ts"]
+        self.assertEqual((g["best"]["name"], g["basis"]), ("x", "norm"))
+        self.assertAlmostEqual(g["net_s"], 41.0 - 110.0)
+
+    def test_zero_hours_is_refused_not_ten(self):
+        argv = ["rd-measure.py", "--hours", "0", "--worker-value", "tv", "--logs", tempfile.mkdtemp()]
+        with mock.patch.object(sys, "argv", argv), mock.patch.object(m, "fetch", side_effect=AssertionError("fetched")), \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            m.main()
+
+    def test_an_empty_or_reversed_window_is_refused(self):
+        for lo, hi in ((T0, T0), (T0, T0 - 60)):
+            with self.assertRaises(ValueError):
+                wv({"tv": line(T0, run="t1")}, lo=lo, hi=hi)
 
 
 class Cache(unittest.TestCase):
