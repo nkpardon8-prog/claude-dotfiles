@@ -831,10 +831,14 @@ fleet.json) is used once it answers.
     median; any other estimate ranks on it x 1.25 (`pool`), 1.5 (own 1-2 runs, `kind`, `pool-kind`) or 2
     (`kind-any`, `default`), so a guess never beats a measured worker by a hair. `rrun --where` shows
     both as `run` `48s` or `40s-80s`.
-  - **setup**: one of three states, as the probe sees the packages: `ready` (this worktree's own
-    mirror there already has them: a checkout), `clone` (only the worker's store or another worktree's
-    mirror has them: copied into a new or stale mirror, measured 33-81 s median on hp / trialvm) or
-    `cold` (an install). Each is the p75 of that worker's runs.log prepares of the same `setup=` kind,
+  - **setup**: one of three states, decided by the runner's own deps rule on its full deps stamp
+    (lockfile digest + the worker's `node -v` + the install args): `ready` (the mirror this run uses
+    there already holds that stamp: a checkout), `clone` (npm only: the worker's store entry for that
+    stamp has it, copied in - measured 33-81 s median on hp / trialvm) or `cold` (an install: also when
+    only another worktree's mirror, or another Node version, has the packages, and always for pnpm
+    without its exact stamp). Each run is priced on its own mirror: a worker's second shard, or a
+    retry / hedge / move while this rrun holds lane 0 there, uses the next process lane's mirror.
+    Each state is the p75 of that worker's runs.log prepares of the same `setup=` kind,
     else 2 s ready / 60 s clone / 90 s cold; + 30 s without the repo's git mirror. A probe asked without
     a worktree id (`rdocker warm`) prices ready and clone together (`warm`). A cold setup is corrected by what happened
     (2026-11-21), so a wrong estimate cannot keep winning jobs: it is multiplied by the worker's
