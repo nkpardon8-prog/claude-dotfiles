@@ -318,7 +318,7 @@ another way to get compute. `rrun --where <cmd>` shows which worker it would pic
   2026-11-11, a TAB and `run=<uuid> owner=<session:...|pid:...> cls=<class> wait_s=<s before the slot:
   client waits + slot wait> exit_reason=pass|fail|cap|stalled|lost|busy|refused|abandoned-setup|moved|warm
   setup=warm|clone|cold pred_s=<s> client=<sha> pv=<pool version> node=<node major the job ran, - if unknown>
-  lock_s=<s> slot_s=<s> spred_s=<s> cpu_s=<s> away_s=<s> peak_mb=<MB> wgate=<gate>`; `stalled` is reserved. `away_s` = a detached
+  lock_s=<s> slot_s=<s> spred_s=<s> cpu_s=<s> away_s=<s> peak_mb=<MB> wgate=<gate> placed=<forced|routed|->`; `stalled` is reserved. `away_s` = a detached
   run's seconds without a client (every heartbeat gap past `rr_hb_timeout`, e.g. the laptop asleep; `-`
   for a run with no detached keeper). The two waits inside `wait_s`, apart (2026-11-13):
   `lock_s` = the client's wait for a worktree lane on its Mac (`-` from an older client), `slot_s` = the
@@ -337,6 +337,10 @@ another way to get compute. `rrun --where <cmd>` shows which worker it would pic
   `wgate` = what the slot wait last waited on: `full` (every open slot held), `spare` (spare slots exist but
   the worker has no room: load or free memory), `gap` (the spare growth gap), `heavy` (no heavy slot),
   `mem` (`need_gb` not free), `cap` (`slots.cap` or the learned `conc_max` binds); `-` = it never waited.
+  `placed` = who chose the worker: `forced` (`rrun --host W` / `RRUN_HOST`; every retry, re-plan, move and
+  hedge of that rrun stays on W, and it never shards), `routed` (the pool), `-` from an older client; the
+  route.log rrun line carries the same `placed=`. `rd-measure.py --worker-value` leaves forced runs out of
+  its verdict. The runner refuses any other value (exit 65).
   **Truthful outcomes:** `lost rc=N` = a started command whose client never came back (no reattach);
   `abandoned-setup` = the client left during the prepare or slot wait; `moved` = it left to re-plan
   elsewhere; `warm` = a background prepare (`rdocker warm`). Rows before 2026-11-11 wrote a bare `lost`
@@ -584,7 +588,8 @@ another way to get compute. `rrun --where <cmd>` shows which worker it would pic
   slot wait, summed over attempts and shards like `slot_s` - compare the two), `mvwait_s` (2026-11-25: the
   slot wait of attempts that moved away - a move or the give-up hand-off - from the runner's `MOVED`),
   `miss_x` (only when the run took over
-  `rr_miss_x` x that) and `client` (the dotfiles commit). lock / slot / retry are inside `start_s`. `RRUN_TIMING=1` also prints the stages
+  `rr_miss_x` x that), `client` (the dotfiles commit) and `placed` (`forced` for `rrun --host` /
+  `RRUN_HOST`, else `routed`; the runs.log field of the same name). lock / slot / retry are inside `start_s`. `RRUN_TIMING=1` also prints the stages
   on stderr.
   `rdocker status` has an `rrun` row (last run, runs in flight) and an `rrun job` row per run in flight.
 - **Result cache (on the agent Mac, `~/.local/state/rdocker/cache/`, about 200 MB, least recently used out).**
