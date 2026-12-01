@@ -1705,7 +1705,7 @@ def add_stage(key, secs):
     with _STAGES_LOCK:
         STAGES[key] = round(STAGES.get(key, 0.0) + secs, 2)
 
-ROUTE_EXTRA = {}  # more route.log fields of this rrun: pred_s (the placement's run estimate), client (code sha)
+ROUTE_EXTRA = {}  # more route.log fields of this rrun: pred_s (the placement's run estimate), client (code sha), placed (placement())
 
 
 class Timing:
@@ -2200,6 +2200,13 @@ def rrun(argv, env_args=()):
     return int(rc)
 
 
+def placement(force):
+    """-> route.log / runs.log `placed`: forced = the user pinned the worker (rrun --host / RRUN_HOST; every
+    attempt, re-plan, move and hedge keeps to it, and it never shards), routed = the pool chose it. The
+    worker audit (share/rd-measure.py --worker-value) leaves forced runs out of its verdict."""
+    return "forced" if force else "routed"
+
+
 def _rrun(argv, env_args, environ0):
     opts = Opts()
     if argv and argv[0] == "--":
@@ -2222,6 +2229,7 @@ def _rrun(argv, env_args, environ0):
         note("would run on this machine: %s" % blocked)
         return 0
     RESULT["job"] = not opts.where
+    ROUTE_EXTRA["placed"] = placement(opts.host)
     cfg = rd_common.load_cfg()
     timing = Timing(os.environ.get("RRUN_TIMING") == "1")
     try:
@@ -2894,7 +2902,8 @@ def attempt_on(ctx, h, argv, give_up=None, out=None, err=None, tag="", frac=1.0,
         if mv:
             mv.start()
         kind, val = attempt(h, ctx.wt, argv, ctx.env_pairs, ctx.timing, ctx.t0, ctx.job, ctx.plan.pool,
-                            ctx.outputs, ctx.deps, give_up, lane, cache=ctx.cache, retry=retry)
+                            ctx.outputs, ctx.deps, give_up, lane, cache=ctx.cache, retry=retry,
+                            placed=placement(ctx.force))
     finally:
         if mv:
             mv.stop()
@@ -3091,7 +3100,8 @@ class Hedge:
             self.dup_lane = Lane(out, err, None if mid == ctx.wt["wt12"] else mid)
         try:
             kind, val = attempt(c, ctx.wt, self.argv, ctx.env_pairs, Timing(False), ctx.t0, ctx.job,
-                                ctx.plan.pool, ctx.outputs, ctx.deps, None, self.dup_lane)
+                                ctx.plan.pool, ctx.outputs, ctx.deps, None, self.dup_lane,
+                                placed=placement(ctx.force))
         finally:
             drop_lane(key, n)
         s = self.dup_lane.session
@@ -3336,7 +3346,7 @@ def runner_frames(h, wt, argv, env, deps, tar, envs, deleted, job, pool, outputs
 
 
 def attempt(h, wt, argv, env_pairs, timing, t0, job, pool, outputs=(), deps=None, give_up_s=None,
-            lane=None, cache=None, retry=False):
+            lane=None, cache=None, retry=False, placed=None):
     """One try on host h -> ("done", rc) | ("lost", why: dropped before the command started) |
     ("busy", why: no slot within its wait, or the worker refused) | ("lost_go", why: dropped after GO -
     the command may have run) | ("isa", why: it died of SIGILL there - the worker's CPU cannot run
@@ -3345,7 +3355,8 @@ def attempt(h, wt, argv, env_pairs, timing, t0, job, pool, outputs=(), deps=None
     on the laptop now, waiting would not help). Only a "done" writes its route.log line here.
     retry: not this invocation's first attempt (its time so far goes to retry_s, not push_s).
     lane (shards, hedges): output sinks + a per-lane mirror id; lane.session is set once it runs.
-    cache (rd_cache.Run): told what this attempt shipped and how its command ended."""
+    cache (rd_cache.Run): told what this attempt shipped and how its command ended.
+    placed (placement(); None: not sent, runs.log `-`): the header's placement, for runs.log."""
     cfg = h.cfg
     wt12 = wt["wt12"]                # the worktree's own id: rrun.json, the lane wait line
     if lane is not None and lane.wt12:
@@ -3386,7 +3397,8 @@ def attempt(h, wt, argv, env_pairs, timing, t0, job, pool, outputs=(), deps=None
                                   run_id=run_id, waited_s=round(time.monotonic() - t0, 1), pred_s=pred,
                                   spred_s=spred,
                                   lock_s=STAGES.get("lock_s", 0.0),
-                                  **({"node_id": 1} if cache is not None else {}))
+                                  **({"node_id": 1} if cache is not None else {}),
+                                  **({"placed": placed} if placed else {}))
     cap = job_cap_s(cfg, job["cls"], pred)
     if cap > timeout_s(cfg, job["cls"]):
         note("this job is predicted to take ~%s on %s, longer than its %s %s cap: its cap is %s for this run"

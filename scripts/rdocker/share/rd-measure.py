@@ -132,8 +132,13 @@ per day (the losses go to the net only, never to a command's net); regrets = W r
 alternative free at the arrival (judged apart from the value, which may use a faster busy one) (worst WV_WORST listed, with wait / setup / run / other - push, client
 lock, waits elsewhere - on both sides and which cost most); "only free capacity" = results with no other
 eligible worker free. Prediction check: cmd_s / pred_s p50 on W and on each comparator, over W's groups.
-Caveats printed as WARNING lines: forced runs (rrun --host W) cannot be told apart from routed ones (no log
-marks a forced placement), and how many results had a cut or redacted argv. Verdict (wv_verdict): < WV_MIN_JOBS
+Forced runs (runs.log placed=forced: rrun --host / RRUN_HOST, a person or agent chose the worker) are left
+out of everything above - the failure rates, the comparisons on W and on the comparators, the run ratio,
+the net and the verdict - and listed on a "forced runs (not judged)" line with W's count and minutes (they
+still count as held slots in the free-capacity timeline, but their run times are no contention-curve samples,
+and a forced route.log line never joins a routed row). Caveats printed as WARNING lines: rows with no
+placement (`placed=-` or none: an older client), where forced runs cannot be told apart from routed ones,
+and how many results had a cut or redacted argv. Verdict (wv_verdict): < WV_MIN_JOBS
 started runs on W = INSUFFICIENT DATA; DROP when W's machine-failure rate > WV_FAIL_X x the --reference
 worker's; fewer than GROUP_MIN results compared = INSUFFICIENT DATA; DROP when net < WV_DROP_MIN_PER_DAY
 min / day; KEEP-NARROW when some command's net is negative (the ones that gain are named); else KEEP. An
@@ -223,7 +228,8 @@ def parse_runs(text, worker):
                      "spred": num(kv.get("spred_s")), "started": bool(STARTED.match(out)),
                      "run": kv.get("run"), "owner": kv.get("owner"), "rev": kv.get("client"),
                      "wait": num(kv.get("wait_s")), "has_slot": "slot_s" in kv,
-                     "peak": num(kv.get("peak_mb")), "cpu": num(kv.get("cpu_s")), "wgate": kv.get("wgate")})
+                     "peak": num(kv.get("peak_mb")), "cpu": num(kv.get("cpu_s")), "wgate": kv.get("wgate"),
+                     "placed": kv.get("placed") if kv.get("placed") in ("forced", "routed") else None})
     return rows
 
 
@@ -252,7 +258,8 @@ def parse_route(text, client):
         out.append({"client": client, "end": end, "host": m.group(2), "rc": int(r.group(1)), "wall": float(r.group(2)),
                     "pred": num(kv.get("pred_s")), "slot": num(kv.get("slot_s"), 0.0), "lock": num(kv.get("lock_s"), 0.0),
                     "start": num(kv.get("start_s")), "qpred": num(kv.get("qpred_s")),
-                    "mvwait": num(kv.get("mvwait_s"), 0.0), "retry": num(kv.get("retry_s")), "rev": kv.get("client")})
+                    "mvwait": num(kv.get("mvwait_s"), 0.0), "retry": num(kv.get("retry_s")), "rev": kv.get("client"),
+                    "placed": kv.get("placed") if kv.get("placed") in ("forced", "routed") else None})
     return out
 
 
@@ -278,7 +285,8 @@ def waiting(route, runs, lo, hi, shas=None):
 
 
 def join(route, runs):
-    """Each route entry -> its runs.log row (same worker, same pred_s, nearest end within JOIN_S)."""
+    """Each route entry -> its runs.log row (same worker, same pred_s, same placement when both logged it,
+    nearest end within JOIN_S)."""
     by = {}
     for r in runs:
         if r["started"]:
@@ -288,7 +296,8 @@ def join(route, runs):
         best = None
         for r in by.get(e["host"], ()):
             d = e["end"] - r["end"]
-            if -5 <= d <= JOIN_S and id(r) not in used and (e["pred"] is None or r["pred"] is None or abs(e["pred"] - r["pred"]) < 0.15):
+            if -5 <= d <= JOIN_S and id(r) not in used and (e["pred"] is None or r["pred"] is None or abs(e["pred"] - r["pred"]) < 0.15) \
+                    and (e["placed"] is None or r["placed"] is None or e["placed"] == r["placed"]):
                 if best is None or abs(d) < abs(e["end"] - best["end"]):
                     best = r
         if best is not None:
@@ -635,9 +644,10 @@ def cont_curve(rs, f, lo, hi):
     return {n: [len(v), med(v)] for n, v in sorted(lev.items())}
 
 
-def contention(runs, lo, hi, fleet=None):
+def contention(runs, lo, hi, fleet=None, skip_forced=False):
     """Per worker: run time of the same command by mean slots busy during the run, the per-level curve and
-    its knee (module doc)."""
+    its knee (module doc). skip_forced (--worker-value): placed=forced rows still occupy slots, but their
+    run times are no samples."""
     byw = {}
     for r in runs:
         byw.setdefault(r["w"], []).append(r)
@@ -645,11 +655,12 @@ def contention(runs, lo, hi, fleet=None):
     out = {}
     for w, rs in sorted(byw.items()):
         f = busy_integral(rs)
-        curve = cont_curve(rs, f, lo, hi)
+        samples = [r for r in rs if not (skip_forced and r["placed"] == "forced")]
+        curve = cont_curve(samples, f, lo, hi)
         pts = rd_pool.cont_points(curve)
         kn = rd_pool.knee(lambda n: rd_pool.curve_slowdown(pts, n), slots.get(w, max(curve or [1]))) if pts else None
         g = {}
-        for r in rs:
+        for r in samples:
             if r["out"] not in ("rc=0", "rc=1") or not lo <= r["end"] <= hi or r["cmd"] < CONT_RUN_MIN_S:
                 continue
             c = f(r["end"] - r["cmd"], r["end"]) / r["cmd"]
@@ -823,7 +834,12 @@ def worker_value(runs, route, fleet, lo, hi, w, ref="hp", tops=None):
     wall = {id(e["row"]): e["wall"] - e["mvwait"] for e in route if e["row"] is not None and e["retry"] is None}
     e2e = lambda r: wall.get(id(r), r["slot"] + r["lock"] + r["prep"] + r["cmd"])  # noqa: E731
     after = lambda r: max(0.0, e2e(r) - r["slot"] - r["lock"])  # noqa: E731
+    # placed=forced (rrun --host / RRUN_HOST: a person or agent chose the worker, not the router) is no
+    # evidence of the router's use of a worker: out of every rate, comparison and the net, only listed. It
+    # still held its slots: the free / own_wait timeline below reads every row.
     win = [r for r in runs if lo <= r["end"] <= hi]
+    forced = [r for r in win if r["placed"] == "forced"]
+    win = [r for r in win if r["placed"] != "forced"]
     nf = {}                          # (exact command, 126 / 127) -> the workers that exited so on it
     for r in win:
         if not inexact(r) and re.match(r"^rc=(126|127)$", r["out"]):
@@ -1016,14 +1032,20 @@ def worker_value(runs, route, fleet, lo, hi, w, ref="hp", tops=None):
               and r["pred"] and r["cmd"] > 0]
         pred[o] = {"n": len(xs), "ratio_p50": med([r["cmd"] / r["pred"] for r in xs])}
     n_cut = sum(1 for j in jobs if j["inexact"])
-    caveats = ["forced runs (rrun --host %s) cannot be told apart from routed ones: neither route.log nor runs.log "
-               "marks a forced placement, so a steward's diagnostic runs count as ordinary traffic here" % w]
+    caveats = []
+    unplaced = [r for r in win if r["placed"] is None and r["out"] != "warm"]    # rd_warm sends none
+    if unplaced:
+        caveats.append("%d rows (%d on %s) have no placement (logged before runs.log placed=): forced runs (rrun "
+                       "--host %s) among them cannot be told apart from routed ones, so a steward's diagnostic runs "
+                       "count as ordinary traffic there" % (len(unplaced), sum(r["w"] == w for r in unplaced), w, w))
     if n_cut:
         caveats.append("%d of %d results have an argv cut at %d bytes or with a redacted value (two commands can log "
                        "alike): compared only by their norm_cmd group, low-confidence" % (n_cut, len(jobs), ARGV_CUT))
     res = {"worker": w, "reference": ref, "days": days, "method": WV_METHOD, "outcomes": outcomes,
            "machine_rate": rates, "groups": groups_out, "no_comparison": sorted(nocomp, key=lambda x: -x["n"]),
            "run_ratio": ratio, "caveats": caveats,
+           "forced": {"n": sum(r["w"] == w for r in forced), "s": sum(wv_lost_s(r) for r in forced if r["w"] == w),
+                      "other_n": sum(r["w"] != w for r in forced)},
            "jobs": {"n": len(jobs), "known": len(known), "unknown": len(jobs) - len(known),
                     "exact": sum(1 for j in known if j["basis"] == "exact"),
                     "norm": sum(1 for j in known if j["basis"] == "norm"), "inexact": n_cut,
@@ -1088,6 +1110,10 @@ def print_worker_value(res, window):
               ", ".join("%s %d" % kv for kv in sorted(o["machine_by_kind"].items())) or "-", mmss(o["machine_s"]),
               o["moved"], mmss(o["moved_s"]), o["abandoned"], mmss(o["abandoned_s"]), o["cold"], mmss(o["cold_prepare_s"]),
               o["clone"], mmss(o["clone_prepare_s"]), o["warm"], (", other %d" % o["other"]) if o["other"] else ""))
+    fo = res["forced"]
+    if fo["n"] or fo["other_n"]:
+        print("forced runs (not judged; rrun --host / RRUN_HOST): %d on %s (%s), %d on the other workers" % (
+            fo["n"], w, mmss(fo["s"]), fo["other_n"]))
     print("machine-failure rate (machine / (ok + code + machine); exit 126 / 127 is the command's when another "
           "worker got the same exit on the same exact argv, never a cut or redacted one): " + ", ".join(
               "%s%s %.1f %% (%d/%d)" % ("*" if k == w else "", k, 100 * v["rate"], v["machine"], v["attempts"])
@@ -1193,7 +1219,7 @@ def main():
     join(route, runs)
     window = [dt.datetime.fromtimestamp(lo).strftime("%Y-%m-%d %H:%M"), dt.datetime.fromtimestamp(hi).strftime("%Y-%m-%d %H:%M")]
     if a.worker_value:
-        cont = contention(runs, lo, hi, fleet)
+        cont = contention(runs, lo, hi, fleet, skip_forced=True)
         res = worker_value(runs, route, fleet, lo, hi, a.worker_value, a.reference,
                            {w: v["knee"][1] for w, v in cont.items() if v["knee"]})
         res.update(window=window, missing=missing, cache_only_age_s=out_cache)

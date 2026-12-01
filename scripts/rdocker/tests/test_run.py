@@ -559,7 +559,7 @@ class RunTest(RunBase):
         self.assertIn("ControlMaster=no", att[0])
         runs = self.read(os.path.join(self.home, "rr", "log", "runs.log")).splitlines()
         self.assertRegex(runs[-1], r"outcome=rc=6 .*\trun=[0-9a-f-]{36} owner=\S+ cls=normal "
-                                   r"wait_s=\d+\.\d exit_reason=fail setup=\S+ pred_s=\S+ client=\S+ pv=\S+ node=\S+ lock_s=[\d.]+ slot_s=[\d.]+ spred_s=\S+ cpu_s=\S+ away_s=\S+ peak_mb=\S+ wgate=\S+$")
+                                   r"wait_s=\d+\.\d exit_reason=fail setup=\S+ pred_s=\S+ client=\S+ pv=\S+ node=\S+ lock_s=[\d.]+ slot_s=[\d.]+ spred_s=\S+ cpu_s=\S+ away_s=\S+ peak_mb=\S+ wgate=\S+ placed=\S+$")
 
     def test_a_brief_outage_reattaches_and_returns_the_result_not_76(self):
         """Measured (an rrun client on the Mac mini, worker nickmbp): the link died mid-run (ssh: "Timeout,
@@ -1347,7 +1347,7 @@ class WorktreeLanes(RunBase):
         self.assertGreaterEqual(max(locks), 1.0)                            # the 4th's lane wait
         self.assertEqual(len(__import__("re").findall(r" slot_s=[\d.]+", route)), 4, route)
         runs = self.read(os.path.join(self.home, "rr", "log", "runs.log"))
-        self.assertEqual(len(__import__("re").findall(r" node=\S+ lock_s=[\d.]+ slot_s=[\d.]+ spred_s=\S+ cpu_s=\S+ away_s=\S+ peak_mb=\S+ wgate=\S+\n", runs)), 4, runs)
+        self.assertEqual(len(__import__("re").findall(r" node=\S+ lock_s=[\d.]+ slot_s=[\d.]+ spred_s=\S+ cpu_s=\S+ away_s=\S+ peak_mb=\S+ wgate=\S+ placed=\S+\n", runs)), 4, runs)
 
     def holder(self, mode="one", wait=30, tag="h", fleet="/nonexistent"):
         out, release = os.path.join(self.d, "out-" + tag), os.path.join(self.d, "rel-" + tag)
@@ -1555,10 +1555,25 @@ class WorktreeLanes(RunBase):
         self.assertGreaterEqual(float(re.search(r" slot_s=([\d.]+)", route).group(1)), 1.0, route)
         self.assertLess(float(re.search(r"\tlock_s=([\d.]+)", route).group(1)), 1.0, route)
         runs = self.read(os.path.join(self.home, "rr", "log", "runs.log"))
-        m = re.search(r" wait_s=([\d.]+) .* lock_s=([\d.]+) slot_s=([\d.]+) spred_s=\S+ cpu_s=\S+ away_s=\S+ peak_mb=\S+ wgate=\S+\n", runs)
+        m = re.search(r" wait_s=([\d.]+) .* lock_s=([\d.]+) slot_s=([\d.]+) spred_s=\S+ cpu_s=\S+ away_s=\S+ peak_mb=\S+ wgate=\S+ placed=\S+\n", runs)
         self.assertGreaterEqual(float(m.group(3)), 1.0, runs)
         self.assertLess(float(m.group(2)), 1.0, runs)
         self.assertGreaterEqual(float(m.group(1)), float(m.group(3)))      # wait_s keeps its meaning (both)
+
+    def test_a_pinned_host_is_logged_forced_and_a_planned_one_routed(self):
+        """rrun --host (RRUN_HOST) -> placed=forced in both logs; no pin -> placed=routed: the worker audit
+        (rd-measure --worker-value) leaves forced runs out of its verdict."""
+        import re
+        self.write_cfg()
+        logs = os.path.join(self.home, ".local", "state", "rdocker", "route.log"), \
+            os.path.join(self.home, "rr", "log", "runs.log")
+        for env, want in (({"RRUN_HOST": "mini"}, "forced"), ({}, "routed")):
+            r = self.rrun("/bin/sh", "-c", "echo ran", **env)
+            self.assertEqual((r.returncode, r.stdout), (0, "ran\n"), r.stderr)
+            route, runs = (self.read(p).splitlines()[-1] for p in logs)
+            self.assertRegex(route, r"\brrun\b.*\t.*\bplaced=%s\b" % want)
+            self.assertRegex(runs, r" wgate=\S+ placed=%s$" % want)
+            self.assertEqual(len(re.findall(r"\bplaced=", route)), 1, route)
 
     def test_a_push_lock_timeout_fails_the_attempt_and_never_pushes(self):
         from unittest import mock

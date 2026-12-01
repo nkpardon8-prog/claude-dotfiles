@@ -73,11 +73,11 @@ SYNC_NR = "36" if sys.platform == "darwin" else "162"
 
 
 def peak_of(line):
-    return re.search(r" peak_mb=(\S+) wgate=\S+$", line).group(1)
+    return re.search(r" peak_mb=(\S+) wgate=\S+ placed=\S+$", line).group(1)
 
 
 def wgate_of(line):
-    return re.search(r" wgate=(\S+)$", line).group(1)
+    return re.search(r" wgate=(\S+) placed=\S+$", line).group(1)
 
 
 def tar_of(members):
@@ -1310,7 +1310,7 @@ class RunnerTest(unittest.TestCase):
         r = self.run_runner(["/usr/bin/perl", "-e", DEMAND], env={"FAKE_BURN_CPU": "1"})
         self.assertEqual(r.rc, 0, r.err)
         self.assertIn("npm ci --no-audit --no-fund", " ".join(self.calls()))      # the prepare burned its 1.5 s
-        m = re.search(r" spred_s=\S+ cpu_s=([\d.]+) away_s=\S+ peak_mb=\S+ wgate=\S+$", self.runs_log()[-1])
+        m = re.search(r" spred_s=\S+ cpu_s=([\d.]+) away_s=\S+ peak_mb=\S+ wgate=\S+ placed=\S+$", self.runs_log()[-1])
         self.assertTrue(m, self.runs_log()[-1])
         self.assertGreaterEqual(float(m.group(1)), 0.5)
         self.assertLess(float(m.group(1)), 2.2)                                     # prepare excluded
@@ -1318,7 +1318,7 @@ class RunnerTest(unittest.TestCase):
         with open(os.path.join(self.root, "slots", "0"), "a") as lk:
             fcntl.flock(lk, fcntl.LOCK_EX)
             self.assertEqual(self.run_runner(["true"], wait_min=0.01).rc, 73)
-        self.assertRegex(self.runs_log()[-1], r"outcome=busy .* cpu_s=- away_s=- peak_mb=- wgate=\S+$")
+        self.assertRegex(self.runs_log()[-1], r"outcome=busy .* cpu_s=- away_s=- peak_mb=- wgate=\S+ placed=\S+$")
 
     def test_runs_log_peak_mb_of_the_command_only(self):
         """runs.log peak_mb: the command's largest process (getrusage children maxrss, checked against
@@ -2107,7 +2107,7 @@ class DetachedRuns(RunnerTest):
         own = [ln for ln in r.err.splitlines() if ln.startswith(self.nonce)]
         self.assertEqual(own, [self.nonce + " ATTACHED", self.nonce + " EXIT 5"])
         line = self.runs_log()[-1]
-        self.assertRegex(line, r"outcome=rc=5 .*\trun=%s owner=- cls=- wait_s=\d+\.\d exit_reason=fail setup=\S+ pred_s=\S+ client=\S+ pv=\S+ node=20 lock_s=\S+ slot_s=[\d.]+ spred_s=\S+ cpu_s=\S+ away_s=\S+ peak_mb=\S+ wgate=\S+$" % rid)
+        self.assertRegex(line, r"outcome=rc=5 .*\trun=%s owner=- cls=- wait_s=\d+\.\d exit_reason=fail setup=\S+ pred_s=\S+ client=\S+ pv=\S+ node=20 lock_s=\S+ slot_s=[\d.]+ spred_s=\S+ cpu_s=\S+ away_s=\S+ peak_mb=\S+ wgate=\S+ placed=\S+$" % rid)
         with open(os.path.join(self.root, "slots", "0")) as lk:
             fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)                      # slot released
         # the same run again after its end (another reattach): the rest from those offsets, then EXIT
@@ -2378,7 +2378,7 @@ class DetachedRuns(RunnerTest):
         p, rid, st, ts = self.start(["/usr/bin/perl", "-e", DEMAND])
         self.assertEqual(p.wait(60), 0, st["err"])
         self.until(lambda: "outcome=rc=0" in (self.runs_log() or [""])[-1], 15, "the run log")
-        m = re.search(r" cpu_s=([\d.]+) away_s=\S+ peak_mb=\S+ wgate=\S+$", self.runs_log()[-1])
+        m = re.search(r" cpu_s=([\d.]+) away_s=\S+ peak_mb=\S+ wgate=\S+ placed=\S+$", self.runs_log()[-1])
         self.assertTrue(m, self.runs_log()[-1])
         self.assertGreaterEqual(float(m.group(1)), 0.5)
 
@@ -2516,7 +2516,7 @@ class DetachedRuns(RunnerTest):
         line = self.runs_log()[-1]
         self.assertRegex(line, r"^\S+ repo=\S+ wt=\S+ sha=\S+ outcome=rc=0 prepare_s=\S+ cmd_s=\S+ "
                                r"argv=/bin/sh -c exit 0\trun=%s owner=session:abc-1 cls=heavy "
-                               r"wait_s=(\d+\.\d) exit_reason=pass setup=(warm|cold) pred_s=- client=- pv=- node=20 lock_s=\S+ slot_s=[\d.]+ spred_s=\S+ cpu_s=\S+ away_s=\S+ peak_mb=\S+ wgate=\S+$" % rid)
+                               r"wait_s=(\d+\.\d) exit_reason=pass setup=(warm|cold) pred_s=- client=- pv=- node=20 lock_s=\S+ slot_s=[\d.]+ spred_s=\S+ cpu_s=\S+ away_s=\S+ peak_mb=\S+ wgate=\S+ placed=\S+$" % rid)
         self.assertGreaterEqual(float(re.search(r"wait_s=(\S+)", line).group(1)), 2.5)
         # rd_pool's probe (perl, as on a worker): the command's evidence without the v2 fields
         import rd_pool
@@ -2546,14 +2546,42 @@ class DetachedRuns(RunnerTest):
         node missing / unparseable, or the run never took a slot."""
         r = self.run_runner(["/bin/sh", "-c", "node -v"])
         self.assertEqual((r.rc, r.out), (0, "v20.0.0\n"), r.err)
-        self.assertRegex(self.runs_log()[-1], r"\trun=.* pv=- node=20 lock_s=\S+ slot_s=[\d.]+ spred_s=\S+ cpu_s=\S+ away_s=\S+ peak_mb=\S+ wgate=\S+$")
+        self.assertRegex(self.runs_log()[-1], r"\trun=.* pv=- node=20 lock_s=\S+ slot_s=[\d.]+ spred_s=\S+ cpu_s=\S+ away_s=\S+ peak_mb=\S+ wgate=\S+ placed=\S+$")
         wfile(os.path.join(self.bin, "node"), "#!/bin/sh\necho not-a-version\n")
         r = self.run_runner(["/bin/sh", "-c", "exit 0"])
         self.assertEqual(r.rc, 0, r.err)
-        self.assertRegex(self.runs_log()[-1], r"exit_reason=pass .* node=- lock_s=\S+ slot_s=[\d.]+ spred_s=\S+ cpu_s=\S+ away_s=\S+ peak_mb=\S+ wgate=\S+$")
+        self.assertRegex(self.runs_log()[-1], r"exit_reason=pass .* node=- lock_s=\S+ slot_s=[\d.]+ spred_s=\S+ cpu_s=\S+ away_s=\S+ peak_mb=\S+ wgate=\S+ placed=\S+$")
         r = self.run_runner(["/bin/sh", "-c", "exit 0"], cls="BAD")         # refused before any slot
         self.assertEqual(r.rc, 65, r.err)
-        self.assertRegex(self.runs_log()[-1], r"exit_reason=refused .* node=- lock_s=\S+ slot_s=[\d.]+ spred_s=\S+ cpu_s=\S+ away_s=\S+ peak_mb=\S+ wgate=\S+$")
+        self.assertRegex(self.runs_log()[-1], r"exit_reason=refused .* node=- lock_s=\S+ slot_s=[\d.]+ spred_s=\S+ cpu_s=\S+ away_s=\S+ peak_mb=\S+ wgate=\S+ placed=-$")
+
+    def test_runs_log_placed_is_the_clients_placement_else_dash(self):
+        """placed= is the header's placement (forced: rrun --host / RRUN_HOST; routed: the pool chose), `-`
+        from a client that sends none; any other value is refused before a slot, like a bad cls."""
+        for want in ("forced", "routed"):
+            r = self.run_runner(["/bin/sh", "-c", "exit 0"], placed=want)
+            self.assertEqual(r.rc, 0, r.err)
+            self.assertRegex(self.runs_log()[-1], r"exit_reason=pass .* wgate=\S+ placed=%s$" % want)
+        r = self.run_runner(["/bin/sh", "-c", "exit 0"])                    # an older client: no field
+        self.assertEqual(r.rc, 0, r.err)
+        self.assertRegex(self.runs_log()[-1], r"exit_reason=pass .* wgate=\S+ placed=-$")
+        for bad in ("pinned", "forced routed", ["forced"]):
+            r = self.run_runner(["/bin/sh", "-c", "echo ran"], placed=bad)
+            self.assertEqual((r.rc, r.out), (65, ""), r.err)
+            self.assertIn("bad placed", r.err)
+            self.assertRegex(self.runs_log()[-1], r"exit_reason=refused .* placed=-$")   # never the raw value
+        r = self.run_runner(["/bin/sh", "-c", "echo ran"], placed=None)    # JSON null: refused too
+        self.assertEqual(r.rc, 65, r.err)
+        # refused by an earlier check (the sha): the later header fields were never validated, and none of
+        # them reaches the row raw - one line, `-` in their place
+        n = len(self.runs_log())
+        r = self.run_runner(["/bin/sh", "-c", "echo ran"], sha="bad", placed="forced\nx", job_cls="a b",
+                            client="zz z", pred_s="1\t2", spred_s="3 4", pool_version="5\n")
+        self.assertEqual((r.rc, r.out), (65, ""), r.err)
+        rows = self.runs_log()[n:]
+        self.assertEqual(len(rows), 1, rows)
+        self.assertRegex(rows[0], r"exit_reason=refused setup=- pred_s=- client=- pv=- .* spred_s=- .* placed=-$")
+        self.assertIn(" cls=- ", rows[0])
 
     def hung_node(self):
         """A fake node that hangs with descendants: its own pid and two children's go to files."""
@@ -2587,7 +2615,7 @@ class DetachedRuns(RunnerTest):
         r = self.run_runner(["/bin/sh", "-c", "echo ran"], env_extra={"RR_NODE_V_S": "1"})
         self.assertEqual((r.rc, r.out), (0, "ran\n"), r.err)
         self.assertLess(time.monotonic() - t0, 30)
-        self.assertRegex(self.runs_log()[-1], r"exit_reason=pass .* node=- lock_s=\S+ slot_s=[\d.]+ spred_s=\S+ cpu_s=\S+ away_s=\S+ peak_mb=\S+ wgate=\S+$")
+        self.assertRegex(self.runs_log()[-1], r"exit_reason=pass .* node=- lock_s=\S+ slot_s=[\d.]+ spred_s=\S+ cpu_s=\S+ away_s=\S+ peak_mb=\S+ wgate=\S+ placed=\S+$")
         self.assert_all_gone(pids)
 
     def test_a_signal_during_the_node_probe_leaves_nothing_behind(self):
@@ -2607,7 +2635,7 @@ class DetachedRuns(RunnerTest):
             self.skipTest("a node on the system PATH")
         r = self.run_runner(["/bin/sh", "-c", "echo ran"])
         self.assertEqual((r.rc, r.out), (0, "ran\n"), r.err)
-        self.assertRegex(self.runs_log()[-1], r"exit_reason=pass .* node=- lock_s=\S+ slot_s=[\d.]+ spred_s=\S+ cpu_s=\S+ away_s=\S+ peak_mb=\S+ wgate=\S+$")
+        self.assertRegex(self.runs_log()[-1], r"exit_reason=pass .* node=- lock_s=\S+ slot_s=[\d.]+ spred_s=\S+ cpu_s=\S+ away_s=\S+ peak_mb=\S+ wgate=\S+ placed=\S+$")
 
     def test_norun_only_from_the_runners_signed_record_else_gone(self):
         # no record of the run at all (never here, or its spool was swept): it may have run -> GONE

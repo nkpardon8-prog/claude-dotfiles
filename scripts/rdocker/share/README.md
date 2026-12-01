@@ -277,8 +277,13 @@ DATA under 20 started runs; DROP on a machine-failure rate over 2x the `--refere
 hp); INSUFFICIENT DATA when under 5 results were compared; DROP under 10 min/day net; KEEP-NARROW when
 some compared commands lose on their job values (the winners are named; move and failure losses count in
 the net only); else KEEP. The client's own worktree-lane wait (`lock_s`) is left out on both sides. An
-empty or reversed window is refused. It warns that forced runs (`rrun --host W`) cannot be told apart
-from routed ones: neither log marks a forced placement yet.
+empty or reversed window is refused. Forced runs (runs.log `placed=forced`: `rrun --host W` / `RRUN_HOST`, a
+person or agent chose the worker) are left out of the failure rates, the comparisons (on W and on the other
+workers), the run ratio, the net and the verdict, and listed on a `forced runs (not judged)` line with W's
+count and minutes; they still count as held slots when it asks whether another worker was free, but their
+run times train no contention curve and a forced route.log line never joins a routed runs.log row. Rows with
+no placement (`placed=-` or no field: a client from before the field) may hide forced runs: it warns with
+their count while any are in the window.
 
 ```sh
 python3 ~/.claude-dotfiles/scripts/rdocker/share/rd-measure.py --since "2026-11-21 22:30" --until "2026-11-22 08:30"

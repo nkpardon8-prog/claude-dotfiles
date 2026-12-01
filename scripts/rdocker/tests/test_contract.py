@@ -412,13 +412,13 @@ class Version(unittest.TestCase):
             self.assertEqual(f.read().strip(), str(rd_common.POOL_VERSION))
         with open(os.path.join(t.home, "rr", "log", "runs.log")) as f:
             log = f.read()
-        self.assertRegex(log, r" pv=%d node=(\d+|-) lock_s=[\d.]+ slot_s=[\d.]+ spred_s=\S+ cpu_s=\S+ away_s=\S+ peak_mb=\S+ wgate=\S+\n" % rd_common.POOL_VERSION)
+        self.assertRegex(log, r" pv=%d node=(\d+|-) lock_s=[\d.]+ slot_s=[\d.]+ spred_s=\S+ cpu_s=\S+ away_s=\S+ peak_mb=\S+ wgate=\S+ placed=\S+\n" % rd_common.POOL_VERSION)
         self.assertRegex(log, r" setup=warm pred_s=\S+ client=\S+ pv=")
         route = os.path.join(t.home, ".local", "state", "rdocker", "route.log")
         with open(route) as f:
             last = f.read().strip().splitlines()[-1]
         self.assertRegex(last, r"\tlock_s=[\d.]+ cache_s=[\d.]+ plan_s=[\d.]+ push_s=[\d.]+ overlay_s=[\d.]+ slot_s=[\d.]+ (qpred_s=[\d.]+ )?remote_s=[\d.]+ "
-                               r"start_s=[\d.]+ client=")
+                               r"start_s=[\d.]+ placed=routed client=")
         import rd_warm
         self.assertEqual(os.path.realpath(rd_warm.parse_route([last.replace(last[:19], time.strftime(
             "%Y-%m-%d %H:%M:%S"))], 0)[0][1]), os.path.realpath(t.wt))   # the cwd, without the timings

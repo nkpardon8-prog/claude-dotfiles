@@ -31,9 +31,10 @@ def stamp(t, utc=False):
 
 
 def line(end, out="rc=0", prep=1.0, cmd=10.0, argv="npx tsc --noEmit", repo="dentall.1", run="r1", owner="session:a",
-         cls="normal", slot=0.0, utc=False):
-    return "%s repo=%s wt=w1 sha=s1 outcome=%s prepare_s=%s cmd_s=%s argv=%s\trun=%s owner=%s cls=%s slot_s=%s lock_s=0\n" % (
-        stamp(end, utc), repo, out, prep, cmd, argv, run, owner, cls, slot)
+         cls="normal", slot=0.0, utc=False, placed=None):
+    """One runs.log line; placed=None: a row from before the placement field (no `placed=`)."""
+    return "%s repo=%s wt=w1 sha=s1 outcome=%s prepare_s=%s cmd_s=%s argv=%s\trun=%s owner=%s cls=%s slot_s=%s lock_s=0%s\n" % (
+        stamp(end, utc), repo, out, prep, cmd, argv, run, owner, cls, slot, "" if placed is None else " placed=" + placed)
 
 
 def rows(text, w="hp"):
@@ -184,6 +185,19 @@ class Contention(unittest.TestCase):
             self.assertEqual(c["curve"][n][0], k)
             self.assertAlmostEqual(c["curve"][n][1], r)
         self.assertEqual(c["knee"], [2, 6])
+
+    def test_the_worker_value_curve_takes_no_forced_run_times(self):
+        """--worker-value (skip_forced): a forced run (rrun --host) still holds its slot, but its run time is
+        no sample of the router's traffic - the same overlap run forced gives no curve; the warms around it
+        still make the busy levels of every other run."""
+        fleet = {"machines": [{"name": "hp", "roles": ["worker"], "max_slots": 6}]}
+        forced = overlap_fixture().replace("lock_s=0\n", "lock_s=0 placed=forced\n")
+        self.assertEqual(m.contention(rows(forced), T0, T0 + 40000, fleet)["hp"]["curve"], m.contention(
+            rows(overlap_fixture()), T0, T0 + 40000, fleet)["hp"]["curve"])         # the plain report: all rows
+        self.assertNotIn("hp", m.contention(rows(forced), T0, T0 + 40000, fleet, skip_forced=True))
+        mixed = forced + "".join(line(T0 + 50000 + 1000 * i, cmd=60.0, prep=0.0, run="r%d" % i, placed="routed")
+                                 for i in range(5))
+        self.assertEqual(m.contention(rows(mixed), T0, T0 + 60000, fleet, skip_forced=True)["hp"]["curve"], {1: [5, 1.0]})
 
     def test_old_rows_and_new_fields_both_parse(self):
         old = rows(line(T0))[0]
@@ -505,12 +519,54 @@ class WorkerValueHonesty(unittest.TestCase):
         self.assertAlmostEqual(res["net_s"], 20 * (10.0 - 5.0))
         self.assertNotIn("machine-failure", res["why"])
 
-    def test_the_report_warns_that_forced_runs_cannot_be_told_apart(self):
-        res = wv({"tv": line(T0, run="t1"), "hp": self.hp_tsc()})
+    def report(self, res):
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             m.print_worker_value(res, ["a", "b"])
-        self.assertIn("WARNING: forced runs (rrun --host tv) cannot be told apart", buf.getvalue())
+        return buf.getvalue()
+
+    def test_a_forced_route_line_never_lends_its_wall_to_a_routed_run(self):
+        """route.log and runs.log both carry placed=: a forced rrun's wall never joins a routed row (same
+        worker, pred_s and end), and a line or row without the field still joins as before."""
+        row = lambda placed: rows(line(T0, run="t1", placed=placed), "tv")  # noqa: E731
+        forced = route_line(T0 + 2, wall=45.0, host="tv").replace("\n", " placed=forced\n")
+        for rl, placed, joins in ((forced, "routed", False), (forced, "forced", True), (forced, None, True),
+                                  (route_line(T0 + 2, wall=45.0, host="tv"), "routed", True)):
+            route = m.parse_route(rl, "this-mac")
+            runs = row(placed)
+            m.join(route, runs)
+            self.assertEqual(route[0]["row"] is not None, joins, (rl, placed))
+
+    def test_the_report_warns_only_about_rows_of_unknown_placement(self):
+        """Rows from before runs.log `placed=` (an older client: `-` or no field) may be forced runs: the
+        warning stays, with their count. A window of placed rows only has nothing to warn about."""
+        res = wv({"tv": line(T0, run="t1") + line(T0 + 100, run="t2", placed="-"), "hp": self.hp_tsc()})
+        self.assertIn("WARNING: 5 rows (2 on tv) have no placement (logged before runs.log placed=): forced runs "
+                      "(rrun --host tv) among them cannot be told apart", self.report(res))
+        routed = "".join(line(T0 - 3000 + 100 * i, run="h%d" % i, placed="routed") for i in range(3))
+        res = wv({"tv": line(T0, run="t1", placed="routed") + warm(T0 + 50, 30), "hp": routed})
+        self.assertNotIn("cannot be told apart", self.report(res))       # a warm (rd_warm) sends no placement
+
+    def test_forced_runs_are_listed_but_never_judged(self):
+        """placed=forced rows (rrun --host W / RRUN_HOST: someone chose the worker, not the router) are out of
+        the verdict, the failure rates, the net and the comparisons - on W and on its comparators - but listed
+        with their count and minutes. Counted, tv's forced failures would be a 20 % failure rate (DROP) and
+        hp's forced 1 s runs would make hp's p50 1 s (tv's routed runs a loss)."""
+        tv = "".join(line(T0 + 100 * i, prep=0.0, cmd=5.0, run="t%d" % i, placed="routed") for i in range(20))
+        tv += "".join(line(T0 + 3000 + 100 * i, out="lost rc=143", prep=2.0, cmd=30.0, slot=5.0, run="f%d" % i,
+                           placed="forced") for i in range(5))
+        hp = "".join(line(T0 - 3000 + 100 * i, prep=0.0, cmd=10.0, run="h%d" % i, placed="routed") for i in range(3))
+        hp += "".join(line(T0 - 2000 + 100 * i, prep=0.0, cmd=1.0, run="hf%d" % i, placed="forced") for i in range(4))
+        res = wv({"tv": tv, "hp": hp})
+        self.assertEqual(res["forced"], {"n": 5, "s": 5 * 37.0, "other_n": 4})
+        self.assertEqual((res["outcomes"]["started"], res["outcomes"]["machine"]), (20, 0))
+        self.assertEqual(res["machine_rate"]["tv"], {"attempts": 20, "machine": 0, "rate": 0.0})
+        self.assertEqual(res["machine_rate"]["hp"]["attempts"], 3)
+        self.assertAlmostEqual(res["net_s"], 20 * (10.0 - 5.0))
+        self.assertEqual(res["verdict"], "KEEP")
+        out = self.report(res)
+        self.assertIn("forced runs (not judged; rrun --host / RRUN_HOST): 5 on tv (3m 05s), 4 on the other workers", out)
+        self.assertNotIn("cannot be told apart", out)
 
     def test_no_compared_job_is_insufficient_data_not_drop(self):
         tv = "".join(line(T0 + 100 * i, prep=0.0, cmd=5.0, argv="npm run only-here", run="t%d" % i) for i in range(20))

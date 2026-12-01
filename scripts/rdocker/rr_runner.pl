@@ -37,7 +37,9 @@
 #   client spent before this attempt (worktree lock, other workers); job_cls: the job class (runs.log).
 #   pred_s / client / pool_version (optional, runs.log; pool_version also raises $ROOT/pool_version):
 #   the client's predicted command seconds, its code sha, its pool version; spred_s (optional, runs.log):
-#   its setup estimate before the overrun correction (rd_pool.setup_base). warm: a background
+#   its setup estimate before the overrun correction (rd_pool.setup_base); placed (optional, runs.log;
+#   anything else refused): forced = the user pinned this worker (rrun --host / RRUN_HOST), routed = the
+#   pool placed it. warm: a background
 #   prepare (rd_warm) that never sends GO: nice 19 + idle I/O class, runs.log outcome `warm`.
 #   then tar_len bytes of an overlay tar (dirty/untracked/env files)
 #   then the laptop stream: "." = heartbeat (alive); "INT\n" = forward SIGINT ("INT 1\n": the client's
@@ -412,6 +414,7 @@ sub read_header {
     delete $h{pool_version} if defined $h{pool_version} && $h{pool_version} !~ /^\d{1,6}$/;
     delete $h{lock_s} if defined $h{lock_s} && $h{lock_s} !~ /^\d{1,7}(\.\d+)?$/;    # runs.log lock_s (C0)
     delete $h{spred_s} if defined $h{spred_s} && $h{spred_s} !~ /^\d{1,7}(\.\d+)?$/;  # runs.log spred_s
+    fail("bad placed", 65) if exists $h{placed} && (ref $h{placed} || ($h{placed} // '') !~ /^(forced|routed)\z/);
     check_policy($h{repo_policy}) if defined $h{repo_policy};
     fail("bad pg_lane", 65) if $h{pg_lane} && !defined $h{repo_policy};
     $h{tar_len} //= 0;
@@ -2572,7 +2575,9 @@ sub finish {
 # Then "peak_mb=<MB|->": the command's largest process (peak_end), `-` when not measured. Then
 # "wgate=full|spare|gap|heavy|mem|cap|-": what the slot wait last waited on (take_slot): every slot held,
 # no spare room (load / free memory), the spare growth gap, no heavy slot, need_gb not free, slots.cap /
-# conc_max; `-` when it never waited.
+# conc_max; `-` when it never waited. Then "placed=forced|routed|-": header placed - forced = the
+# user pinned the worker (rrun --host / RRUN_HOST: rd-measure --worker-value leaves it out of its verdict),
+# routed = the pool chose it, `-` from a client that sends none.
 # Truthful labels (2026-11-11; every reader - rd_pool's PROBE, rd-doctor, rd-steward, the reporter -
 # accepts them): before GO, a client that left is `abandoned-setup` (it gave up or was killed during
 # the prepare or the slot wait), or `moved` when it said MOVE first (a deliberate re-plan elsewhere);
@@ -2608,17 +2613,25 @@ sub exit_reason {
     return 'abandoned-setup' if $rc == 130 || $lost || $intr;    # (moved: only ever with 73, moved_out)
     'fail';    # deps-failed, runner error
 }
+# A header value for the runs.log row, or `-`: a refusal (an earlier check failed) logs a header whose
+# later fields were never validated - a space, tab or newline there would break the row for every parser.
+sub logv {
+    my ($k, $re) = @_;
+    my $v = $h{$k};
+    defined $v && !ref $v && $v =~ $re ? $v : '-';
+}
 sub log_fields {
     my ($rc, $now) = @_;
     my $slot_wait = defined $t_wait0 ? ($t_slot // $now) - $t_wait0 : 0;
     (my $owner = $owner_id // '-') =~ tr/ \t/__/;
     my $setup = $setup_kind // (defined $t_ready ? 'warm' : '-');
     my $lock_s = defined $h{lock_s} ? sprintf('%.1f', $h{lock_s}) : '-';
-    sprintf "\trun=%s owner=%s cls=%s wait_s=%.1f exit_reason=%s setup=%s pred_s=%s client=%s pv=%s node=%s lock_s=%s slot_s=%.1f spred_s=%s cpu_s=%s away_s=%s peak_mb=%s wgate=%s",
-        $run_id // '-', $owner, $h{job_cls} // $h{cls} // '-', num_or($h{waited_s}, 0) + $slot_wait,
-        exit_reason($rc), $setup, $h{pred_s} // '-', $h{client} // '-', $h{pool_version} // '-', $node_major // '-',
-        $lock_s, $slot_wait, $h{spred_s} // '-', defined $cpu_s ? sprintf('%.1f', $cpu_s) : '-',
-        defined $away ? sprintf('%.1f', $away) : '-', $peak_mb // '-', $wgate // '-';
+    sprintf "\trun=%s owner=%s cls=%s wait_s=%.1f exit_reason=%s setup=%s pred_s=%s client=%s pv=%s node=%s lock_s=%s slot_s=%.1f spred_s=%s cpu_s=%s away_s=%s peak_mb=%s wgate=%s placed=%s",
+        $run_id // '-', $owner, defined $h{job_cls} ? logv('job_cls', qr/^[a-z]+\z/) : logv('cls', qr/^[a-z]+\z/),
+        num_or($h{waited_s}, 0) + $slot_wait, exit_reason($rc), $setup, logv('pred_s', qr/^\d{1,7}(\.\d+)?\z/),
+        logv('client', qr/^[0-9a-f]{7,40}\z/), logv('pool_version', qr/^\d{1,6}\z/), $node_major // '-',
+        $lock_s, $slot_wait, logv('spred_s', qr/^\d{1,7}(\.\d+)?\z/), defined $cpu_s ? sprintf('%.1f', $cpu_s) : '-',
+        defined $away ? sprintf('%.1f', $away) : '-', $peak_mb // '-', $wgate // '-', logv('placed', qr/^(forced|routed)\z/);
 }
 
 # Version guarantee (layer 2): $ROOT/pool_version holds the highest pool_version any client that ran

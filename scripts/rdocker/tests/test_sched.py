@@ -1380,15 +1380,17 @@ class HedgeUnit(unittest.TestCase):
 
     def test_a_hedge_on_worktree_lane_1_uses_lane_1s_namespace(self):
         hg = self.hedge()
-        seen = []
+        seen, placed = [], []
 
-        def fake_attempt(h, wt, argv, *a):
+        def fake_attempt(h, wt, argv, *a, **kw):
             seen.append(a[-1].wt12)                                       # the duplicate's Lane
+            placed.append(kw.get("placed"))
             return "busy", "x"
         with mock.patch.dict(rd_run.WT, {"held": {1: -1}}), mock.patch.object(rd_run, "attempt", fake_attempt):
             hg.run_dup(fake_host("fast", 10))
         want = rd_run.lane_mirror_id("0" * 12, 1, 0)                      # worktree lane 1, process lane 0
         self.assertEqual(seen, [want])
+        self.assertEqual(placed, ["routed"])                              # the duplicate logs the job's placement
         self.assertNotEqual(want, "0" * 12)
         self.assertNotIn(want, [rd_run.lane_mirror_id("0" * 12, 0, n) for n in range(8)])   # never lane 0's
 
