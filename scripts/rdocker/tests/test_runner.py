@@ -810,12 +810,12 @@ class RunnerTest(unittest.TestCase):
         wfile(os.path.join(proc, "meminfo"), "MemTotal: 16000000 kB\nMemAvailable: 8000000 kB\n")
         return dict(RR_OS="linux", RR_PROC=proc)
 
-    def ran(self, argv, threads=16, files=None, **kw):
-        """Run argv on a `threads`-CPU worker (overlay `files`) -> (the argv the fake npx/npm got,
-        the stdout, the runs.log line)."""
+    def ran(self, argv, threads=16, files=None, env_more=None, **kw):
+        """Run argv on a `threads`-CPU worker (overlay `files`, extra runner env `env_more`) -> (the argv the
+        fake npx/npm got, the stdout, the runs.log line)."""
         tar = tar_of([(n, c.encode()) for n, c in (files or {}).items()])
         open(self.log, "w").close()
-        r = self.run_runner(argv, tar=tar, env_extra=self.cpus(threads), **kw)
+        r = self.run_runner(argv, tar=tar, env_extra=dict(self.cpus(threads), **(env_more or {})), **kw)
         self.assertEqual(r.rc, 0, r.err)
         tool = os.path.basename(argv[0])
         got = [c for c in self.calls() if c.startswith(tool + " ") and not re.match(r"(npm (ci|install)|npx prisma)\b", c)]
@@ -854,6 +854,55 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(self.run_runner(["true"], slots=8, conc_max=3, wait_min=0.02).rc, 73)
         self.assertEqual(wgate_of(self.runs_log()[-1]), "cap")
         self.assertEqual(self.run_runner(["true"], slots=8, conc_max=4).rc, 0)
+
+    def test_cpu_share_takes_the_threads_free_when_the_job_starts(self):
+        """trialvm (20 threads, 14 slots): the floor share is 1, but a lone job on an idle worker gets the free
+        threads (20 - load 1.2). Running peers' recorded shares and the load both count; peers still preparing
+        split the free threads with us; never under the floor, never over the share level's cores."""
+        slots_dir = os.path.join(self.root, "slots")
+        loadavg = os.path.join(self.d, "proc", "loadavg")
+
+        def share(load, held=(), level=None, planning=False):
+            os.makedirs(os.path.dirname(loadavg), exist_ok=True)
+            wfile(loadavg, "%s 1.00 1.00 2/800 123\n" % load)
+            os.makedirs(slots_dir, exist_ok=True)
+            hs = []
+            if planning:                                 # another job is sizing itself right now
+                h = open(os.path.join(slots_dir, ".cpu_lock"), "a")
+                fcntl.flock(h, fcntl.LOCK_EX)
+                hs.append(h)
+            for i, rec in held:
+                h = open(os.path.join(slots_dir, str(i)), "a")
+                fcntl.flock(h, fcntl.LOCK_EX)
+                hs.append(h)
+                if rec is not None:
+                    wfile(os.path.join(slots_dir, "%d.cpu" % i), "%s\n" % rec)
+            try:
+                cmd, _, line = self.ran(["npx", "vitest", "run"], threads=20, slots=14,
+                                        env_more={"RR_SHARE_FILE": self.share(level)["RR_SHARE_FILE"]})
+            finally:
+                for h in hs:
+                    h.close()
+            m = re.search(r"--maxWorkers=(\d+)$", cmd)
+            self.assertEqual(bool(m), "[cpu_share=" in line, line)
+            return int(m.group(1)) if m else None
+
+        self.assertEqual(share("1.20"), 18)                        # idle: the free threads, not 20 / 14 = 1
+        self.assertEqual(share("19.50"), 1)                        # busy machine: the floor share
+        self.assertEqual(share("0.00", held=[(0, 10), (1, None)]), 5)   # (20 - 10) split with the peer preparing
+        self.assertEqual(share("0.00", held=[(0, 12), (1, 12)]), 1)     # the threads are promised: the floor
+        self.assertEqual(share("0.00", held=[(0, "x")]), 10)       # a garbled record = a peer preparing
+        self.assertEqual(share("0.00", level="cpu=50"), 10)        # never past the share level's cores
+        self.assertEqual(share("1.20", planning=True), 1)          # a peer still planning (2 s at most): the floor
+        # all 20 free: the tool's own default already uses them (no flag); a freed slot's old record is no peer
+        wfile(os.path.join(slots_dir, "5.cpu"), "20\n")
+        self.assertIsNone(share("0.00"))
+        # what the job was given is on record for the next one; a command we do not size records the floor
+        with open(os.path.join(slots_dir, "0.cpu")) as f:
+            self.assertEqual(f.read(), "20\n")
+        self.ran(["npx", "tsc", "--noEmit"], threads=20, slots=14)
+        with open(os.path.join(slots_dir, "0.cpu")) as f:
+            self.assertEqual(f.read(), "1\n")
 
 
     def test_vitest_gets_max_workers_after_run_unless_the_caller_chose(self):

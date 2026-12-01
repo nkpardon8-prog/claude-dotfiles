@@ -19,7 +19,7 @@
 #   the client's probe can race another client); outputs: repo-relative build output paths,
 #   deleted from the mirror before the command runs (git clean keeps ignored files) so a stale
 #   dist never copies back. $ROOT/slots.cap (written by rd-tune) caps `slots`; a vitest/jest job gets
-#   max(1, threads / slots) workers (fair_share).
+#   the threads free when it starts, at least max(1, cores / slots) (cpu_share, fair_share).
 #   owner: who asked (the client's agent session id or parent pid, its /line window name, its host):
 #   written to $ROOT/slots/<i>.own beside <i>.who (a separate file, so the 4-field .who parsers in
 #   rd_janitor / rd-tune / the reporter stay as they are), shown in our process title and given to
@@ -257,6 +257,7 @@ sub main {
     return 128 + 15 if $lost;
     fail("interrupted before the command started", 130) if $intr;
     my $argv = fair_share($h{argv}, \%env, $cwd);    # the spawned argv; $h{argv} stays as requested
+    cpu_record();
     policy_final(\%env) if $h{repo_policy};
     $t_ready = time;
     await_go();
@@ -694,20 +695,25 @@ sub proc_readings {
     my $mi = slurp("$p/meminfo");
     my ($av) = $mi =~ /^MemAvailable:\s*(\d+)/m;
     my ($tot) = $mi =~ /^MemTotal:\s*(\d+)/m;
-    my ($load) = slurp("$p/loadavg") =~ /^([\d.]+)/;
     my $ncpu = () = slurp("$p/cpuinfo") =~ /^processor\s*:/mg;
-    return (($tot && defined $av) ? int($av * 100 / $tot) : undef, $load, $ncpu);
+    return (($tot && defined $av) ? int($av * 100 / $tot) : undef, $ncpu);
+}
+# The 1-min load average (spare_room, cpu_share); undef when unreadable.
+sub load1 {
+    my $t = $OS eq 'linux' ? slurp((test_env('RR_PROC') // '/proc') . "/loadavg") : sysctl_n('vm.loadavg');
+    my ($l) = $t =~ ($OS eq 'linux' ? qr/^([\d.]+)/ : qr/([\d.]+)/);
+    $l;
 }
 sub spare_room {
     my $min = $h{spare_min_free_pct} // 25;
     my $max = $h{spare_max_load} // 1.5;
-    my ($free, $load, $ncpu);
-    if ($OS eq 'linux') { ($free, $load, $ncpu) = proc_readings() }
+    my ($free, $ncpu);
+    if ($OS eq 'linux') { ($free, $ncpu) = proc_readings() }
     else {
         ($free) = sysctl_n('kern.memorystatus_level') =~ /^(\d+)/;
-        ($load) = sysctl_n('vm.loadavg') =~ /([\d.]+)/;
         ($ncpu) = sysctl_n('hw.ncpu') =~ /^(\d+)/;
     }
+    my $load = load1();
     return 0 unless defined $free && defined $load && $ncpu;
     return $free >= $min && $load / $ncpu <= $max;
 }
@@ -757,11 +763,18 @@ sub node_heap {
 # ----------------------------------------------------------------------------- cpu share
 # vitest and jest start about one worker per logical CPU, so N jobs on one worker run ~N x threads
 # workers (nickmbp: load 44 with 3 jobs), and the pool's overload hold-off then parks the worker.
-# Each test job gets share = max(1, floor(cores / slots)); cores = the threads the share level lets the
-# jobs use (share_caps: all of them without a switch), slots = the header's `slots` (fleet max_slots) as
-# the level allows them, lowered by slots.cap. So the jobs together keep about `cores` busy: medium on
-# an 18-thread Mac = 4 jobs x 2 = 9 of 18 (the same as before for some/max). Applied to the argv the runner
-# spawns, never the header's: the laptop's cache key and shard split use the requested argv.
+# cores = the threads the share level lets the jobs use (share_caps: all of them without a switch); slots =
+# the header's `slots` (fleet max_slots) as the level allows them, lowered by slots.cap and conc_max; the
+# floor share = max(1, floor(cores / slots)) (every slot busy: medium on an 18-thread Mac = 4 x 2 = 9 of 18).
+# A test job gets the threads free when it starts, split with the jobs here that have not started yet:
+#   share = floor(min(cores - peers' shares, threads - load1) / (1 + peers not started)), within [floor, cores]
+# Peers = the other held slots: each started job records the share it was given in slots/<i>.cpu (the floor
+# when nothing was capped); a held slot without one is still preparing. Both terms: load1 lags a burst by a
+# minute (nickmbp: load 44 with 3 jobs), the recorded shares do not; load1 sees the owner's own work and
+# uncapped commands. An unreadable load1 = the floor share. So a lone job on an idle 20-thread worker gets
+# 18-20, a burst of 3 splits the free threads evenly, and a job arriving after them gets the floor.
+# Applied to the argv the runner spawns, never the header's: the laptop's cache key and shard split use
+# the requested argv.
 #   `vitest run ...`  -> --maxWorkers=<share> right after `run` (vitest 3-5; the CLI value still
 #                        yields to fileParallelism:false / poolOptions limits in the config)
 #   `jest ...`        -> --maxWorkers=<share> right after `jest`
@@ -770,7 +783,7 @@ sub node_heap {
 # Never when the caller chose already (a worker/pool flag, one of those env vars), when a vitest/jest
 # config in the cwd names a worker limit (the env vars override even fileParallelism:false, and a
 # raised deliberate limit - sequential DB tests - is worse than oversubscribing), or when
-# share >= threads (one slot: the default already fits). Jest has no env knob: an npm script that
+# share >= threads (the tool's default already fits). Jest has no env knob: an npm script that
 # runs jest stays uncapped.
 
 sub logical_cpus {
@@ -783,15 +796,78 @@ sub logical_cpus {
     $n || undef;
 }
 
-# -> the per-job worker count, or undef when there is nothing to cap
-sub cpu_share {
+# -> {threads, floor, share} for this run (computed once, when its command is about to start), or undef
+# when the thread count cannot be read
+my $plan;
+sub cpu_plan {
+    return $plan if $plan;
     my $threads = logical_cpus() // return undef;
     my $c = $caps // caps_of(share_now());
+    my $cores = $c->{cores} // $threads;
     my $n = $c->{slots} || 1;
     my $cap = min_defined(slots_cap(), conc_max());
     $n = $cap if defined $cap && $cap >= 1 && $cap < $n;
-    my $share = int(($c->{cores} // $threads) / $n) || 1;
-    $share < $threads ? $share : undef;
+    my $floor = int($cores / $n) || 1;
+    my $share = $floor;
+    my $load = load1();
+    if (defined $load && $load =~ /^\d+(?:\.\d+)?$/ && cpu_lock()) {
+        my ($held, $waiting) = peer_shares($threads);
+        my $free = min_defined($cores - $held, $threads - $load);
+        $share = int($free / (1 + $waiting));
+        $share = $floor if $share < $floor;
+        $share = $cores if $share > $cores;
+    }
+    $plan = { threads => $threads, floor => $floor, share => $share };
+}
+# -> the per-job worker count, or undef when there is nothing to cap (the share is all the threads)
+sub cpu_share {
+    my $p = cpu_plan() // return undef;
+    $p->{share} < $p->{threads} ? $p->{share} : undef;
+}
+# Plans are made one at a time, each held until its share is recorded (cpu_record): two jobs starting together
+# would each see the other preparing, or not yet there, and both take the free threads. A previous holder's
+# record read before take_slot removes it only stands in for a peer that plans after us and sees our record.
+# Never waited for unbounded (tested code can hold the file): up to 2 s, then the floor share.
+my $cpu_lock_fh;
+sub cpu_lock {
+    my $lf = "$ROOT/slots/.cpu_lock";
+    unlink $lf if -l $lf;
+    sysopen(my $fh, $lf, O_RDWR | O_CREAT | O_NOFOLLOW, 0600) or return 0;
+    my $until = time + 2;
+    until (flock($fh, LOCK_EX | LOCK_NB)) {
+        return 0 unless $!{EWOULDBLOCK} || $!{EAGAIN};
+        return 0 if time >= $until;
+        sleep(0.05);
+    }
+    $cpu_lock_fh = $fh;
+}
+my $cpu_sized;    # fair_share sized this test job: capped at the share, or left at a default that fits it
+# The other held slots (0 .. header slots - 1, ours left out): -> (sum of their recorded shares, each at most
+# the threads; how many have none yet). A record is trusted only while its slot is held: take_slot removes a
+# freed slot's old one before anything else.
+sub peer_shares {
+    my ($threads) = @_;
+    my $dir = "$ROOT/slots";
+    my ($mine) = ($who // '') =~ m{/(\d+)\.who$};
+    my ($sum, $waiting) = (0, 0);
+    for my $i (0 .. header_slots() - 1) {
+        next if defined $mine && $i == $mine;
+        next unless slot_held("$dir/$i");
+        my ($t) = small_read("$dir/$i.cpu", 16);
+        if ($t =~ /^(\d{1,4})\s*$/ && $1 >= 1) { $sum += $1 > $threads ? $threads : $1 }
+        else { $waiting++ }
+    }
+    ($sum, $waiting);
+}
+# Record the threads this run's command was given (its share when fair_share sized it, else the floor share)
+# for the jobs that start after it (peer_shares). Best effort: unwritable = they count us as not started.
+sub cpu_record {
+    my $p = cpu_plan() or return;
+    return unless $who;
+    my $f = $who =~ s/\.who$/.cpu/r;
+    eval { write_file($f, ($cpu_sized ? $p->{share} : $p->{floor}) . "\n") };
+    close $cpu_lock_fh if $cpu_lock_fh;
+    undef $cpu_lock_fh;
 }
 
 # A flag (before any `--`) by which the caller picked the parallelism: vitest/jest worker counts,
@@ -875,7 +951,8 @@ sub npm_vitest {
 sub fair_share {
     my ($argv, $env, $cwd) = @_;
     return $argv if grep { defined $env->{$_} } @VITEST_ENV;
-    my $share = cpu_share() // return $argv;
+    cpu_plan() // return $argv;
+    my $share = cpu_share();    # undef: the tool's default already fits the share
     my @a = @$argv;
     my ($end) = grep { $a[$_] eq '--' } 0 .. $#a;
     $end //= scalar @a;
@@ -883,6 +960,8 @@ sub fair_share {
     if (defined $v) {
         my @rest = @a[$v + 2 .. $#a];
         return $argv if chose_workers(@rest) || config_limits($cwd, 'vitest', @rest);
+        $cpu_sized = 1;
+        return $argv unless defined $share;
         $cpu_note = "cpu_share=$share --maxWorkers";
         return [ @a[0 .. $v + 1], "--maxWorkers=$share", @rest ];
     }
@@ -890,6 +969,8 @@ sub fair_share {
     if (defined $j) {
         my @rest = @a[$j + 1 .. $#a];
         return $argv if chose_workers(@rest) || config_limits($cwd, 'jest', @rest);
+        $cpu_sized = 1;
+        return $argv unless defined $share;
         $cpu_note = "cpu_share=$share --maxWorkers";
         return [ @a[0 .. $j], "--maxWorkers=$share", @rest ];
     }
@@ -897,6 +978,8 @@ sub fair_share {
         my ($script, $extra) = npm_vitest($cwd, @a[1 .. $#a]) or return $argv;
         return $argv if chose_workers(@$script) || chose_workers(@$extra)
             || config_limits($cwd, 'vitest', @$script, @$extra);
+        $cpu_sized = 1;
+        return $argv unless defined $share;
         $env->{$_} = $share for @VITEST_ENV;
         $cpu_note = "cpu_share=$share env";
     }
@@ -1175,6 +1258,7 @@ sub take_slot {
                 # names our mirror (<repo_slug>-<wt12>): the janitor's disk-pressure eviction then
                 # spares that mirror only, not every mirror of the repo (format: rd_janitor ~/rr).
                 utime(undef, undef, $fh);
+                unlink "$dir/$i.cpu";    # the last holder's share (peer_shares): not ours
                 ($lock_fh, $who, $slot_t) = ($fh, "$dir/$i.who", int(time));
                 write_slot_files();
                 leave_waiters();

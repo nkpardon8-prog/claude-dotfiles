@@ -84,6 +84,38 @@ class Emitted(test_run.RunBase):
         fcntl.flock(fd, fcntl.LOCK_EX)
         self.addCleanup(os.close, fd)
 
+    def test_a_script_git_ignores_is_named_never_a_missing_interpreter(self):
+        """`bash tmp/x.sh` where git ignores tmp/: rrun never sends the script, so the worker's bash exits 127
+        ("No such file"). That is the command's own failure naming the script and the fix, never "`bash` was
+        not found on the worker" (infra, against the worker)."""
+        test_run.wfile(os.path.join(self.wt, ".gitignore"), "node_modules\n.env*\nignored.txt\ntmp/\n")
+        test_run.wfile(os.path.join(self.wt, "tmp", "x.sh"), "echo hi\n")
+        test_run.wfile(os.path.join(self.wt, "tmp", "y.py"), "print('hi')\n")
+        for argv in (["bash", "tmp/x.sh"], ["bash", "-e", "tmp/x.sh"]):
+            r = self.rrun(*argv)
+            line = self.check(r, r.returncode if argv[1] == "-e" else 127, "fail")   # bash 3.2 -e: exit 1
+            self.assertIn("`tmp/x.sh` was not sent to mini: git ignores it here (rrun sends only tracked and "
+                          "untracked-not-ignored files)", line)
+            self.assertIn("move it to a path git does not ignore", line)
+            self.assertNotIn("was not found", line)
+        # another interpreter fails with its own code; the worker's text names the script
+        line = self.check(self.rrun("python3", "tmp/y.py"), 2, "fail")
+        self.assertIn("`tmp/y.py` was not sent to mini: git ignores it here", line)
+        # not here either: a wrong path, said so
+        line = self.check(self.rrun("bash", "nope.sh"), 127, "fail")
+        self.assertIn("`nope.sh` was not sent to mini: it does not exist in this worktree", line)
+        # a script git does not ignore is sent and runs; inline code is never taken for a script
+        test_run.wfile(os.path.join(self.wt, "run.sh"), "echo hi\n")
+        r = self.rrun("bash", "run.sh")
+        self.assertEqual((r.returncode, r.stdout), (0, "hi\n"), r.stderr)
+        line = self.check(self.rrun("bash", "-c", "exit 127"), 127, "infra")
+        self.assertIn("`bash` was not found on mini", line)
+        # a 127 with no word of the script (the interpreter itself missing there) never blames the script
+        wt = {"top": self.wt, "relcwd": ""}
+        self.assertIsNone(rd_run.unsent_script(["bash", "tmp/x.sh"], wt, None))
+        self.assertIsNone(rd_run.unsent_script(["bash", "tmp/x.sh"], wt, "/usr/local/bin/bash"))
+        self.assertIsNotNone(rd_run.unsent_script(["bash", "tmp/x.sh"], wt, "tmp/x.sh"))
+
     def test_every_documented_code_is_emitted(self):
         seen = {}
 
@@ -125,7 +157,7 @@ class Emitted(test_run.RunBase):
         scenario(75, "infra", self.rrun("/bin/sh", "-c", "true", FAKE_SSH_DOWN="1", RRUN_STRICT="1",
                                         RRUN_RECONNECT_WAIT="0"))
         # 76: started, then lost for good
-        self.write_cfg(rr_reattach_backoff_s=[0, 0, 0])
+        self.write_cfg(rr_reattach_backoff_s=[0, 0, 0], rr_detach_grace_s=60)
         scenario(76, "infra", self.rrun("/bin/sh", "-c", "true", FAKE_SSH_DROP="1"))
         self.write_cfg()
         # 132: SIGILL on the worker (its CPU cannot run the code): infra, never the code's fail

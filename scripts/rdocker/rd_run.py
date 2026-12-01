@@ -25,9 +25,10 @@ SENDS with every run (nothing trusted is kept on the mini). One run:
     other rc = the runner's (73 busy, 78 deps, ...); GO written => 255 = the link was lost: the
     worker runs the command on detached (header run_id, a uuid4; rr_detach_grace_s 45 min without us,
     rr_detach_hb_s 180 s once we had sent INT), so reattach() reconnects (fresh ssh, no shared master;
-    rr_reattach_tries 8 in rr_reattach_window_s 300 s, each try's handshake bounded), resumes the
-    spooled output at the bytes we have and returns the real rc; NORUN there = it never started (a loss
-    before the start). Every reconnect failed => exit 76 (may have run; never run twice). A stop
+    spaced tries for as long as the worker keeps the run, each try's handshake bounded), resumes the
+    spooled output at the bytes we have (only the runner's: never ssh's own words on the same stderr)
+    and returns the real rc; NORUN there = it never started (a loss before the start); GONE = the
+    worker lost the result. Never reached it in that time => exit 76 (may have run; never run twice). A stop
     (Ctrl-C, TERM, a hedge's loser) while the link is down sends one bounded kill attach instead.
     This Mac asleep (Session.check_sleep: the wall clock ran on, the monotonic one did not) => the ssh
     of that time is dropped at once (a dead TCP link would hang) and the loss rules above apply.
@@ -1019,6 +1020,88 @@ NO_DB_RE = re.compile(r"Environment variable not found: (?:TEST_)?DATABASE_URL|(
 
 
 TOOL_NAME_RE = re.compile(r"^[\w.+@-]+$")
+# An interpreter saying the script it was given is not there (bash / dash / zsh, node, python, perl): the path
+# as the worker printed it (relative, or absolute in the worker's mirror)
+# How the lines ssh itself prints on stderr when a link fails or dies begin (OpenSSH's own messages)
+SSH_WORDS = (b"ssh: ", b"Timeout, server ", b"client_loop: ", b"packet_write_wait: ", b"kex_exchange_identification: ",
+             b"banner exchange: ", b"Read from remote host ", b"Connection to ", b"Connection closed by ",
+             b"Connection reset by ", b"Connection timed out", b"Write failed: ", b"ssh_dispatch_run_fatal: ",
+             b"Received disconnect from ", b"Disconnected from ", b"mux_client_", b"muxclient: ", b"Control socket ",
+             b"ControlSocket ")
+# ... as the end of the stream: whole lines of them, the first possibly glued to a partial line of the remote's
+SSH_LINES_END_RE = re.compile(b"(?:(?:" + b"|".join(re.escape(w) for w in SSH_WORDS) + rb")[^\n]*\n)+\Z")
+
+SSH_WORD_RE = re.compile(b"|".join(re.escape(w) for w in SSH_WORDS))
+SSH_WORD_MAX = max(len(w) for w in SSH_WORDS)
+
+
+def ssh_tail_len(tail):
+    """-> how many bytes at the end of `tail` may be ssh's own words: whole ssh-shaped lines, then the part of
+    one a read cut off, from a line start or glued to the remote's partial line (down to one byte: a partial
+    line ending in "c" may be the start of "client_loop: "; held wrongly, a reattach only shows it twice)."""
+    body, nl, part = tail.rpartition(b"\n")
+    if part and not any(part.startswith(w) or w.startswith(part) for w in SSH_WORDS):
+        m = SSH_WORD_RE.search(part, 1)
+        for j in range(max(1, len(part) - SSH_WORD_MAX), m.start() if m else len(part)):
+            if any(w.startswith(part[j:]) for w in SSH_WORDS):
+                return len(part) - j
+        return len(part) - m.start() if m else 0
+    m = SSH_LINES_END_RE.search(body + nl)
+    return (len(m.group(0)) if m else 0) + len(part)
+
+
+NO_FILE_RE = re.compile(r"^[\w.+-]+: (?:line \d+: )?(\S+): No such file or directory\s*$"
+                        r"|^[\w.+-]+: \d+: (?:cannot|Can't) open:? (\S+?)(?::.*)?\s*$"
+                        r"|^zsh: can't open input file: (\S+)\s*$"
+                        r"|Error: Cannot find module '([^']+)'"
+                        r"|can't open file '([^']+)': \[Errno 2\]"
+                        r"|^Can't open perl script \"([^\"]+)\": No such file", re.M)
+SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
+SCRIPT_RUNNERS = SHELLS | {"node", "python", "python3", "perl", "ruby", "tsx"}
+# flags after which the interpreter runs program text, a module or stdin, never a script file (a shell's
+# -c / -s may sit in a cluster: `bash -ec`)
+SCRIPT_INLINE = {"-e", "-m", "-p", "-E", "--eval", "--print", "-c", "-"}
+# flags that take the next word as their value
+SCRIPT_VALUED = {"-o", "+o", "-O", "+O", "-r", "--require", "--import", "--loader", "-W", "-X", "--env-file"}
+
+
+def unsent_script(argv, wt, named):
+    """A command that runs a script file through an interpreter (`bash tmp/x.sh`, `node scripts/y.mjs`)
+    whose script rrun did not send: git ignores it in this worktree, or it is not here at all. Counted
+    only when the worker's output named that file as missing (`named`, Session.no_file): an exit 127 alone
+    may be the interpreter itself missing there. -> (why, what to do; "%s" = the worker's name) or None."""
+    tool = os.path.basename(argv[0]) if argv else ""
+    if tool not in SCRIPT_RUNNERS or not wt or not wt.get("top"):
+        return None
+    script, args = None, iter(argv[1:])
+    for a in args:
+        if tool in SHELLS:
+            if a == "-" or (re.match(r"^-[A-Za-z]+$", a) and ("c" in a or "s" in a)):
+                return None
+        elif a in SCRIPT_INLINE or a.startswith(("--eval=", "--print=")):
+            return None
+        if a in SCRIPT_VALUED:
+            next(args, None)
+        elif not a.startswith(("-", "+")):
+            script = a
+            break
+    if not script or os.path.isabs(script) or script.startswith("~"):
+        return None
+    top = os.path.realpath(wt["top"])
+    path = os.path.normpath(os.path.join(top, wt.get("relcwd") or "", script))
+    rel = os.path.relpath(path, top)
+    if rel.startswith(".."):
+        return None
+    if not named or (os.path.normpath(named) != os.path.normpath(script) and not named.endswith("/" + rel)):
+        return None                      # no word of it, or the worker missed some other file
+    if not os.path.lexists(path):
+        return ("`%s` was not sent to %%s: it does not exist in this worktree" % script,
+                "check the path (it is relative to %s)" % (wt.get("relcwd") or "the repo top"))
+    ign = subprocess.run(["git", "check-ignore", "-q", "--", rel], cwd=top, capture_output=True)
+    if ign.returncode != 0:
+        return None                      # tracked or untracked-not-ignored: it was sent
+    return ("`%s` was not sent to %%s: git ignores it here (rrun sends only tracked and untracked-not-ignored "
+            "files)" % script, "move it to a path git does not ignore")
 
 
 def tool_here(tool, argv0, wt):
@@ -1058,6 +1141,7 @@ class StatusFilter:
         self.tag = (nonce + " ").encode()
         self.out, self.on_status, self.on_data, self.on_bytes = out, on_status, on_data, on_bytes
         self.buf, self.mid_line = b"", False
+        self.tail, self.held = b"", 0    # the last own bytes shown; how many of them are not counted yet
 
     def _emit(self, data, own=True):
         """own: bytes the remote side sent (counted: a reattach resumes the spool after them);
@@ -1067,11 +1151,25 @@ class StatusFilter:
             self.out.flush()
             self.mid_line = not data.endswith(b"\n")
             if own and self.on_bytes is not None:
-                self.on_bytes(len(data))
+                self._count(data)
             if own and self.on_text is not None:
                 self.on_text(data)
             if self.on_data is not None:
                 self.on_data()
+
+    def _count(self, data):
+        """ssh's own words ("Timeout, server ... not responding." as a link dies) come down the same pipe as the
+        remote's stderr. On a resumable stream the trailing run of ssh-shaped lines is shown but not counted
+        until more output follows it (then it was the command's): counted, it moves the reattach offset past the
+        worker's spool (refused: exit 76) or skips real bytes; held wrongly, a reattach shows it twice."""
+        if not self.resumable:
+            self.on_bytes(len(data))
+            return
+        self.tail = (self.tail + data)[-2048:]
+        held = min(ssh_tail_len(self.tail), self.held + len(data))
+        n, self.held = self.held + len(data) - held, held
+        if n:
+            self.on_bytes(n)
 
     def feed(self, data):
         self.buf += data
@@ -1093,6 +1191,7 @@ class StatusFilter:
                 self._emit(b"\n", own=False)          # end the line the status was glued to
             line = self.buf[i + len(self.tag):nl].decode("utf-8", "replace")
             self.buf = self.buf[nl + 1:]
+            self.tail, self.held = b"", 0             # what counts starts afresh here (STARTED, ATTACHED)
             self.on_status(line)
 
     resumable = False    # a detached run's stream: a reattach re-sends from the spool what we did not count
@@ -1163,6 +1262,7 @@ class Session:
         self.scan_tail = {}                  # per stream: a line cut by a read boundary
         self.no_db_n = 0                     # lines of the command's output with the missing-test-DB signature
         self.missing = None                  # the last "<tool>: command not found" its output named (exit 127)
+        self.no_file = None                  # the last script file an interpreter said is not there (NO_FILE_RE)
         self.heap_oom = False                # its output has node's "JavaScript heap out of memory"
         self.worker_pv = None                # "<nonce> PV <n>": the worker's pool_version (before any prepare)
         self.node_major = None               # "<nonce> NODE <major|?>": the node this run really uses
@@ -1237,7 +1337,7 @@ class Session:
         scanned from its first byte, whatever order STARTED arrives in on stderr; stderr only after
         STARTED (before it: the runner's own prepare notes - same stream, so in order). final: the
         stream ended - its last line, even without a newline, counts too."""
-        if key == "err" and self.started is None:
+        if key == "err" and not self.relaying():
             return
         text = (self.scan_tail.get(key, b"") + (data or b""))[-65536:]
         cut = len(text) - 1 if final else text.rfind(b"\n")
@@ -1253,6 +1353,8 @@ class Session:
         self.heap_oom = self.heap_oom or bool(HEAP_OOM_RE.search(s))
         for m in NOT_FOUND_RE.finditer(s):           # exit 127: name the missing tool
             self.missing = os.path.basename(m.group(1) or m.group(2))
+        for m in NO_FILE_RE.finditer(s):             # an interpreter's script that is not on the worker
+            self.no_file = next(g for g in m.groups() if g)
 
     def watchdog(self, now):
         """A silent command gets a stderr line (never killed for it); a command past its cap
@@ -1511,8 +1613,15 @@ class Session:
 
     def count_err(self, n):
         """The command's stderr bytes (after STARTED; before it, the runner's own prepare notes)."""
-        if self.started is not None:
+        if self.relaying():
             self.err_off += n
+
+    attach = False    # a reattach's session (reattach()): it carries the run's output only after ATTACHED
+
+    def relaying(self):
+        """Does this session's stderr carry the command's own now? After STARTED; on a reattach only after the
+        runner said ATTACHED (before it: ssh's own words of a try that never connected)."""
+        return self.started is not None and (self.attached or not self.attach)
 
     def wait_proc(self):
         """ssh's exit status. Normally ssh ends right after the runner; if it stays open long after
@@ -3313,7 +3422,7 @@ def attempt(h, wt, argv, env_pairs, timing, t0, job, pool, outputs=(), deps=None
             return "lost", "lost %s before the command started (it never ran there)" % label(h)
         if att is not None:
             rc = att.final_rc
-            for k in ("exit_rc", "exit_at", "used_docker", "timed_out", "gone", "no_db_n", "heap_oom"):
+            for k in ("exit_rc", "exit_at", "used_docker", "timed_out", "gone", "no_db_n", "heap_oom", "no_file"):
                 setattr(sess, k, getattr(att, k))
     secs = time.monotonic() - t0
     if not sess.go_sent:
@@ -3368,6 +3477,7 @@ def attempt(h, wt, argv, env_pairs, timing, t0, job, pool, outputs=(), deps=None
                            "this repo's code uses" % h.name)
         if cache is not None:
             cache.attempt_done(h.name, rc, sess.used_docker, bool(sess.ints or sess.first_sig), sess.node_major)
+        unsent = unsent_script(argv, wt, sess.no_file) if rc != 0 else None
         if sess.timed_out and rc == EXIT_TIMEOUT:
             rc = infra(EXIT_TIMEOUT, "hit its %s wall-clock cap on %s and was killed with everything it started"
                        % (fmt_min(sess.timeout_s), h.name),
@@ -3375,6 +3485,10 @@ def attempt(h, wt, argv, env_pairs, timing, t0, job, pool, outputs=(), deps=None
         elif rc != 0 and (sess.first_sig or sess.ints):
             rc = Rc(rc, "infra", "stopped by signal %d while it ran on %s" % (sess.first_sig or 2, h.name),
                     "rerun it if you still need the result")
+        elif unsent:
+            # the script itself never reached the worker: the interpreter is there (never "a tool missing on
+            # that worker"), and the fix is where the file lives, not the pool
+            rc = Rc(rc, "fail", unsent[0] % h.name, unsent[1])
         elif rc == 127 and not tool_here(sess.missing or os.path.basename(argv[0]), argv[0], wt):
             # the tool is not on this Mac either: the repo does not provide it (2026-11-14: dentall's
             # `npm run lint` -> `eslint: not found`, eslint declared nowhere; 30+ such runs on hp were
@@ -3462,17 +3576,20 @@ def _cfg_list(v, default):
         return default
 
 
-REATTACH_MAX = 10       # reconnects per run in all (each one that made progress opens a new window)
+REATTACH_MAX = 10       # reconnects per run in all that reached the runner (each one restarts the keeper's grace)
+REATTACH_MARGIN_S = 60  # the keeper's grace runs from the last heartbeat it got: up to ~30 s before we saw the loss
 
 
 def reattach(h, sess, lane=None):
     """The link to h died after GO and before the command's exit code arrived. The worker runs a
     detached command on for rr_detach_grace_s without us (output spooled), so connect again - a fresh
-    ssh each time, never the shared master that just failed - and follow it from the bytes we have:
-    up to rr_reattach_tries tries within rr_reattach_window_s (a reattach that moved the output on
-    and dropped again starts a new window; REATTACH_MAX in all), waiting rr_reattach_backoff_s
-    before each; a try whose runner says nothing within REATTACH_ANSWER_S is dropped. A stop meanwhile
-    (a signal, our own abort, the lane cancelled) ends it with one cancel_remote.
+    ssh each time, never the shared master that just failed - and follow it from the bytes we have,
+    for as long as the worker keeps the run: until rr_detach_grace_s (less REATTACH_MARGIN_S) after the
+    loss, or after the last try that reached its runner (its heartbeats restarted the keeper's grace;
+    REATTACH_MAX such restarts in all). Before each try it waits rr_reattach_backoff_s (the last step
+    repeats); a try whose runner says nothing within REATTACH_ANSWER_S is dropped. A worker that answers
+    ends it at once: the result, NORUN or GONE. A stop meanwhile (a signal, our own abort, the lane
+    cancelled) ends it with one cancel_remote.
     -> the attach Session that saw the end (exit_rc, or norun: the command never started there;
     gone: its result is lost; final_rc: that ssh's status), or None when reattaching is not possible
     or failed - the caller then applies the lost-worker rules (re-run once if safe to repeat, else 75)."""
@@ -3482,14 +3599,17 @@ def reattach(h, sess, lane=None):
     if sess.aborted or sess.ints >= 2 or (lane is not None and lane.cancelled):
         return cancel_remote(h, sess)        # its KILL went down with the link
     try:
-        tries = int(cfg.get("rr_reattach_tries", 8))
-        window = float(cfg.get("rr_reattach_window_s", 300))
+        grace = max(0.0, float(cfg.get("rr_detach_grace_s", 2700)) - REATTACH_MARGIN_S)
     except (TypeError, ValueError):
-        tries, window = 8, 300.0
+        grace = 2700.0 - REATTACH_MARGIN_S
     backoff = _cfg_list(cfg.get("rr_reattach_backoff_s"), [0.0, 5.0, 10.0, 20.0, 30.0, 60.0])
-    prev, n, total, deadline = sess, 0, 0, time.monotonic() + window
-    while n < tries and time.monotonic() < deadline:
-        pause = min(backoff[min(n, len(backoff) - 1)], max(0.0, deadline - time.monotonic()))
+    prev, n, total, deadline = sess, 0, 0, time.monotonic() + grace
+    while n == 0 or time.monotonic() < deadline:
+        pause = backoff[min(n, len(backoff) - 1)]
+        if not n:
+            pause = min(pause, grace)        # the first try always begins inside the grace
+        elif time.monotonic() + pause >= deadline:
+            break                            # no try would begin inside the grace
         end = time.monotonic() + pause
         main = threading.current_thread() is threading.main_thread()
         old = {g: signal.signal(g, _stop) for g in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)} if main else {}
@@ -3507,18 +3627,21 @@ def reattach(h, sess, lane=None):
                 signal.signal(g, hd)
         if getattr(sess, "reattach_stopped", False) or prev.aborted or (lane is not None and lane.cancelled):
             return cancel_remote(h, sess)
+        if n and time.monotonic() >= deadline:
+            break
         n += 1
-        note("%slost the link to %s mid-run; reconnecting (%d of %d) - the command keeps running there"
-             % (sess.tag, label(h), n, tries))
+        note("%slost the link to %s mid-run; reconnecting (try %d, for up to %s more) - the command keeps running "
+             "there" % (sess.tag, label(h), n, fmt_min(max(0.0, deadline - time.monotonic()))))
         a = Session(cfg, attach_frames(sess.run_id, sess.nonce, prev.out_off, prev.err_off), sess.nonce,
                     sess.timing)
         for k in ("host_name", "tag", "timeout_s", "silent_s", "stdout_out", "stderr_out", "run_id",
                   "out_off", "err_off", "started", "last_out", "last_file", "last_file_at", "no_db_n",
-                  "heap_oom", "ints"):
+                  "heap_oom", "no_file", "ints"):
             setattr(a, k, getattr(prev, k))  # ints: a Ctrl-C / TERM that went down with the link is sent again
         a.ready = a.go_sent = True           # GO went long ago: never again
         a.mux = False
-        a.answer_by = time.monotonic() + min(REATTACH_ANSWER_S, max(5.0, deadline - time.monotonic()))
+        a.attach = True
+        a.answer_by = time.monotonic() + REATTACH_ANSWER_S   # a try begun inside the grace gets its whole handshake
         if lane is not None and not lane.bind(a):
             return cancel_remote(h, sess)
         a.final_rc = a.run()
@@ -3529,9 +3652,10 @@ def reattach(h, sess, lane=None):
             return a
         if a.aborted:
             return cancel_remote(h, sess)
-        total += 1
-        if a.attached and a.out_off + a.err_off > prev.out_off + prev.err_off and total < REATTACH_MAX:
-            n, deadline = 0, time.monotonic() + window   # it moved the output on, then dropped again
+        if a.attached:
+            total += 1
+            if total < REATTACH_MAX:
+                n, deadline = 0, time.monotonic() + grace   # its runner heard us: the keeper's grace starts again
         prev = a
     return None
 

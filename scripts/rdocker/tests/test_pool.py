@@ -1434,7 +1434,7 @@ class PoolE2E(test_run.RunBase):
         self.assertLess(float(st["push_s"]), 5, ln)
 
     def test_lost_after_go_repeatable_job_runs_once_more_elsewhere(self):
-        self.set_fleet(rr_reattach_backoff_s=[0, 0, 0])     # every reattach to w1 drops too
+        self.set_fleet(rr_reattach_backoff_s=[0, 0, 0], rr_detach_grace_s=60)     # every reattach to w1 drops too
         marker = os.path.join(self.d, "ran")
         r = self.rrun("/bin/sh", "-c", "echo x >> %s" % marker, "vitest", FAKE_SSH_DROP_HOSTS="w1")
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -1445,7 +1445,7 @@ class PoolE2E(test_run.RunBase):
     def test_db_job_reruns_once_only_when_the_worker_went_away(self):
         """Each rrun DB job gets its own throwaway database on the worker, so a lost connection (the
         exit code never arrived) re-runs it once elsewhere; a real exit code never re-runs."""
-        self.set_fleet(rr_reattach_backoff_s=[0, 0, 0])     # every reattach drops too
+        self.set_fleet(rr_reattach_backoff_s=[0, 0, 0], rr_detach_grace_s=60)     # every reattach drops too
         marker = os.path.join(self.d, "ran")
         r = self.rrun("/bin/sh", "-c", "echo x >> %s" % marker, "test:db", FAKE_SSH_DROP_HOSTS="w1")
         self.assertEqual(r.returncode, 0, r.stderr)

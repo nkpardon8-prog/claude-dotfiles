@@ -27,7 +27,7 @@ timer, idle rule or battery rule turns it off. Only you do.
 What a setting means for the jobs (the runner and the pool's probe read the same rules: the `share-spec`
 block of `rr_runner.pl`, copied verbatim into `rdocker-share.sh`):
 
-- **CPU %** = how many cores the jobs may keep busy together (each test job gets cores / slots workers)
+- **CPU %** = how many cores the jobs may keep busy together (a test job gets the cores free when it starts, at least cores / slots workers)
   and how many jobs at once (the fleet's slots x the percent, at least 1).
 - **RAM cap** = the most memory the jobs may use together: at most one job per 2 GB of it and one heavy job
   (a full `tsc`, ~6 GB) per 6 GB (under 6 GB: no heavy job at all - the pool never plans one there, and the

@@ -519,13 +519,19 @@ another way to get compute. `rrun --where <cmd>` shows which worker it would pic
 - **Link lost once GO was sent → rrun reattaches (2026-11-11).** The started command does not depend
   on the ssh session: on the worker it runs detached (its own session), its output spooled to
   `~/rr/spool/<run-id>.out/.err` and its exit code to `<run-id>.rc` (run id: a uuid4 from the client).
-  When the link drops, rrun prints `rrun: lost the link to <worker> mid-run; reconnecting (1 of 8) - the
-  command keeps running there`, connects again with a **fresh ssh of its own** (never the shared
-  `rr-%C` master, whose death took every session down at once), up to `rr_reattach_tries` (8) within
-  `rr_reattach_window_s` (300 s; waits `rr_reattach_backoff_s` 0 / 5 / 10 / 20 / 30 / 60 s first; a try
-  whose worker says nothing within 30 s is dropped, so the window really bounds), then `rrun:
-  reconnected to <worker>; the output goes on from where it broke off` - the rest of the output (no
-  byte twice) and the command's **real exit code**. If GO never arrived there, the runner's own signed
+  When the link drops, rrun prints `rrun: lost the link to <worker> mid-run; reconnecting (try 1, for up
+  to 44 min more) - the command keeps running there`, connects again with a **fresh ssh of its own**
+  (never the shared `rr-%C` master, whose death took every session down at once) and keeps trying **for
+  as long as the worker keeps the run**: `rr_detach_grace_s` (45 min) less 60 s after the loss, or after
+  the last try that reached the worker (its heartbeats restart the worker's grace; 10 such restarts at
+  most), waiting `rr_reattach_backoff_s` 0 / 5 / 10 / 20 / 30 / 60 s before each try, then every 60 s; a
+  try whose worker says nothing within 30 s is dropped. Then `rrun: reconnected to <worker>; the output
+  goes on from where it broke off` - the rest of the output (no byte twice) and the command's **real
+  exit code**. A worker that answers ends the wait at once (its result, never-started, or result lost).
+  ssh's own words on the shared stderr pipe (`Timeout, server ... not responding.`, `ssh: connect to
+  host ... Operation timed out`) are shown but never counted as the command's output: counted, they put
+  the resume point past the worker's spool, and the worker refused with `its output spool is shorter
+  than what was already received` (exit 76 for runs it went on to finish). If GO never arrived there, the runner's own signed
   record says so and it counts as lost *before* the start (safe to run elsewhere). If the worker has
   no proof either way (its spool is gone), rrun says `the run's result is lost there ...; it may have
   run, so it is not re-run automatically` - exit **76**, never a re-run. A Ctrl-C / TERM during the
@@ -672,7 +678,7 @@ and runs a scenario that emits each one):
 | 65   | needs-human | the worker refused the request (bad input or an unsafe path, e.g. a symlinked mirror) |
 | 69   | infra       | the repo was missing on the worker; never ran |
 | 70   | infra       | the worker's runner failed; never ran |
-| 127  | infra       | a command was not found on the worker (`<tool>: command not found`; the line names the tool, e.g. pnpm): a tool missing on that worker, not the code - run it here with `RRUN=0 <command>` and tell the owner. A tool that is not installed on this Mac either (not on PATH, in no `node_modules/.bin` of the repo) is the repo's own gap: `fail` (`... not installed here either ...`), e.g. a lint script calling an undeclared eslint. On this machine (`RRUN=0`, a local run) a 127 stays the command's own `fail` |
+| 127  | infra       | a command was not found on the worker (`<tool>: command not found`; the line names the tool, e.g. pnpm): a tool missing on that worker, not the code - run it here with `RRUN=0 <command>` and tell the owner. A tool that is not installed on this Mac either (not on PATH, in no `node_modules/.bin` of the repo) is the repo's own gap: `fail` (`... not installed here either ...`), e.g. a lint script calling an undeclared eslint. A shell / interpreter whose script never reached the worker (`bash tmp/x.sh` where git ignores `tmp/`: rrun sends only tracked and untracked-not-ignored files) is `fail` too, naming the script: `` `tmp/x.sh` was not sent to hp: git ignores it here ...`` - move it to a path git does not ignore. It needs the worker's own words naming that file as missing (bash 127, python / node / perl 1 or 2); a 127 without them stays the missing-tool case above. On this machine (`RRUN=0`, a local run) a 127 stays the command's own `fail` |
 | 78   | infra       | installing dependencies on the worker failed (`npm ci` / `pnpm install` / `prisma generate`); never ran - the last 25 lines of its npm log are shown, not the whole log |
 | 79   | fail        | the DB lane's setup step (`pnpm db:migrate` / `pnpm db:provision`) failed on the worker; the command was not started - its redacted log tail is shown: fix the migration / provision script |
 
@@ -917,7 +923,7 @@ fleet.json) is used once it answers.
   multiplied by load/threads (the contention factor's load term; the learned curve replaces it only when
   worse): it gets a job only when it would still finish first (2026-11-10: the WSL
   laptop, 8 threads, reached load 19). `rrun --where` marks it `(overloaded: held off)`.
-- **Test jobs get a fair CPU share.** The runner caps each vitest/jest job (each shard too) at max(1, cores / slots) workers (cores = the threads the worker's share level allows, all of them without a switch; slots = as the level allows them), using `--maxWorkers=N` for `vitest run` / `jest`, or `VITEST_MAX_WORKERS/_THREADS/_FORKS` for an `npm test`/`npm run` script that is one plain vitest command. It skips the cap when you set a worker/pool flag or those env vars yourself, or when a vitest/jest config in the cwd names a limit (e.g. `fileParallelism: false`), and for an npm script running jest. Capped runs end with `[cpu_share=N ...]` in `runs.log`, and the cache key is unchanged.
+- **Test jobs get a fair CPU share.** The runner sizes each vitest/jest job (each shard too) by the threads free when it starts: floor(min(cores - the shares of the jobs already running there, threads - 1-min load) / (1 + the jobs there still preparing)), at least the floor share max(1, cores / slots) and at most cores (cores = the threads the worker's share level allows, all of them without a switch; slots = as the level allows them, lowered by `slots.cap` / the learned ceiling). Each started job records its share in `~/rr/slots/<i>.cpu` for the jobs after it. So a lone job on an idle 20-thread worker gets ~18 workers instead of 1, a burst splits the free threads evenly, and a job arriving while the threads are taken gets the floor share; an unreadable load = the floor share. Jobs size themselves one at a time (`~/rr/slots/.cpu_lock`, 2 s at most, then the floor share), so a burst never hands the same free threads out twice. It uses `--maxWorkers=N` for `vitest run` / `jest`, or `VITEST_MAX_WORKERS/_THREADS/_FORKS` for an `npm test`/`npm run` script that is one plain vitest command. It skips the cap when you set a worker/pool flag or those env vars yourself, or when a vitest/jest config in the cwd names a limit (e.g. `fileParallelism: false`), and for an npm script running jest. Capped runs end with `[cpu_share=N ...]` in `runs.log`, and the cache key is unchanged.
 - **Vitest shards (default on).** `vitest run` with no file arguments (or only dirs / globs) and 2+
   free workers is split with vitest's own `--shard=i/n`, in shares proportional to each worker's
   **predicted rate** for this job (1 / its predicted run): shards go one at a time to the worker that

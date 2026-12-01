@@ -140,9 +140,9 @@ DEFAULTS = {
                                        # never past its own cap), then is cancelled; its result is kept
                                        # on the worker until then + 10 min
     "rr_detach_hb_s": 180,             # ... only this long once we had sent it INT (Ctrl-C, a tool's TERM)
-    "rr_reattach_tries": 8,            # link lost after GO: reconnect (fresh ssh, no shared master) this
-    "rr_reattach_window_s": 300,       # many times within this window, resuming the spooled output,
-    "rr_reattach_backoff_s": [0, 5, 10, 20, 30, 60],   # waiting this long before each try
+    # link lost after GO: reconnect (fresh ssh, no shared master) for as long as the worker keeps the run
+    # (rr_detach_grace_s after the loss or the last try that reached it), resuming the spooled output;
+    "rr_reattach_backoff_s": [0, 5, 10, 20, 30, 60],   # waiting this long before each try (the last repeats)
     # hard wall-clock cap on the command per job class (minutes; RRUN_TIMEOUT=<min|0> overrides for
     # one run, 0 = no cap): past it the worker kills the command's process group -> exit 124
     "rr_timeout_min": {"light": 30, "normal": 30, "heavy": 60, "db": 90, "build": 60},

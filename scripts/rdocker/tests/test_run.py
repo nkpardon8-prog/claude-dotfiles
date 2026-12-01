@@ -108,6 +108,20 @@ if os.environ.get("FAKE_SSH_CUT_AFTER_GO") and "perl" in cmd:
         p.stdin.flush()
     p.stdin.close()
     os._exit(255)                          # the transport is gone now, whatever the worker does next
+down_n = int(os.environ.get("FAKE_SSH_DOWN_AFTER_DROP") or 0)
+if down_n and "perl" in cmd and os.path.exists(os.environ["FAKE_SSH_DROP_FLAG"]):
+    # the link stays down for the next down_n sessions (Tailscale relinking), each failing like ssh does
+    cf = os.environ["FAKE_SSH_DROP_FLAG"] + ".tries"
+    k = int(open(cf).read()) if os.path.exists(cf) else 0
+    if k < down_n:
+        open(cf, "w").write(str(k + 1))
+        sys.stderr.write(os.environ.get("FAKE_SSH_DOWN_SAYS",
+                                        "ssh: connect to host %s port 22: Operation timed out\n" % host))
+        sys.exit(255)
+slow = float(os.environ.get("FAKE_SSH_SLOW_AFTER_DROP") or 0)
+if slow and "perl" in cmd and os.path.exists(os.environ["FAKE_SSH_DROP_FLAG"]):
+    import time
+    time.sleep(slow)                       # a slow link: the runner's first word comes this much later
 once = os.environ.get("FAKE_SSH_DROP_ONCE_AT")
 if once and "perl" in cmd and not os.path.exists(os.environ["FAKE_SSH_DROP_FLAG"]):
     # relay both ways until the command's stdout shows FAKE_SSH_DROP_ONCE_AT, then the link dies
@@ -142,6 +156,11 @@ if once and "perl" in cmd and not os.path.exists(os.environ["FAKE_SSH_DROP_FLAG"
             wipe = os.environ.get("FAKE_SSH_WIPE")        # ...and the worker's spool with it
             for n in (os.listdir(wipe) if wipe and os.path.isdir(wipe) else []):
                 os.unlink(os.path.join(wipe, n))
+            says = os.environ.get("FAKE_SSH_DROP_SAYS")   # ssh's own words as it gives up on the link
+            if says:
+                import time
+                time.sleep(0.3)                           # after the remote's last stderr bytes
+                os.write(2, says.encode())
             os._exit(255)
         os.write(1, b)
     sys.exit(p.wait())
@@ -490,7 +509,7 @@ class RunTest(RunBase):
         marker = os.path.join(self.d, "ran")
         r = self.rrun("/bin/sh", "-c", 'echo "$RDOCKER_MODE" >> %s' % marker, FAKE_SSH_CUT_AFTER_GO="1")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("reconnecting (1 of 8)", r.stderr)
+        self.assertIn("reconnecting (try 1,", r.stderr)
         self.assertIn("before the command started (it never ran there)", r.stderr)
         self.assertEqual(self.read(marker), "local\n")        # exactly one run, on the laptop
 
@@ -510,13 +529,13 @@ class RunTest(RunBase):
 
     def test_255_after_started_is_76_and_never_reruns(self):
         """The link drops after the start and every reconnect drops too: may have run (76), no rerun."""
-        self.write_cfg(rr_reattach_backoff_s=[0, 0, 0])
+        self.write_cfg(rr_reattach_backoff_s=[0, 0, 0], rr_detach_grace_s=60)
         marker = os.path.join(self.d, "ran")
         r = self.rrun("/bin/sh", "-c", "echo x >> %s" % marker, FAKE_SSH_DROP="1")
         self.assertEqual(r.returncode, 76, r.stderr)
         self.assertIn("rrun: infra (exit 76", r.stderr)
         self.assertIn("lost mini mid-run and could not reconnect; it may have run there", r.stderr)
-        self.assertIn("reconnecting (8 of 8)", r.stderr)      # tried to reattach first
+        self.assertIn("reconnecting (try 1,", r.stderr)       # tried to reattach first
         self.assertEqual(self.read(marker), "x\n")            # exactly one run (the remote one)
 
     def test_lost_link_mid_run_reattaches_and_returns_the_real_result(self):
@@ -531,7 +550,7 @@ class RunTest(RunBase):
         self.assertEqual((r.returncode, r.stdout), (6, "part1part2"), r.stderr)
         self.assertTrue(os.path.exists(flag))
         self.assertEqual(self.read(marker), "x\n")                      # once
-        self.assertIn("reconnecting (1 of 8)", r.stderr)
+        self.assertIn("reconnecting (try 1,", r.stderr)
         self.assertIn("reconnected to the Mac mini", r.stderr)
         self.assertEqual(r.stderr.count("e2\n"), 1, r.stderr)           # nothing twice
         self.assertNotIn("lost the Mac mini mid-run", r.stderr)
@@ -541,6 +560,41 @@ class RunTest(RunBase):
         runs = self.read(os.path.join(self.home, "rr", "log", "runs.log")).splitlines()
         self.assertRegex(runs[-1], r"outcome=rc=6 .*\trun=[0-9a-f-]{36} owner=\S+ cls=normal "
                                    r"wait_s=\d+\.\d exit_reason=fail setup=\S+ pred_s=\S+ client=\S+ pv=\S+ node=\S+ lock_s=[\d.]+ slot_s=[\d.]+ spred_s=\S+ cpu_s=\S+ away_s=\S+ peak_mb=\S+ wgate=\S+$")
+
+    def test_a_brief_outage_reattaches_and_returns_the_result_not_76(self):
+        """Measured (an rrun client on the Mac mini, worker nickmbp): the link died mid-run (ssh: "Timeout,
+        server ... not responding."), six tries failed while Tailscale relinked ("ssh: connect to host ...
+        Operation timed out"), the 7th reached the worker, which answered GONE "its output spool is shorter than
+        what was already received": those ssh lines share the remote's stderr pipe and had been counted as the
+        command's bytes. 9 runs ended 76 that way while the worker finished them. ssh's own words are shown,
+        never counted, so the reattach resumes at the real offset and returns the command's rc."""
+        self.write_cfg(rr_reattach_backoff_s=[0, 0, 0])
+        cases = (("Timeout, server mini not responding.\r\n", None),         # the measured shapes
+                 ("", "tailscale: no route to mini (relinking)\n"))       # any words of a try that never connected
+        for k, (drop_says, down_says) in enumerate(cases):
+            marker, flag = os.path.join(self.d, "ran%d" % k), os.path.join(self.d, "dropped%d" % k)
+            env = dict(FAKE_SSH_DROP_ONCE_AT="part1", FAKE_SSH_DROP_FLAG=flag, FAKE_SSH_DROP_SAYS=drop_says,
+                       FAKE_SSH_DOWN_AFTER_DROP="3")
+            if down_says:
+                env["FAKE_SSH_DOWN_SAYS"] = down_says
+            r = self.rrun("/bin/sh", "-c", "echo x >> %s; echo e1 >&2; printf part1; sleep 1; printf part2; "
+                          "echo e2 >&2; exit 6" % marker, **env)
+            self.assertEqual((r.returncode, r.stdout), (6, "part1part2"), r.stderr)
+            self.assertIn("reconnecting (try 4,", r.stderr)                 # three tries failed first
+            self.assertIn("reconnected to the Mac mini", r.stderr)
+            self.assertNotIn("spool is shorter", r.stderr)
+            self.assertEqual((r.stderr.count("e1\n"), r.stderr.count("e2\n")), (1, 1), r.stderr)
+            self.assertIn((drop_says or down_says).strip(), r.stderr)       # shown, never hidden
+            self.assertEqual(self.read(marker), "x\n")                      # once
+
+    def test_a_slow_reconnect_near_the_end_of_the_grace_gets_its_whole_handshake(self):
+        """The grace only decides whether to begin another try: one begun inside it waits the full
+        REATTACH_ANSWER_S for the runner's first word, not what was left of the grace."""
+        self.write_cfg(rr_detach_grace_s=rd_run.REATTACH_MARGIN_S + 0.5)
+        flag = os.path.join(self.d, "dropped")
+        r = self.rrun("/bin/sh", "-c", "printf part1; sleep 1; printf part2; exit 6", FAKE_SSH_DROP_ONCE_AT="part1",
+                      FAKE_SSH_DROP_FLAG=flag, FAKE_SSH_SLOW_AFTER_DROP="6")
+        self.assertEqual((r.returncode, r.stdout), (6, "part1part2"), r.stderr)
 
     def test_runner_header_carries_a_uuid4_run_id_and_the_180s_tolerance(self):
         class H:
@@ -954,7 +1008,8 @@ class ReconnectStops(RunBase):
 
     class H:
         name = "w"
-        cfg = dict(rd_common.DEFAULTS, host="x", rr_reattach_backoff_s=[0, 0, 0], rr_reattach_tries=2)
+        cfg = dict(rd_common.DEFAULTS, host="x", rr_reattach_backoff_s=[0, 0.1],
+                   rr_detach_grace_s=rd_run.REATTACH_MARGIN_S + 0.15)   # the keeper's grace: a couple of tries
 
     def sess(self):
         s = rd_run.Session({"host": "x"}, [], "ab" * 16, rd_run.Timing(False))
@@ -963,7 +1018,7 @@ class ReconnectStops(RunBase):
 
     def test_an_abort_during_the_backoff_sends_a_kill_attach_not_a_follow(self):
         s = self.sess()
-        H = type("H", (), {"name": "w", "cfg": dict(self.H.cfg, rr_reattach_backoff_s=[2])})
+        H = type("H", (), {"name": "w", "cfg": dict(self.H.cfg, rr_reattach_backoff_s=[2], rr_detach_grace_s=2700)})
         threading.Timer(0.3, s.abort).start()
         seen, patch = self.run_log()
         with patch:
@@ -985,7 +1040,38 @@ class ReconnectStops(RunBase):
         seen, patch = self.run_log()
         with patch:
             self.assertIsNone(rd_run.reattach(self.H, s))
-        self.assertEqual([h.get("kill") for h, _ in seen], [None, None])
+        self.assertGreaterEqual(len(seen), 2)
+        self.assertEqual({h.get("kill") for h, _ in seen}, {None})
+
+    def test_tries_go_on_while_the_worker_keeps_the_run(self):
+        """The worker keeps a started run for rr_detach_grace_s without its client, so the tries go on that
+        long (not 8 in 5 min), spaced by the last backoff step; a try that reaches the runner restarts the
+        keeper's grace, so the tries go on a full grace from it."""
+        from unittest import mock
+        grace = 1.0
+        H = type("H", (), {"name": "w", "cfg": dict(self.H.cfg, rr_reattach_backoff_s=[0, 0.05],
+                                                    rr_detach_grace_s=rd_run.REATTACH_MARGIN_S + grace)})
+        seen = []
+
+        def fake_run(sess, contact_at=None):
+            seen.append(time.monotonic())
+            if contact_at is not None and len(seen) == contact_at:
+                sess.attached = True             # reached the runner, then the link dropped again
+            return 255
+        t0 = time.monotonic()
+        with mock.patch.object(rd_run.Session, "run", fake_run):
+            self.assertIsNone(rd_run.reattach(H, self.sess()))
+        took = time.monotonic() - t0
+        self.assertGreater(len(seen), 8)                         # past the old 8-try cap
+        self.assertGreaterEqual(took, grace - 0.05)               # no try begins that its wait would end past it
+        self.assertLess(took, grace + 1.5)
+        gaps = [b - a for a, b in zip(seen[1:], seen[2:])]
+        self.assertGreaterEqual(min(gaps), 0.04)                 # spaced: the last step repeats
+        seen[:] = []
+        t0 = time.monotonic()
+        with mock.patch.object(rd_run.Session, "run", lambda sess: fake_run(sess, contact_at=5)):
+            self.assertIsNone(rd_run.reattach(H, self.sess()))
+        self.assertGreaterEqual(time.monotonic() - t0, grace - 0.05 + (seen[4] - seen[0]))   # a full grace from it
 
     def test_a_kill_attach_is_bounded_even_when_the_ssh_hangs(self):
         from unittest import mock
@@ -1030,18 +1116,56 @@ class ReattachStates(RunBase):
         f.resumable = True
         f.feed(b"abc" + (nonce + " EX").encode())       # a status line cut by the lost link
         f.close()
-        self.assertEqual((out.getvalue(), sum(counted)), (b"abc", 3))
+        self.assertEqual((out.getvalue(), sum(counted)), (b"abc", 2))   # "c" may begin "client_loop: " (ssh's)
         counted[:], out = [], io.BytesIO()
         f = rd_run.StatusFilter(nonce, out, lambda line: None, on_bytes=counted.append)
         f.resumable = True
-        f.feed(b"abc" + nonce[:3].encode())              # could be output or a cut tag: the spool has it
+        f.feed(b"abx" + nonce[:3].encode())              # could be output or a cut tag: the spool has it
         f.close()
-        self.assertEqual((out.getvalue(), sum(counted)), (b"abc", 3))
+        self.assertEqual((out.getvalue(), sum(counted)), (b"abx", 3))
         counted[:], out = [], io.BytesIO()
         f = rd_run.StatusFilter(nonce, out, lambda line: None, on_bytes=counted.append)
         f.feed(b"abc" + nonce[:3].encode())              # not resumable (attached run): shown as before
         f.close()
         self.assertEqual(out.getvalue(), b"abc" + nonce[:3].encode())
+
+    def test_ssh_own_words_are_shown_but_never_counted(self):
+        """ssh writes its own messages to the stderr pipe the remote's stderr comes through: the trailing run of
+        such lines is shown at once but counted only when more output follows it (then it was the command's),
+        however the pipe's reads split it."""
+        nonce = "ab" * 16
+        diag = b"Timeout, server hp not responding.\r\n"
+
+        def counted(*reads, resumable=True):
+            n, out = [], io.BytesIO()
+            f = rd_run.StatusFilter(nonce, out, lambda line: None, on_bytes=n.append)
+            f.resumable = resumable
+            for r in reads:
+                f.feed(r)
+            f.close()
+            self.assertEqual(out.getvalue(), b"".join(reads))           # all of it shown
+            return sum(n)
+
+        self.assertEqual(counted(b"e1\n", diag), 3)
+        self.assertEqual(counted(b"e1\n" + diag), 3)                    # one read with the command's bytes
+        self.assertEqual(counted(b"abc", diag), 3)                      # glued to a partial line
+        self.assertEqual(counted(b"e1\n", diag[:9], diag[9:]), 3)       # a read cut it
+        self.assertEqual(counted(b"e1\n", diag[:1], diag[1:]), 3)
+        for cut in range(1, len(diag)):
+            self.assertEqual(counted(b"abc", diag[:cut], diag[cut:]), 3, cut)   # glued and cut anywhere
+        self.assertEqual(counted(b"e1\nabx"), 6)                       # a plain partial line is the command's
+        n, out = [], io.BytesIO()                                       # held before the run began: never its
+        f = rd_run.StatusFilter(nonce, out, lambda line: None, on_bytes=n.append)
+        f.resumable = True
+        f.feed(b"ControlSocket /tmp/rr-x already exists, disabling multiplexing\n")
+        f.feed(("%s STARTED 1\n" % nonce).encode())
+        f.feed(b"e1\n")
+        f.close()
+        self.assertEqual(sum(n), 3)
+        self.assertEqual(counted(b"e1\n", diag, diag), 3)              # ServerAlive says it more than once
+        self.assertEqual(counted(b"e1\n", diag, b"more\n"), 3 + len(diag) + 5)   # output followed: the command's
+        line = b"ssh: connect to host hp port 22: Operation timed out\n"
+        self.assertEqual(counted(b"e1\n", line, resumable=False), 3 + len(line))   # not a detached run: as before
 
     def test_attached_marks_the_run_started(self):
         s = self.session()
