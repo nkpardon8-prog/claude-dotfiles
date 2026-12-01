@@ -266,6 +266,58 @@ chk "and pauses with kind other" "$(kind)" "other"
 chk "the pause reason names the refusing lint" "$(reason | grep -c 'lint-skill-size')" "1"
 done_skill > "$A/commands/post-compact-resume.md"; reset_a; rm -f "$HELD_A"
 
+echo "== T13 a secret refusal pauses at once on the FIRST verdict, even if a rescan comes back clean =="
+# Shape: another git process removes the offending blob between two scans, so a second scan of
+# the index is clean. The stub scanner reports a hit on its first --staged call and clean after.
+reset_a
+SCAN_N="$WORK/scan-calls"; rm -f "$SCAN_N"
+cp "$A/scripts/secret-scan.sh" "$WORK/secret-scan.real"
+# skip-worktree keeps the stub out of `git add -A` and out of the revert guard's view.
+git -C "$A" update-index --skip-worktree scripts/secret-scan.sh
+FIX_SECRET="FIXTURE-MATCHED-$(printf 'TEXT')-7731"
+cat > "$A/scripts/secret-scan.sh" <<STUB
+#!/bin/bash
+[ "\$1" = --staged ] || exit 0
+n=\$(( \$(cat "$SCAN_N" 2>/dev/null || echo 0) + 1 )); echo "\$n" > "$SCAN_N"
+if [ "\$n" -eq 1 ]; then
+    { echo "BLOCKED: secret detected. Aborting."; echo "notes.txt:1:token=$FIX_SECRET"; } >&2
+    exit 2
+fi
+exit 0
+STUB
+echo "a's edit for T13" >> "$A/notes.txt"
+_head=$(git -C "$A" rev-parse HEAD)
+chk "secret refusal exits 2" "$(sync host-a)" "2"
+chk "and pauses at once with kind secret" "$(kind)" "secret"
+chk "nothing was committed" "$(git -C "$A" rev-parse HEAD)" "$_head"
+chk "no retry hold was started" "$([ -f "$HELD_A" ] && echo present || echo absent)" "absent"
+
+echo "== T14 refusal output never carries the scanner's matched text =="
+chk "the sync log has no matched text" "$(grep -c "$FIX_SECRET" "$WORK/host-a.log")" "0"
+chk "the pause marker has no matched text" "$(cat "$MA" 2>/dev/null | grep -c "$FIX_SECRET")" "0"
+# The same holds when the refusal reaches the commit itself (pre-scan clean, hook scanner hits).
+reset_a; echo 0 > "$SCAN_N"
+perl -0pi -e 's/-eq 1 \]/-eq 2 ]/' "$A/scripts/secret-scan.sh"
+chk "a commit refused by the hook's scanner exits 5 (held)" "$(sync host-a)" "5"
+chk "that log has no matched text either" "$(grep -c "$FIX_SECRET" "$WORK/host-a.log")" "0"
+chk "no commit-output temp file is left behind" \
+    "$(find "${TMPDIR:-/tmp}" -maxdepth 1 -name 'dotfiles-commit.*' -newer "$SCAN_N" 2>/dev/null | wc -l | tr -d ' ')" "0"
+cp "$WORK/secret-scan.real" "$A/scripts/secret-scan.sh"
+git -C "$A" update-index --no-skip-worktree scripts/secret-scan.sh; git -C "$A" checkout -q HEAD -- notes.txt
+reset_a; rm -f "$HELD_A"
+
+echo "== T15 a hold value with a leading zero is read as base 10 =="
+big_skill > "$A/commands/post-compact-resume.md"
+echo 08 > "$HELD_A"   # digit-only, valid, and octal-invalid; an epoch of 8 is far past the grace window
+chk "a refusal with hold 08 exits 5 and pauses" "$(sync host-a):$(kind)" "5:other"
+chk "with no arithmetic error in the log" "$(grep -c 'value too great for base' "$WORK/host-a.log")" "0"
+reset_a
+echo "$(date +%s)" > "$HELD_A"; _hv=$(cat "$HELD_A"); chmod 000 "$HELD_A"
+chk "an unreadable hold is not overwritten (held, no pause)" "$(sync host-a):$([ -f "$MA" ] && echo paused || echo none)" "5:none"
+chmod 600 "$HELD_A"
+chk "and keeps its original start" "$(cat "$HELD_A")" "$_hv"
+done_skill > "$A/commands/post-compact-resume.md"; reset_a; rm -f "$HELD_A"
+
 echo
 echo "---- $PASS passed, $FAIL failed ----"
 [ "$FAIL" -eq 0 ] || exit 1

@@ -88,6 +88,9 @@ DOTFILES_DIR="$HOME/.claude-dotfiles"
 cd "$DOTFILES_DIR" || exit 0
 # Commit-refusal hold (see "COMMIT REFUSALS" below): first-refusal epoch, out of the repo.
 _HELD="$HOME/.claude/.dotfiles-sync-commit-held"
+# Earlier versions captured commit output (which can carry secret-scan hit lines) in temp files
+# named dotfiles-commit.XXXXXX; an interrupted run could leave one. Nothing creates them now.
+/bin/rm -f "${TMPDIR:-/tmp}"/dotfiles-commit.??????
 _COMMIT_GRACE_S=1800
 
 # SELF-HEALING HOOK INSTALL. .git/hooks/ is untracked, so a `git pull` that brings in a
@@ -249,32 +252,51 @@ fi
 # COMMIT REFUSALS: RETRY BEFORE PAUSING, and say why. This hook fires after every tool call, so it
 # routinely stages a file an agent is halfway through editing, and a pre-commit lint or test
 # refuses it. Pausing on that first refusal halted all sync until a human removed the marker,
-# even after the author finished the edit a minute later - and the hook's own error went to
-# /dev/null, so the marker could not say which check refused. A secret, or a staged set the
-# scanner cannot prove clean, still pauses at once; any other refusal is held and retried by the
-# next run, and only pauses (naming the hook's error) once it has persisted for the whole grace
-# window. Proof: scripts/hooks/test-sync-revert-guard.sh, "T12".
+# even after the author finished the edit a minute later. A secret, or a staged set the scanner
+# cannot prove clean, still pauses at once; any other refusal is held and retried by the next run,
+# and only pauses (naming the refusing check) once it has persisted for the whole grace window.
+#
+# The staged set is scanned ONCE, before the commit, and the pause decision branches on that one
+# verdict. Rescanning the index after a refusal is wrong: another git process can drop the
+# offending blob between two scans, and the clean second verdict then files a detected secret as a
+# retryable refusal. Neither the scanner's output nor the commit's output is ever printed or
+# written to disk: both can carry the matched secret text. Proof: scripts/hooks/test-sync-revert-guard.sh,
+# "T12" to "T15".
 if git diff --cached --quiet; then
     /bin/rm -f "$_HELD"   # nothing staged - benign, fall through (push may still deliver an earlier held commit)
 else
-    _cout=$(mktemp "${TMPDIR:-/tmp}/dotfiles-commit.XXXXXX") || {
-        _pause "could not create a temp file for the commit output - staged changes are NOT committed"; exit 5; }
-    if git commit -m "auto-sync: $(date +%Y-%m-%d-%H:%M) from $_host" >"$_cout" 2>&1; then
-        /bin/rm -f "$_cout" "$_HELD"
+    bash "$DOTFILES_DIR/scripts/secret-scan.sh" --staged >/dev/null 2>&1
+    _src=$?
+    case "$_src" in
+        0) ;;
+        2)
+            echo "dotfiles-sync: secret-scan found a secret in the staged files - nothing committed. Details: bash $DOTFILES_DIR/scripts/secret-scan.sh --staged" >&2
+            _pause "secret-scan found a secret in the staged files - nothing committed" secret; exit 2 ;;
+        *)
+            _pause "secret-scan could not prove the staged files clean (exit $_src) - nothing committed" unproven; exit 3 ;;
+    esac
+    if _cout=$(git commit -m "auto-sync: $(date +%Y-%m-%d-%H:%M) from $_host" 2>&1); then
+        /bin/rm -f "$_HELD"
     else
-        cat "$_cout" >&2
-        _why=$(grep -m1 -E 'FAIL|BLOCKED|Failed|error|fatal' "$_cout" || grep -m1 . "$_cout")
-        /bin/rm -f "$_cout"
-        bash "$DOTFILES_DIR/scripts/secret-scan.sh" --staged >/dev/null 2>&1
-        _src=$?
-        case "$_src" in
-            0) ;;
-            2) _pause "commit refused and secret-scan found a secret in the staged files" secret; exit 2 ;;
-            *) _pause "commit refused and secret-scan could not prove the staged files clean (exit $_src)" unproven; exit 3 ;;
-        esac
+        # Name the refusing check from the output ABOVE the scanner's banner only; the banner's
+        # hit lines carry matched text.
+        _why=$(printf '%s\n' "$_cout" | sed -e '/^BLOCKED: secret detected/,$d' -e '/^=====/,$d' \
+            | grep -m1 -E 'FAIL|BLOCKED|Failed|error|fatal' | cut -c1-200)
+        _cout=""
         _now=$(date +%s)
-        _first=$(head -1 "$_HELD" 2>/dev/null)
-        case "$_first" in ''|*[!0-9]*) _first=$_now; echo "$_now" > "$_HELD" ;; esac
+        # The hold is a first-refusal epoch. Read it as base 10: a digit-only value with a leading
+        # zero (08) is octal-invalid and aborts the arithmetic. A missing or malformed value means
+        # no hold has started; an existing hold that cannot be read is not overwritten.
+        _first=""
+        [ -r "$_HELD" ] && _first=$(head -1 "$_HELD" 2>/dev/null)
+        case "$_first" in
+            ''|*[!0-9]*) _first="" ;;
+            *) [ "${#_first}" -le 12 ] && _first=$((10#$_first)) || _first="" ;;
+        esac
+        if [ -z "$_first" ]; then
+            _first=$_now
+            [ -e "$_HELD" ] && [ ! -r "$_HELD" ] || echo "$_now" > "$_HELD"
+        fi
         if [ $((_now - _first)) -lt "$_COMMIT_GRACE_S" ]; then
             echo "dotfiles-sync: commit refused (${_why:-no hook output}) - holding, the next run retries; pauses after $((_COMMIT_GRACE_S / 60)) min of refusals." >&2
             exit 5
