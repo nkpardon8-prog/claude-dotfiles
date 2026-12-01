@@ -911,9 +911,9 @@ class MoverUnit(unittest.TestCase):
             self.assertEqual(got["mirrors"][0], "0123456789ab")
             self.assertEqual(len(rd_run.probe_lanes({"rr_shard_max": 2}, wt)["mirrors"]), 5)
             self.assertEqual(rd_run.probe_lanes({}, wt, held=("w1", 0))["lanes"], {"w1": 0, "w2": 1})
-            with mock.patch.dict(os.environ, {"RRUN_SHARD": "12"}):         # forced: 12 shards may share a worker
+            with mock.patch.object(rd_pool, "shard_mode", return_value=12):   # RRUN_SHARD=12: 12 may share a worker
                 self.assertEqual(len(rd_run.probe_lanes({}, wt)["mirrors"]), 15)
-            with mock.patch.dict(os.environ, {"RRUN_SHARD": "100000"}):     # bounded however large
+            with mock.patch.object(rd_pool, "shard_mode", return_value=100000):   # bounded however large
                 self.assertEqual(len(rd_run.probe_lanes({}, wt)["mirrors"]), 67)
             here = mock.Mock(probe=None, queue_s=0.0, setup_s=0.0, rank_s=0.0, run_s=0.0, cfg={"host": "w1"})
             ctx = mock.Mock(cfg={}, job={"cls": "normal"}, wt=wt, deps=[], force=None)
