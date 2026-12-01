@@ -211,7 +211,7 @@
       "speed": 0.48,
       "max_slots": 14,
       "heavy_slots": 8,
-      "mem_gb": 8,
+      "mem_gb": 125,
       "name": "trialvm",
       "roles": [
         "worker"
