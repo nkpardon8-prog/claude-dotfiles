@@ -1406,6 +1406,10 @@ class Session:
             if self.wait_since is None:
                 self.wait_since = time.monotonic()
                 self.wake.set()
+                if self.cfg.get("rr_pinned"):
+                    note("%spinned to %s by --host / RRUN_HOST: this job can only wait for it, even while another "
+                         "worker is free. Drop the pin; to keep off one worker use --not NAME (RRUN_NOT)"
+                         % (self.tag, self.cfg["rr_pinned"]))
             self.waits += 1
             self.wait_note(rest)
         elif word == "SLOT":             # the runner took a slot after this wait (only ever on admission)
@@ -2139,6 +2143,7 @@ class Opts:
         self.where = environ.pop("RRUN_WHERE", "") == "1"
         self.bench = environ.pop("RRUN_BENCH", "") == "1"
         self.host = environ.pop("RRUN_HOST", "") or None
+        self.avoid = [n.strip() for n in environ.pop("RRUN_NOT", "").split(",") if n.strip()]
         raw = environ.pop("RRUN_OUTPUTS", "")
         self.outputs = [o.strip() for o in raw.split(",") if o.strip()]
         self.cache = environ.pop("RRUN_CACHE", "").strip() != "0"   # 0: run even with a cached result
@@ -2231,6 +2236,8 @@ def _rrun(argv, env_args, environ0):
     RESULT["job"] = not opts.where
     ROUTE_EXTRA["placed"] = placement(opts.host)
     cfg = rd_common.load_cfg()
+    if opts.avoid or opts.host:          # in cfg: every plan of this run (re-plan, move, hedge) sees it
+        cfg = dict(cfg, rr_not=opts.avoid, rr_pinned=opts.host)
     timing = Timing(os.environ.get("RRUN_TIMING") == "1")
     try:
         wt = resolve_worktree(os.getcwd())
@@ -2421,6 +2428,8 @@ def trigger_warm(cfg, plan, wt, dshas, job=None):
     0, so it starts once the foreground job is done; on lane 1+ it may warm meanwhile - never skipping
     the repo; the throttle (rr_warm_trigger_every_s) starts only when a warm really starts. -> True
     when a waiting warm was spawned."""
+    if cfg.get("rr_not"):        # the detached warmer prepares every worker, the excluded ones too
+        return False
     if not (plan.pool and wt and dshas and cfg.get("rr_warm_trigger", True)):
         return False
     cold = [h for h in plan.hosts + [h for h, _ in plan.ineligible]

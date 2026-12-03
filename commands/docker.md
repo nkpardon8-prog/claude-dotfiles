@@ -137,6 +137,19 @@ types into `rrun <cmd>`, and rrun picks the best worker in the pool (the worker 
 listed below; for any other heavy command, prefix `rrun` yourself (`rrun <cmd>`). Do not look for
 another way to get compute. `rrun --where <cmd>` shows which worker it would pick and why.
 
+**Do not pick the worker.** Unpinned, the pool places each job where it should finish soonest, re-plans while
+it waits and moves it when another worker frees up. A pin throws all of that away: the job can only wait for
+that one worker, even while others sit idle.
+- **Keep off a worker:** `rrun --not NAME[,NAME]` or `RRUN_NOT=NAME[,NAME]` (name or ssh alias; works as a
+  prefix on a hook-rewritten command too: `RRUN_NOT=hp npm test`). It affects only the command that carries
+  it - nothing is stored, no other window changes - and the pool still picks, waits and moves among the rest.
+  A name no fleet machine has, a list that leaves no worker, or one naming the `--host` worker exits 2. It
+  keeps pool workers out; a run that never reaches the pool (a cached result, a local run or fallback on this
+  machine) is as without it, and such a run starts no background warm. `--jobs` / `--bench` ignore it.
+- **Pin (`rrun --host NAME`, `RRUN_HOST`)** only when the result must come from that machine (a lane's push
+  rule, a measured comparison), for that command; never carry a pin into a handoff or a helper's prompt as a
+  standing rule. A pinned job that has to wait says so.
+
 - **Automatic (what is rewritten):** one-shot type-checks, tests, lint and DB jobs, in a git repo:
   - `npx [--prefix X] tsc` with `--noEmit`, or with `-p`/`-b` configs that all set `"noEmit": true`
     (an emitting `tsc` stays here: its output would land on the worker);

@@ -2088,6 +2088,12 @@ def pick_hosts(cfg, force=None, skipped=None):
         hosts = [Host("mini", dict(cfg))]
     else:
         hosts = [host_for(cfg, w) for w in workers]
+    pooled = len(hosts) >= 2         # before --not: one worker left is still planned as the pool (probed,
+    avoid = cfg.get("rr_not") or []  # and a heavy / db job still never falls back to this machine)
+    if avoid:
+        if not workers:
+            raise ValueError("--not needs the fleet's workers (fleet.json is missing or unusable here)")
+        hosts = without(cfg, hosts, avoid, force)
     if force:
         sel = [h for h in hosts if force in (h.name, h.cfg.get("host"))]
         if not sel:
@@ -2095,7 +2101,28 @@ def pick_hosts(cfg, force=None, skipped=None):
                              "; %s is this machine itself: %s" % (force, skipped[0][1])
                              if any(force in (_f(w, "name"), _f(w, "alias")) for w, _ in skipped) else ""))
         return sel, False
-    return hosts, len(hosts) >= 2
+    return hosts, pooled
+
+
+def without(cfg, hosts, avoid, force=None):
+    """hosts less the ones `rrun --not` / RRUN_NOT names (by name or ssh alias). A name no fleet machine has
+    is refused (a typo must not silently keep nothing off), as is a list that leaves no worker."""
+    known = {n for h in hosts for n in (h.name, h.cfg.get("host"))}
+    try:
+        import rd_fleet
+        known |= {_f(m, k) for m in rd_fleet.load(cfg) for k in ("name", "alias")}
+    except Exception:       # no usable fleet.json: only the hosts above are known
+        pass
+    bad = [n for n in avoid if n not in known]
+    if bad:
+        raise ValueError("--not: no worker named %r (have: %s)" % (bad[0], ", ".join(h.name for h in hosts)))
+    if force and any(force in (h.name, h.cfg.get("host")) and (h.name in avoid or h.cfg.get("host") in avoid)
+                     for h in hosts):
+        raise ValueError("--host %s and --not %s contradict each other" % (force, ",".join(avoid)))
+    left = [h for h in hosts if h.name not in avoid and h.cfg.get("host") not in avoid]
+    if not left:
+        raise ValueError("--not %s leaves no worker" % ",".join(avoid))
+    return left
 
 
 def pool_node_major(cfg):

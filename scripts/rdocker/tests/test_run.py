@@ -1575,6 +1575,20 @@ class WorktreeLanes(RunBase):
             self.assertRegex(runs, r" wgate=\S+ placed=%s$" % want)
             self.assertEqual(len(re.findall(r"\bplaced=", route)), 1, route)
 
+    def test_not_is_read_from_rrun_and_a_bad_name_never_runs_the_command(self):
+        from unittest import mock
+        env = {"RRUN_NOT": " hp, nickmbp ,", "RRUN_HOST": ""}
+        self.assertEqual(rd_run.Opts(env).avoid, ["hp", "nickmbp"])
+        self.assertEqual(env, {})                                          # popped: never reaches the command
+        self.write_cfg()                                  # no fleet: nothing to keep off, so it refuses
+        for argv, env in ((("--not", "nosuch"), {}), (("--not=nosuch",), {}), ((), {"RRUN_NOT": "nosuch"})):
+            r = self.rrun(*argv, "/bin/sh", "-c", "echo ran", **env)
+            self.assertEqual((r.returncode, r.stdout), (2, ""), r.stderr)
+            self.assertIn("--not needs the fleet's workers", r.stderr)
+        with mock.patch.object(rd_run.subprocess, "Popen") as popen:      # --not never starts the warmer
+            rd_run.trigger_warm({"rr_not": ["hp"]}, None, None, None, None)
+        self.assertFalse(popen.called)
+
     def test_a_push_lock_timeout_fails_the_attempt_and_never_pushes(self):
         from unittest import mock
         wt = rd_run.resolve_worktree(self.wt)

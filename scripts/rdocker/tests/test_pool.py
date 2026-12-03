@@ -207,6 +207,27 @@ class PlanUnit(unittest.TestCase):
         p, _ = self.plan([worker("a", 1.0), worker("b", 0.5)], {"a": probe(), "b": probe(speed=2.0)})
         self.assertEqual(self.names(p), ["b", "a"])
 
+    def test_not_leaves_the_named_workers_out_and_the_pool_picks_among_the_rest(self):
+        ms = [worker("a", 1.0), worker("b", 2.0), worker("c", 0.5), dict(worker("gone"), enabled=False)]
+        ans = {"a": probe(), "b": probe(), "c": probe()}
+        self.cfg["rr_not"] = ["b", "gone"]           # a disabled machine's name is accepted, not a typo
+        p, m = self.plan(ms, ans)
+        self.assertEqual(self.names(p), ["a", "c"])
+        self.assertTrue(p.pool)
+        self.assertNotIn("b", [c[0][0].name for c in m.call_args_list])      # never even probed
+        for avoid, force, why in ((["nosuch"], None, "no worker named 'nosuch'"),
+                                  (["a", "b", "c"], None, "leaves no worker"),
+                                  (["a"], "a", "contradict")):
+            self.cfg["rr_not"] = avoid
+            with self.assertRaisesRegex(ValueError, why):
+                self.plan(ms, ans, force=force)
+        self.cfg["rr_not"] = ["a", "c"]              # one left: still a probed pool, never an unchecked pin
+        p, m = self.plan(ms, ans)
+        self.assertEqual((self.names(p), p.pool, m.call_count), (["b"], True, 1))
+        self.cfg["rr_not"] = ["a"]                    # a pin that does not clash still works
+        p, _ = self.plan(ms, ans, force="c")
+        self.assertEqual(self.names(p), ["c"])
+
     def test_cont_request_follows_the_switch(self):
         for aware, want in ((1, True), (0, False)):
             self.cfg["rr_cont_aware"] = aware

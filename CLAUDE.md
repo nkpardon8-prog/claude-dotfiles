@@ -1,6 +1,6 @@
 # Global Rules
 
-Rules version: 2026-11-24. This file loads in every window on every machine. It says how we work;
+Rules version: 2026-12-03. This file loads in every window on every machine. It says how we work;
 each project's own CLAUDE.md holds that project's facts and hard rules.
 
 ## Ownership
@@ -116,6 +116,10 @@ generating `.env.example`, use the catalog's names.
   a hook rewrites the common ones to `rrun <cmd>`; prefix `rrun` yourself for anything else heavy.
   Results end with `rrun: pass | fail | infra | needs-human`: fix the code only on `fail`; `infra` is
   the pool, rerun it; the same `infra` twice, run `rdocker status` and tell the user.
+- Do not pick the worker: leave `--host` / `RRUN_HOST` unset so the pool places and moves each job. To keep
+  off a machine use `RRUN_NOT=<name>[,<name>]` (`rrun --not`). Pin only when the result must come from that
+  machine (a lane's push rule, a measured comparison), for that command; never write a pin into a handoff or
+  a helper's prompt as a standing rule.
 - No GitHub CI: Actions and Dependabot are off by design (they cost money); never add or re-enable
   workflows or Dependabot PRs. Each repo's own pre-push gate (its CLAUDE.md names it) runs on the pool
   before the push, and nothing runs after it: report the commands you ran and their `rrun` results,

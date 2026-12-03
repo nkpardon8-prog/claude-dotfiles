@@ -5,8 +5,10 @@
 #   rrun --where [cmd]       where the job would run now (probes the pool, runs nothing)
 #   rrun --bench             CPU benchmark on every worker (writes ~/rr/speed there)
 #   rrun --host NAME ...     only that worker;  rrun --outputs dist,x ... build outputs to copy back
+#   rrun --not NAME[,NAME] ... any worker but these (the pool still picks, waits and moves)
 #   rrun --jobs / --mine     running jobs on every worker (owner, worker, start, command) / only yours
-# rrun's own flags (before the command) travel to rd_run as RRUN_WHERE/RRUN_BENCH/RRUN_HOST/RRUN_OUTPUTS/RRUN_JOBS.
+# rrun's own flags (before the command) travel to rd_run as
+# RRUN_WHERE/RRUN_BENCH/RRUN_HOST/RRUN_NOT/RRUN_OUTPUTS/RRUN_JOBS.
 # Resolve our real directory (~/.local/bin/rrun is a symlink to this file); bash 3.2, no readlink -f.
 src="${BASH_SOURCE[0]}"
 while [ -L "$src" ]; do
@@ -26,6 +28,10 @@ while [ $# -gt 0 ]; do
       [ $# -ge 2 ] || { echo "rrun: $1 needs a value" >&2; exit 2; }
       if [ "$1" = --host ]; then export RRUN_HOST="$2"; else export RRUN_OUTPUTS="$2"; fi; shift 2 ;;
     --host=*) export RRUN_HOST="${1#--host=}"; shift ;;
+    --not)
+      [ $# -ge 2 ] || { echo "rrun: $1 needs a value" >&2; exit 2; }
+      export RRUN_NOT="$2"; shift 2 ;;
+    --not=*) export RRUN_NOT="${1#--not=}"; shift ;;
     --outputs=*) export RRUN_OUTPUTS="${1#--outputs=}"; shift ;;
     -e) [ $# -ge 2 ] || break; args+=("$1" "$2"); shift 2 ;;
     -e?*) args+=("$1"); shift ;;
