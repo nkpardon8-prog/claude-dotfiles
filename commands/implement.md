@@ -80,18 +80,19 @@ If the glob matches nothing, there are no assumption gates for this plan — rec
 
 Use the `Agent` tool with `subagent_type: "implementer"` for each chunk.
 
-**CLASSIFY EACH CHUNK BEFORE DISPATCH - you, not the worker, choose the lane.** There are two
-classes:
+**CLASSIFY EACH CHUNK BEFORE DISPATCH - you, not the worker, choose the lane.** Pick by how much is
+left to decide, not by how important the code is:
 
 | Class | Route | Signal |
 |---|---|---|
-| everything with judgment in it (the default) | **`implementer` definition** - pass no `model:` | any chunk not in the row below |
-| isolated, mechanical, fully specified | **Codex** via `scripts/codex-build-chunk.sh` | pure mechanical edit, no judgment left in it |
+| isolated, mechanical, fully specified | **Codex** via `scripts/codex-build-chunk.sh` (no Claude tokens) | pure edit, no judgment left in it |
+| well specified: the task text already makes the decisions | **`implementer-sonnet`** (Sonnet, high effort) | files, data shape and success criteria are named |
+| the worker must make design calls the task text does not | **`implementer`** (Opus) | open choices, tricky integration, hard debugging, PHI/money/auth/OD-write logic |
 
-There is no cheap Claude lane. Every implementer chunk runs at what `agents/implementer.md` sets
-(`claude-opus-5-5`, `effort: medium`) - never pass a `model:` override on the call. FAIL-SAFE: a chunk
-you forget to classify lands in the definition's lane, not Codex. The cost lever is chunk SIZE (Step 3:
-1-3 tasks) and prompt size (task text + invariants excerpt, not the whole plan), not a weaker model.
+Pass no `model:` override; each definition sets its own model and effort. When unsure between the
+Sonnet and Opus rows, pick Opus. If a Sonnet chunk comes back wrong twice, redo it on `implementer`.
+The other cost levers stay: chunk SIZE (Step 3: 1-3 tasks) and prompt size (task text + invariants
+excerpt, not the whole plan).
 
 - CRITICAL - chunk-parallel spawn: chunks whose table rows are marked parallel AND whose
   file sets are determinable from task text, pairwise disjoint, and free of hazard classes
