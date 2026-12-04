@@ -78,7 +78,7 @@ If the glob matches nothing, there are no assumption gates for this plan — rec
 
 ## Step 4: Spawn Implementation Agents
 
-Use the `Agent` tool with the chunk's lane (`subagent_type: "implementer-sonnet"` or `"implementer"`, per the table below), or Codex for mechanical chunks.
+Use the `Agent` tool with `subagent_type: "implementer"` for each Claude chunk, with the model and effort its lane in the table below names, or Codex for mechanical chunks.
 
 **CLASSIFY EACH CHUNK BEFORE DISPATCH - you, not the worker, choose the lane.** Pick by how much is
 left to decide, not by how important the code is:
@@ -86,11 +86,11 @@ left to decide, not by how important the code is:
 | Class | Route | Signal |
 |---|---|---|
 | isolated, mechanical, fully specified | **Codex** via `scripts/codex-build-chunk.sh` (no Claude tokens) | pure edit, no judgment left in it |
-| well specified: the task text already makes the decisions | **`implementer-sonnet`** (Sonnet, high effort) | files, data shape and success criteria are named |
-| the worker must make design calls the task text does not | **`implementer`** (Opus) | open choices, tricky integration, hard debugging, PHI/money/auth/OD-write logic |
+| well specified: the task text already makes the decisions | **`implementer`** with `model: "sonnet"`, `effort: "high"` on the call | files, data shape and success criteria are named |
+| the worker must make design calls the task text does not | **`implementer`**, no override (its definition: Opus, medium) | open choices, tricky integration, hard debugging, PHI/money/auth/OD-write logic |
 
-Pass no `model:` override; each definition sets its own model and effort. When unsure between the
-Sonnet and Opus rows, pick Opus. If a Sonnet chunk comes back wrong twice, redo it on `implementer`.
+The Sonnet row is the only override; this skill authorizes passing that model and effort. When unsure
+between the Sonnet and Opus rows, pick Opus. If a Sonnet chunk comes back wrong twice, redo it on Opus.
 The other cost levers stay: chunk SIZE (Step 3: 1-3 tasks) and prompt size (task text + invariants
 excerpt, not the whole plan).
 

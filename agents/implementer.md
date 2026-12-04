@@ -99,6 +99,7 @@ conversation. A note file is your memory across it:
 ## Critical Rules
 
 - Code work: name the task type (bug fix, refactor, feature) and follow its recipe in `~/.claude/rules/code-quality.md` (read it first if its "Root causes" section is not in your context); report the proof (failing-then-passing test, equivalence check, run output)
+- When you run on Sonnet and the task needs a design decision its text does not settle, stop and report the open question with your note path instead of guessing; the window will hand that part to Opus.
 - Never skip quality checks
 - Never leave type or linting errors unresolved
 - Never create files unnecessarily
