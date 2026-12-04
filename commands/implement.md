@@ -78,7 +78,7 @@ If the glob matches nothing, there are no assumption gates for this plan — rec
 
 ## Step 4: Spawn Implementation Agents
 
-Use the `Agent` tool with `subagent_type: "implementer"` for each chunk.
+Use the `Agent` tool with the chunk's lane (`subagent_type: "implementer-sonnet"` or `"implementer"`, per the table below), or Codex for mechanical chunks.
 
 **CLASSIFY EACH CHUNK BEFORE DISPATCH - you, not the worker, choose the lane.** Pick by how much is
 left to decide, not by how important the code is:

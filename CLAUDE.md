@@ -61,10 +61,13 @@ Skip testing only when explicitly told to.
 ## Model routing
 Pick the cheapest lane that gives the same quality; every step re-reads the conversation, so a heavier
 model on easy work only costs more.
-- Claude Opus helpers: work that needs judgment - writing or changing code, design calls, hard debugging.
-  Use Opus freely when a task needs it.
-- Claude Sonnet helpers: routine work at the same quality - searching code, reading files, summaries,
-  simple checks and routine review lanes. Never Fable.
+- Code, by how much is left to decide: fully specified mechanical edits -> Codex build lane
+  (`scripts/codex-build-chunk.sh`); well-specified chunks -> `implementer-sonnet`; work where the helper
+  must make design calls, hard debugging, or PHI/money/auth/OD-write logic -> `implementer` (Opus). Use
+  Opus freely when Sonnet is not enough; a Sonnet chunk that comes back wrong twice moves to Opus.
+- Claude Sonnet helpers (high effort): routine work at the same quality - searching code, reading files,
+  summaries, simple checks, routine review lanes; `general-purpose` defaults to Sonnet. Never Fable.
+- A helper's model and effort come from its own definition, not from the window that starts it.
 - `/plan`, `/discussion` and `/mission` stay led by Claude; keep at least one Claude lane in their
   research and review steps, with Codex alongside.
 - Codex `gpt-6.1-terra` at high effort: research, lookups, finding call sites, reading logs, drafting,

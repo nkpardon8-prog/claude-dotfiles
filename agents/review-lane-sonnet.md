@@ -3,7 +3,7 @@ name: review-lane-sonnet
 description: Workforce review lane for /codex-review's Architecture and Integration lenses - executes the lens prompt it is handed, read-only, and reports findings in the format that prompt requests. Sonnet 5.5 at medium effort.
 tools: Read, Grep, Glob, Bash
 model: claude-sonnet-5-5
-effort: medium
+effort: high
 color: green
 ---
 
