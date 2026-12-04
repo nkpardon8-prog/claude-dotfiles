@@ -67,7 +67,7 @@ git -C "$ROOT" fetch -q origin
    freed, what was skipped and why, where the archive is. Mention local snapshots (below).
 
 `execute.py` re-checks each worktree at the moment it acts on it: no process or Claude window
-inside it (snapshot refreshed every 10), no file changed in the last 3 days, and (for REMOVE) no
+inside it (snapshot refreshed every 10), no file changed in the last 3 days (`WT_RECENT_MINUTES` shortens this only when owners have released the exact list: use the minutes since they checked), and (for REMOVE) no
 uncommitted tracked edits. A worktree that became active after the inventory is skipped and logged.
 
 ## Gotchas found the hard way

@@ -8,6 +8,7 @@ every untracked + ignored file (except build/package dirs) to ARCHIVE/<name>/, t
 #   WT_ROOT    main checkout of the repo (required)
 #   WT_BASE    branch whose history counts as "merged" (default origin/dev, then origin/main)
 #   WT_OUT     run folder holding inventory/plan/keep lists/actions.log (default: this script's cwd)
+#   WT_RECENT_MINUTES skip a worktree with a file changed within this many minutes (default 4320)
 #   WT_ARCHIVE where untracked/ignored files of removed worktrees are copied (default <ROOT>/tmp/worktree-archive-<date>)
 import glob, json, os, shutil, subprocess, sys, time
 HERE = os.environ.get("WT_OUT") or os.getcwd()
@@ -15,6 +16,7 @@ ROOT = os.environ["WT_ROOT"].rstrip("/")
 ARCHIVE = os.environ.get("WT_ARCHIVE") or os.path.join(ROOT, "tmp", "worktree-archive-" + time.strftime("%Y-%m-%d"))
 DRY = "--dry-run" in sys.argv
 ONLY = sys.argv[sys.argv.index("--only") + 1] if "--only" in sys.argv else None
+RECENT_MIN = int(os.environ.get("WT_RECENT_MINUTES", 3 * 1440))  # shorten only for owner-released lists
 HEAVY = {"node_modules", "dist", "build", ".next", "coverage", ".turbo", ".vite", ".cache"}
 inv = {r["name"]: r for r in json.load(open(os.path.join(HERE, "inventory.json")))}
 log = open(os.path.join(HERE, "actions.log"), "a")
@@ -34,7 +36,7 @@ def in_use(path, cwds):
     return [c for c in cwds if c == path or c.startswith(path + "/")]
 def recently_edited(path):
     args = ["find", path, "(", "-name", "node_modules", "-o", "-name", ".git", "-o", "-name", "dist", "-o", "-name", "build", ")",
-            "-prune", "-o", "-type", "f", "-mtime", "-3", "-print", "-quit"]
+            "-prune", "-o", "-type", "f", "-mmin", f"-{RECENT_MIN}", "-print", "-quit"]
     return bool(subprocess.run(args, capture_output=True, text=True).stdout.strip())
 def du_kb(p):
     r = subprocess.run(["du", "-sk", p], capture_output=True, text=True)
@@ -82,7 +84,7 @@ for line in open(os.path.join(HERE, "plan.tsv")).read().splitlines()[1:]:
     if os.path.exists(os.path.join(path, "KEEP")): L(f"SKIP {name}: has a KEEP file"); continue
     u = in_use(path, cwds)
     if u: L(f"SKIP {name}: in use now ({u[0]})"); continue
-    if recently_edited(path): L(f"SKIP {name}: a file changed in the last 3 days"); continue
+    if recently_edited(path): L(f"SKIP {name}: a file changed in the last {RECENT_MIN} min"); continue
     if action == "NM_ONLY":
         got = 0
         for nm in [os.path.join(path, "node_modules")] + glob.glob(os.path.join(path, "*", "node_modules")):
