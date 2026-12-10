@@ -5,7 +5,7 @@
 # from the unpacked bundle (share/ next to server/rd-doctor.sh and reporter/rd-reporter.mjs):
 #   - /usr/local/bin/rdocker-share (the owner's switch; the menu-bar plugin finds it there), and a root-owned
 #     copy in /usr/local/libexec that the root daemon runs (never through PATH)
-#   - com.rdocker.worker LaunchDaemon (rd-worker-mac: AC-only keep-awake while sharing, sshd re-kick, the
+#   - com.rdocker.worker LaunchDaemon (rd-worker-mac: keep-awake while sharing (lid closed or on battery too, off below 10 % battery), sshd re-kick, the
 #     jobs count for the menu bar, the owner's "Off now (stop jobs)", the ~/rr prune every 10 min) and the
 #     prune it runs as rd: server/rd-tune.sh -> /usr/local/libexec/rd-tune
 #   - com.rdocker.doctor (install-doctor-mac.sh) and com.rdocker.power (install-power-mac.sh)

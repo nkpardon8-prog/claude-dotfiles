@@ -114,9 +114,16 @@ hourly `rdocker reporter-update` over ssh; yours, running as you, only by this r
 (root-owned; the daemon runs it as `rd`), and adds `com.rdocker.worker` (`rd-worker-mac.sh`, a root
 LaunchDaemon, RunAtLoad + KeepAlive, a 15 s loop):
 
-- **Awake while lent out:** sharing on (any level but off) -> it holds `caffeinate -s`, an assertion that is
-  valid only on AC power: plugged in, the Mac does not idle-sleep; on battery, or with the lid closed, it
-  sleeps as usual (asleep = unreachable, and the pool routes around it). Share off -> released.
+- **Awake while lent out:** sharing on (any level but off) -> the Mac stays awake, lid open or closed, plugged in
+  or not: it sets `pmset -a disablesleep 1` (the only way to hold a closed lid) and holds `caffeinate -s` on AC /
+  `caffeinate -i` on battery. On battery below 10 % (lowest internal battery) it lets go and the Mac sleeps as
+  usual (asleep = unreachable, and the pool routes around it); it holds again from 15 % or on AC, and after a
+  daemon restart it also waits for 15 % on battery. Share off, or the daemon stopping, puts `disablesleep` back
+  to 0. The mark file `/var/db/rdocker-disablesleep` is written before the switch is set: a daemon killed while
+  holding undoes it at its next start, and a `disablesleep` that was already on without our mark (the owner's
+  own) is never touched. To undo by hand: `sudo pmset -a disablesleep 0; sudo rm /var/db/rdocker-disablesleep`
+  (also before removing the daemon). A closed lid runs warm and a battery drains in a few hours under load; the
+  Mac's owner accepts that by sharing. A Mac gets this only when `install-worker-mac.sh` is re-run on it as root.
 - **ssh back after Tailscale:** the worker's sshd (`com.rdocker.sshd`) listens on the Tailscale address only,
   and Tailscale comes up after the boot daemons and can drop and return on wake or a wifi change. When that
   address is up but nothing listens on it for 2 ticks, it runs `launchctl kickstart -k system/com.rdocker.sshd`

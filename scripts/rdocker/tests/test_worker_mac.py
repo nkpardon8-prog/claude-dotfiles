@@ -1,4 +1,4 @@
-"""share/rd-worker-mac.sh (the Mac worker's stay-in-the-pool loop: AC-only keep-awake while sharing, sshd
+"""share/rd-worker-mac.sh (the Mac worker's stay-in-the-pool loop: keep-awake while sharing (lid closed or on battery too, off below 10 %), sshd
 re-kick when Tailscale returns, the menu's jobs count, the owner's "Off now"), its LaunchDaemon plist,
 install-worker-mac.sh and setup-mac-worker.sh. The loop runs for real
 against a temp share file and fake ifconfig / lsof / launchctl / caffeinate; nothing touches this machine's
@@ -57,6 +57,23 @@ class WorkerLoop(unittest.TestCase):
         # "caffeinate", so the loop's "still my caffeinate" check (ppid + command name) sees what it sees on a Mac
         self.caff = self.stub("caffeinate", "exec /usr/bin/perl -e '$0 = \"caffeinate\"; sleep 30'")
         self.pkill = self.stub("pkill", "exit 0")
+        # pmset stub with state: `-g batt` prints batt.out (or the next number of the "seq" file); `-g` prints the
+        # SleepDisabled state kept in the file "sleepdisabled"; `-a disablesleep N` writes it (fails while the
+        # file "pmset.fail" exists and N is 1)
+        self.batt_out = os.path.join(self.d, "batt.out")
+        self.sleepfile = os.path.join(self.d, "sleepdisabled")
+        self.seq = os.path.join(self.d, "seq")
+        self.pmset = self.stub("pmset", (
+            'case "$1 $2" in\n'
+            '  "-g batt") if [ -f "%(seq)s" ]; then n=$(cat "%(seq)s.n" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "%(seq)s.n"; '
+            'p=$(sed -n "${n}p" "%(seq)s"); [ -n "$p" ] || p=$(tail -n 1 "%(seq)s"); '
+            'echo "Now drawing from \'Battery Power\'"; printf " -InternalBattery-0 (id=1)\\t%%s%%%%; discharging;\\n" "$p"; '
+            'else cat "%(batt)s" 2>/dev/null; fi ;;\n'
+            '  "-g ") printf " SleepDisabled\\t\\t%%s\\n" "$(cat "%(sl)s" 2>/dev/null || echo 0)" ;;\n'
+            '  "-a disablesleep") if [ "$3" = 1 ] && [ -f "%(d)s/pmset.fail" ]; then exit 1; fi; echo "$3" > "%(sl)s" ;;\n'
+            'esac\nexit 0') % dict(seq=self.seq, batt=self.batt_out, sl=self.sleepfile, d=self.d))
+        self.mark = os.path.join(self.d, "disablesleep.mark")
+        self.set_power(None)
         self.slots = os.path.join(self.d, "rd-rr", "slots")
         self.status_file = os.path.join(self.d, "Shared", "rdocker", "status")
         self.req = os.path.join(self.d, "Shared", "rdocker", "stop-jobs")
@@ -73,6 +90,13 @@ class WorkerLoop(unittest.TestCase):
         else:
             write(self.share_file, level + "\n")
 
+    def set_power(self, pct, plugged=False):
+        if pct is None:
+            write(self.batt_out, "Now drawing from 'AC Power'\n -InternalBattery-0 (id=1)\t100%; charged; 0:00 remaining\n")
+        else:
+            write(self.batt_out, "Now drawing from '%s'\n -InternalBattery-0 (id=1)\t%d%%; %s; (no estimate) present: true\n" % (
+                "AC Power" if plugged else "Battery Power", pct, "charging" if plugged else "discharging"))
+
     def tailscale_up(self, up=True):
         p = os.path.join(self.d, "ifconfig.out")
         write(p, "utun4: flags=8051<UP,POINTOPOINT,RUNNING,MULTICAST> mtu 1280\n"
@@ -84,7 +108,8 @@ class WorkerLoop(unittest.TestCase):
             RR_SHARE_FILE=self.share_file, RD_SHARE_CMD=SHARE_CMD, RD_SSHD_CONF=self.conf, RD_SSHD_PLIST=self.plist,
             RD_IFCONFIG=self.ifconfig, RD_LSOF=self.lsof, RD_LAUNCHCTL=self.lctl, RD_CAFFEINATE=self.caff,
             RD_TICK_S="0.1", RD_TICKS=str(ticks), RD_SLOTS_DIR=self.slots, RD_STATUS_FILE=self.status_file,
-            RD_STOP_REQ=self.req, RD_PKILL=self.pkill), **extra})
+            RD_STOP_REQ=self.req, RD_PKILL=self.pkill, RD_PMSET=self.pmset,
+            RD_NOSLEEP_MARK=self.mark), **extra})
         r = subprocess.run(["/bin/sh", WORKER], capture_output=True, text=True, timeout=60, env=env)
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout
@@ -115,6 +140,134 @@ class WorkerLoop(unittest.TestCase):
                 time.sleep(0.1)
             self.assertFalse(self.caffeinate_alive())
 
+    def sleep_calls(self):
+        return [a for a in self.calls_of("pmset") if a.startswith("-a disablesleep")]
+
+    def sleep_state(self):
+        return read(self.sleepfile).strip() if os.path.exists(self.sleepfile) else "0"
+
+    def test_plugged_in_holds_the_mac_awake_with_the_lid_closed_too(self):
+        self.set_share("max")
+        self.set_power(60, plugged=True)
+        out = self.run_worker(3)
+        self.assertIn("plugged in", out)
+        self.assertEqual(self.sleep_calls(), ["-a disablesleep 1", "-a disablesleep 0"])   # once, undone at exit
+        self.assertEqual(self.sleep_state(), "0")
+        self.assertTrue(self.calls_of("caffeinate")[0].startswith("-s -w "))
+
+    def test_on_battery_the_mac_stays_awake_and_it_is_put_back_at_the_end(self):
+        self.set_share("max")
+        self.set_power(50)
+        out = self.run_worker(3)
+        self.assertIn("on battery at 50 %", out)
+        self.assertEqual(self.sleep_calls(), ["-a disablesleep 1", "-a disablesleep 0"])
+        self.assertEqual(len(self.calls_of("caffeinate")), 1)                  # one assertion, not one per tick
+        self.assertTrue(self.calls_of("caffeinate")[0].startswith("-i -w "))
+        self.assertFalse(os.path.exists(self.mark))
+        self.assertEqual(self.sleep_state(), "0")
+
+    def test_below_ten_percent_on_battery_it_lets_go_and_sleeps_as_usual(self):
+        self.set_share("max")
+        self.set_power(9)
+        out = self.run_worker(3)
+        self.assertIn("battery 9 %", out)
+        self.assertEqual(self.sleep_calls(), [])
+        self.assertEqual(self.calls_of("caffeinate"), [])
+
+    def test_hysteresis_holds_at_ten_releases_below_and_waits_for_fifteen(self):
+        self.set_share("max")
+        write(self.seq, "50\n10\n9\n12\n14\n15\n")
+        out = self.run_worker(6)
+        holds = [ln.split(" ", 1)[1][:13] for ln in out.splitlines() if " awake " in ln]
+        self.assertEqual(holds, ["awake hold (o", "awake release", "awake hold (o"], out)
+        # on 50 % and 10 % held, released at 9 / 12 / 14 %, held again at 15 %: two switch-ons, the last undone at exit
+        self.assertEqual(self.sleep_calls(), ["-a disablesleep 1", "-a disablesleep 0", "-a disablesleep 1", "-a disablesleep 0"])
+
+    def test_after_a_restart_on_battery_it_waits_for_fifteen_percent(self):
+        self.set_share("max")
+        self.set_power(12)
+        self.run_worker(2)
+        self.assertEqual(self.sleep_calls(), [])
+        self.set_power(15)
+        self.run_worker(2)
+        self.assertEqual(self.sleep_calls(), ["-a disablesleep 1", "-a disablesleep 0"])
+
+    def test_the_lowest_of_several_batteries_decides(self):
+        self.set_share("max")
+        write(self.batt_out, "Now drawing from 'Battery Power'\n -InternalBattery-0 (id=1)\t80%; discharging;\n"
+                             " -InternalBattery-1 (id=2)\t8%; discharging;\n")
+        self.run_worker(2)
+        self.assertEqual(self.sleep_calls(), [])
+
+    def test_a_desktop_without_a_battery_counts_as_plugged_in(self):
+        self.set_share("max")
+        write(self.batt_out, "Now drawing from 'AC Power'\n")
+        self.run_worker(2)
+        self.assertTrue(self.calls_of("caffeinate")[0].startswith("-s -w "))
+        self.assertEqual(self.sleep_calls()[0], "-a disablesleep 1")
+
+    def test_a_daemon_killed_while_holding_is_undone_by_the_next_one(self):
+        self.set_share("max")
+        self.set_power(50)
+        env = rdmods.child_env(self.d, self.bin, **dict(
+            RR_SHARE_FILE=self.share_file, RD_SHARE_CMD=SHARE_CMD, RD_SSHD_CONF=self.conf, RD_SSHD_PLIST=self.plist,
+            RD_IFCONFIG=self.ifconfig, RD_LSOF=self.lsof, RD_LAUNCHCTL=self.lctl, RD_CAFFEINATE=self.caff,
+            RD_TICK_S="0.1", RD_TICKS="0", RD_SLOTS_DIR=self.slots, RD_STATUS_FILE=self.status_file,
+            RD_STOP_REQ=self.req, RD_PKILL=self.pkill, RD_PMSET=self.pmset, RD_NOSLEEP_MARK=self.mark))
+        proc = subprocess.Popen(["/bin/sh", WORKER], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for _ in range(100):
+            if self.sleep_state() == "1":
+                break
+            time.sleep(0.1)
+        self.assertEqual(self.sleep_state(), "1")
+        proc.kill()                                                           # SIGKILL: no trap runs
+        proc.wait()
+        self.assertTrue(os.path.exists(self.mark))
+        self.set_share("off")
+        self.run_worker(1)
+        self.assertEqual(self.sleep_state(), "0")
+        self.assertFalse(os.path.exists(self.mark))
+
+    def test_a_setting_that_failed_to_turn_on_is_retried_and_undone_at_exit(self):
+        self.set_share("max")
+        self.set_power(50)
+        write(os.path.join(self.d, "pmset.fail"), "")
+        out = self.run_worker(2)
+        self.assertEqual(out.count("disablesleep on failed"), 2, out)           # tried every tick
+        self.assertEqual(self.sleep_state(), "0")
+        self.assertFalse(os.path.exists(self.mark))                            # undone at exit: the mark is not left behind
+
+    def test_a_sleep_setting_the_owner_set_is_never_touched(self):
+        write(self.sleepfile, "1\n")                                            # on, and no mark of ours
+        self.set_share("max")
+        self.set_power(50)
+        self.run_worker(2)
+        self.assertEqual(self.sleep_calls(), [])
+        self.assertEqual(self.sleep_state(), "1")
+
+    def test_a_sleep_switch_left_by_a_dead_daemon_is_put_back_when_sharing_is_off(self):
+        write(self.mark, "")
+        write(self.sleepfile, "1\n")
+        self.set_share("off")
+        out = self.run_worker(1)
+        self.assertEqual(self.sleep_calls(), ["-a disablesleep 0"])
+        self.assertIn("disablesleep off", out)
+        self.assertFalse(os.path.exists(self.mark))
+        self.assertEqual(self.sleep_state(), "0")
+
+    def test_an_unreadable_battery_reading_holds_nothing(self):
+        for text in ("garbage\n", "Now drawing from 'Battery Power'\n -InternalBattery-0 (id=1)\t(no reading)\n",
+                     "Now drawing from 'AC Power'\n -InternalBattery-0 (id=1)\t(no reading)\n"):
+            os.path.exists(self.calls) and os.unlink(self.calls)
+            self.set_share("max")
+            write(self.batt_out, text)
+            out = self.run_worker(2)
+            self.assertIn("unreadable", out)
+            self.assertEqual(self.calls_of("caffeinate"), [])
+            self.assertEqual(self.sleep_calls(), [])
+        write(self.batt_out, "")                                                # pmset itself failing
+        self.assertEqual(self.sleep_calls(), [])
+
     def test_sharing_off_or_unknown_never_keeps_the_mac_awake(self):
         self.set_share("off")
         out = self.run_worker(2)
@@ -122,7 +275,8 @@ class WorkerLoop(unittest.TestCase):
         self.assertEqual(self.calls_of("caffeinate"), [])
         env = rdmods.child_env(self.d, self.bin, RD_SHARE_CMD=os.path.join(self.d, "no-such-cmd"),
                                RD_SSHD_CONF=self.conf, RD_IFCONFIG=self.ifconfig, RD_LSOF=self.lsof,
-                               RD_LAUNCHCTL=self.lctl, RD_CAFFEINATE=self.caff, RD_TICK_S="0.1", RD_TICKS="2")
+                               RD_LAUNCHCTL=self.lctl, RD_CAFFEINATE=self.caff, RD_TICK_S="0.1", RD_TICKS="2",
+                               RD_PMSET=self.pmset, RD_NOSLEEP_MARK=self.mark)
         r = subprocess.run(["/bin/sh", WORKER], capture_output=True, text=True, timeout=60, env=env)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("share level unknown", r.stdout)                 # switch missing: no keep-awake

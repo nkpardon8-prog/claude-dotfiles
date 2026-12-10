@@ -2,9 +2,14 @@
 # rd-worker-mac: keeps a Mac worker in the pool through sleep, wifi changes, Tailscale reconnects and reboots.
 # Runs as root from the LaunchDaemon com.rdocker.worker (RunAtLoad + KeepAlive; install-worker-mac.sh). Every
 # RD_TICK_S (15 s):
-#   awake  sharing on (any level but off) -> hold `caffeinate -s`: an AC-only assertion, so a plugged-in Mac does
-#          not idle-sleep while it is lent out. On battery, or with the lid closed, the Mac sleeps as usual (asleep
-#          = unreachable; the pool routes around it). Share off -> released. It reads the owner's switch
+#   awake  sharing on (any level but off) -> the Mac stays awake, lid open or closed, plugged in or not:
+#          `pmset -a disablesleep 1` (root; the only thing that holds a closed lid) plus `caffeinate -s` on AC /
+#          `caffeinate -i` on battery. On battery below RD_BATT_MIN (10 %) everything is released and the Mac
+#          sleeps as usual (asleep = unreachable; the pool routes around it); it holds again from RD_BATT_RESUME
+#          (15 %) or on AC; after a daemon restart it also waits for 15 % when on battery. Share off -> released.
+#          The mark file RD_NOSLEEP_MARK is written BEFORE the switch is set and means "this daemon turned
+#          disablesleep on": a daemon killed while holding puts it back at its next start; a switch that was
+#          already on without our mark (the owner's own) is never touched. It reads the owner's switch
 #          (`rdocker-share level`) and never writes it: only the owner changes sharing.
 #   status jobs running here (rd's held slots, which the owner cannot read) -> RD_STATUS_FILE ("jobs=N", "ts=")
 #          for the owner's menu bar and `rdocker-share status`; rewritten when it changes, else every 45 s.
@@ -21,6 +26,7 @@
 #          images/volumes no container uses), single instance and at low priority; it logs what it removed.
 # Logs only changes (stdout; the plist sends it to /var/log/rd-worker-mac.log).
 # Env (tests): RD_SHARE_CMD, RD_SSHD_CONF, RD_SSHD_PLIST, RD_IFCONFIG, RD_LSOF, RD_LAUNCHCTL, RD_CAFFEINATE,
+# RD_PMSET, RD_BATT_MIN, RD_BATT_RESUME, RD_NOSLEEP_MARK,
 # RD_TICK_S, RD_TICKS (stop after that many ticks; 0 = run forever), RD_USER, RD_SLOTS_DIR, RD_STATUS_FILE,
 # RD_STOP_REQ, RD_PKILL, RD_TUNE (rd-tune.sh), RD_SUDO, RD_PRUNE_EVERY_S.
 set -u
@@ -37,6 +43,10 @@ IFCONFIG=${RD_IFCONFIG:-/sbin/ifconfig}
 LSOF=${RD_LSOF:-/usr/sbin/lsof}
 LCTL=${RD_LAUNCHCTL:-/bin/launchctl}
 CAFF=${RD_CAFFEINATE:-/usr/bin/caffeinate}
+PMSET=${RD_PMSET:-/usr/bin/pmset}
+BATT_MIN=${RD_BATT_MIN:-10}                 # on battery below this %: stop holding the Mac awake
+BATT_RESUME=${RD_BATT_RESUME:-15}           # and hold again from this % (or on AC): no flapping around the limit
+NOSLEEP_MARK=${RD_NOSLEEP_MARK:-/var/db/rdocker-disablesleep}
 TICK=${RD_TICK_S:-15}
 TICKS=${RD_TICKS:-0}
 TUNE=${RD_TUNE:-/usr/local/libexec/rd-tune}   # root-owned copy (install-worker-mac.sh)
@@ -46,30 +56,82 @@ PRUNE_EVERY=${RD_PRUNE_EVERY_S:-600}
 log() { echo "$(date +%Y-%m-%dT%H:%M:%S%z) $*"; }
 
 # ------------------------------------------------------------------------------------------------ awake
-cpid="" last_lvl=""
+cpid="" chold="" last_lvl="" last_mode="" low=1   # low=1 at start: on battery it holds from 15 %, not 10 %
 mine() {    # $cpid is still the caffeinate this loop started: our child, named like $CAFF (never a reused pid)
   [ -n "$cpid" ] || return 1
   # shellcheck disable=SC2046  # two words on purpose: ppid and command path
   set -- $(ps -o ppid= -o comm= -p "$cpid" 2>/dev/null)
   [ "${1:-}" = "$$" ] && [ "${2##*/}" = "${CAFF##*/}" ]
 }
-release() { mine && kill "$cpid" 2>/dev/null; cpid=""; }
-trap 'release; exit 0' TERM INT HUP
+release() { if mine; then kill "$cpid" 2>/dev/null; wait "$cpid" 2>/dev/null; fi; cpid="" chold=""; }
+sleep_disabled() {   # 0 | 1: the Mac's own SleepDisabled setting (unreadable = 0)
+  v=$("$PMSET" -g 2>/dev/null | awk '$1 == "SleepDisabled" { print $2; exit }')
+  [ "$v" = 1 ] && echo 1 || echo 0
+}
+nosleep_on() {
+  cur=$(sleep_disabled)
+  if [ -f "$NOSLEEP_MARK" ]; then [ "$cur" = 1 ] && return 0          # ours and still on
+  else [ "$cur" = 1 ] && return 0; fi                                   # on without our mark: the owner's, leave it
+  : > "$NOSLEEP_MARK" || { log "disablesleep not set (cannot write $NOSLEEP_MARK)"; return 0; }   # intent first, then the switch
+  if "$PMSET" -a disablesleep 1 >/dev/null 2>&1; then log "disablesleep on (sharing: Mac stays awake, lid closed too)"
+  else log "disablesleep on failed (mark kept: the switch may be half set; retried next tick)"; fi
+}
+nosleep_off() {
+  [ -f "$NOSLEEP_MARK" ] || return 0
+  if "$PMSET" -a disablesleep 0 >/dev/null 2>&1; then rm -f "$NOSLEEP_MARK"; log "disablesleep off"
+  else log "disablesleep off failed (will retry)"; fi
+}
+rest() { release; nosleep_off; }
+trap 'rest; exit 0' TERM INT HUP
+power() {   # -> src (ac | batt | unknown) and pct: the lowest present InternalBattery. A Mac with no battery that
+            # says "AC Power" is ac; a reading that fails or cannot be parsed is unknown (nothing is held then)
+  src=unknown pct=100
+  out=$("$PMSET" -g batt 2>/dev/null) || return 0
+  case $out in *"Battery Power"*) src=batt ;; *"AC Power"*) src=ac ;; *) return 0 ;; esac
+  p=$(printf '%s\n' "$out" | awk '/InternalBattery/ { for (i = 1; i <= NF; i++) if ($i ~ /^[0-9]+%;?$/) { v = $i + 0; if (m == "" || v < m) m = v } } END { if (m != "") print m }')
+  case $p in
+    ''|*[!0-9]*) case $out in *InternalBattery*) src=unknown ;; esac ;;   # a battery line we cannot read; no battery line = a desktop
+    *) pct=$p ;;
+  esac
+}
+hold() {    # $1 = caffeinate flag; one assertion, replaced when the flag changes
+  [ -n "$cpid" ] && ! mine && cpid="" chold=""
+  [ "$chold" = "$1" ] && return 0
+  release
+  "$CAFF" "$1" -w $$ & cpid=$! chold=$1
+}
 awake() {
   lvl=$("$SHARE" level 2>/dev/null)
   case $lvl in off|low|medium|high|custom|max) ;; *) lvl=unknown ;; esac
   [ "$lvl" != "$last_lvl" ] && log "share level $lvl"
   last_lvl=$lvl
-  [ -n "$cpid" ] && ! mine && cpid=""
+  mode=rest src=ac pct=100
   case $lvl in
     low|medium|high|custom|max)
-      if [ -z "$cpid" ]; then
-        "$CAFF" -s -w $$ & cpid=$!
-        log "awake hold (caffeinate -s pid $cpid: no idle sleep while plugged in and sharing)"
-      fi ;;
-    *)
-      if [ -n "$cpid" ]; then release; log "awake release (share $lvl)"; fi ;;
+      power
+      case $src in
+        ac) low=0 mode=ac ;;
+        batt)
+          if [ "$pct" -lt "$BATT_MIN" ]; then low=1
+          elif [ "$low" = 1 ] && [ "$pct" -lt "$BATT_RESUME" ]; then low=1
+          else low=0; fi
+          [ "$low" = 1 ] || mode=batt ;;
+      esac ;;
   esac
+  case $mode in
+    ac)   hold -s; nosleep_on ;;
+    batt) hold -i; nosleep_on ;;
+    *)    rest ;;
+  esac
+  [ "$mode" = "$last_mode" ] && return 0
+  case $mode in
+    ac)   log "awake hold (plugged in and sharing)" ;;
+    batt) log "awake hold (on battery at $pct %: no sleep, lid open or closed, until below $BATT_MIN %)" ;;
+    *)    if [ "$src" = unknown ] && [ "$lvl" != off ] && [ "$lvl" != unknown ]; then log "awake release (power state unreadable: the Mac sleeps as usual)"
+          elif [ "$src" = batt ] && [ "$low" = 1 ] && [ "$lvl" != off ] && [ "$lvl" != unknown ]; then log "awake release (battery $pct %: the Mac sleeps as usual until $BATT_RESUME %)"
+          elif [ -n "$last_mode" ] && [ "$last_mode" != rest ]; then log "awake release (share $lvl)"; fi ;;
+  esac
+  last_mode=$mode
 }
 
 # ------------------------------------------------------------------------------------------------- sshd
@@ -156,4 +218,4 @@ while :; do
   [ "$TICKS" -gt 0 ] && [ "$n" -ge "$TICKS" ] && break
   sleep "$TICK" & wait $!
 done
-release
+rest
