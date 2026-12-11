@@ -90,7 +90,11 @@ cd "$DOTFILES_DIR" || exit 0
 _HELD="$HOME/.claude/.dotfiles-sync-commit-held"
 # Earlier versions captured commit output (which can carry secret-scan hit lines) in temp files
 # named dotfiles-commit.XXXXXX; an interrupted run could leave one. Nothing creates them now.
-/bin/rm -f "${TMPDIR:-/tmp}"/dotfiles-commit.??????
+# Only mktemp's own shape is removed: a plain file of ours, mode 600, six alphanumerics. A user's
+# dotfiles-commit.backup (normal mode) survives.
+find "${TMPDIR:-/tmp}" -maxdepth 1 -type f -user "$(id -u)" -perm 600 \
+    -name 'dotfiles-commit.[A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9]' \
+    -exec /bin/rm -f {} + 2>/dev/null
 _COMMIT_GRACE_S=1800
 
 # SELF-HEALING HOOK INSTALL. .git/hooks/ is untracked, so a `git pull` that brings in a
@@ -275,18 +279,37 @@ else
         *)
             _pause "secret-scan could not prove the staged files clean (exit $_src) - nothing committed" unproven; exit 3 ;;
     esac
-    if _cout=$(git commit -m "auto-sync: $(date +%Y-%m-%d-%H:%M) from $_host" 2>&1); then
-        /bin/rm -f "$_HELD"
-    else
+    # The raw commit output can carry matched secret text: keep xtrace off while it is held.
+    case $- in *x*) _xt=1 ;; *) _xt=0 ;; esac
+    set +x
+    _cout=$(git commit -m "auto-sync: $(date +%Y-%m-%d-%H:%M) from $_host" 2>&1)
+    _crc=$?
+    _hook_secret=0
+    if [ "$_crc" -ne 0 ]; then
+        case "$_cout" in *'BLOCKED: secret detected'*) _hook_secret=1 ;; esac
         # Name the refusing check from the output ABOVE the scanner's banner only; the banner's
         # hit lines carry matched text.
         _why=$(printf '%s\n' "$_cout" | sed -e '/^BLOCKED: secret detected/,$d' -e '/^=====/,$d' \
             | grep -m1 -E 'FAIL|BLOCKED|Failed|error|fatal' | cut -c1-200)
-        _cout=""
+    fi
+    _cout=""
+    [ "$_xt" = 1 ] && set -x
+    if [ "$_crc" -eq 0 ]; then
+        /bin/rm -f "$_HELD"
+    else
+        if [ "$_hook_secret" = 1 ]; then
+            echo "dotfiles-sync: the commit hook found a secret in the staged files - nothing committed. Details: bash $DOTFILES_DIR/scripts/secret-scan.sh --staged" >&2
+            _pause "the commit hook's secret scan found a secret in the staged files - nothing committed" secret; exit 2
+        fi
+        if [ -e "$_HELD" ] && [ ! -r "$_HELD" ]; then
+            echo "dotfiles-sync: commit refused and the retry hold file cannot be read - pausing instead of retrying forever." >&2
+            _pause "commit refused (${_why:-no hook output}) and $_HELD is unreadable - fix its permissions or remove it, then rm the marker" other
+            exit 5
+        fi
         _now=$(date +%s)
         # The hold is a first-refusal epoch. Read it as base 10: a digit-only value with a leading
         # zero (08) is octal-invalid and aborts the arithmetic. A missing or malformed value means
-        # no hold has started; an existing hold that cannot be read is not overwritten.
+        # no hold has started; an unreadable hold pauses (above).
         _first=""
         [ -r "$_HELD" ] && _first=$(head -1 "$_HELD" 2>/dev/null)
         case "$_first" in
@@ -295,7 +318,7 @@ else
         esac
         if [ -z "$_first" ]; then
             _first=$_now
-            [ -e "$_HELD" ] && [ ! -r "$_HELD" ] || echo "$_now" > "$_HELD"
+            echo "$_now" > "$_HELD"
         fi
         if [ $((_now - _first)) -lt "$_COMMIT_GRACE_S" ]; then
             echo "dotfiles-sync: commit refused (${_why:-no hook output}) - holding, the next run retries; pauses after $((_COMMIT_GRACE_S / 60)) min of refusals." >&2

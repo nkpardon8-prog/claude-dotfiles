@@ -32,6 +32,8 @@ WORK=$(cd "$WORK" && pwd -P)
 cleanup() { chmod -R u+rwX "$WORK" 2>/dev/null; rm -rf "$WORK"; }
 trap 'cleanup' EXIT
 trap 'cleanup; exit 3' HUP INT TERM
+# The sync's startup cleanup works in $TMPDIR; give it a sandbox of its own.
+mkdir -p "$WORK/tmp"; export TMPDIR="$WORK/tmp"
 
 # A run from inside a git hook inherits GIT_DIR / GIT_INDEX_FILE; never let the sandbox use them.
 for _v in $(env | sed -n 's/^\(GIT_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$_v"; done
@@ -298,8 +300,14 @@ chk "the pause marker has no matched text" "$(cat "$MA" 2>/dev/null | grep -c "$
 # The same holds when the refusal reaches the commit itself (pre-scan clean, hook scanner hits).
 reset_a; echo 0 > "$SCAN_N"
 perl -0pi -e 's/-eq 1 \]/-eq 2 ]/' "$A/scripts/secret-scan.sh"
-chk "a commit refused by the hook's scanner exits 5 (held)" "$(sync host-a)" "5"
+chk "a secret caught only by the hook's scanner exits 2" "$(sync host-a)" "2"
+chk "and pauses at once with kind secret (no 30-minute retry)" "$(kind):$([ -f "$HELD_A" ] && echo held || echo none)" "secret:none"
 chk "that log has no matched text either" "$(grep -c "$FIX_SECRET" "$WORK/host-a.log")" "0"
+reset_a; echo 0 > "$SCAN_N"
+env HOME="$WORK/host-a" FAKE_HOST=host-a PATH="$SHIM:$PATH" \
+    bash -x "$A/scripts/dotfiles-sync.sh" > "$WORK/host-a.xlog" 2>&1
+chk "under bash -x the commit output (matched text) is never traced" "$(grep -c "$FIX_SECRET" "$WORK/host-a.xlog")" "0"
+chk "and that run still paused as secret" "$(kind)" "secret"
 chk "no commit-output temp file is left behind" \
     "$(find "${TMPDIR:-/tmp}" -maxdepth 1 -name 'dotfiles-commit.*' -newer "$SCAN_N" 2>/dev/null | wc -l | tr -d ' ')" "0"
 cp "$WORK/secret-scan.real" "$A/scripts/secret-scan.sh"
@@ -313,9 +321,18 @@ chk "a refusal with hold 08 exits 5 and pauses" "$(sync host-a):$(kind)" "5:othe
 chk "with no arithmetic error in the log" "$(grep -c 'value too great for base' "$WORK/host-a.log")" "0"
 reset_a
 echo "$(date +%s)" > "$HELD_A"; _hv=$(cat "$HELD_A"); chmod 000 "$HELD_A"
-chk "an unreadable hold is not overwritten (held, no pause)" "$(sync host-a):$([ -f "$MA" ] && echo paused || echo none)" "5:none"
+chk "an unreadable hold pauses instead of retrying forever" "$(sync host-a):$(kind)" "5:other"
+chk "with a plain message" "$(grep -c 'retry hold file cannot be read' "$WORK/host-a.log")" "1"
 chmod 600 "$HELD_A"
 chk "and keeps its original start" "$(cat "$HELD_A")" "$_hv"
+
+echo "== T16 startup cleanup removes only this script's own mktemp leftovers =="
+reset_a; rm -f "$HELD_A"
+echo keep > "$TMPDIR/dotfiles-commit.backup"
+echo stale > "$TMPDIR/dotfiles-commit.AbC123"; chmod 600 "$TMPDIR/dotfiles-commit.AbC123"
+sync host-a >/dev/null
+chk "a user file named dotfiles-commit.backup survives" "$([ -f "$TMPDIR/dotfiles-commit.backup" ] && echo kept)" "kept"
+chk "a mktemp-shaped leftover is removed" "$([ -f "$TMPDIR/dotfiles-commit.AbC123" ] && echo left || echo gone)" "gone"
 done_skill > "$A/commands/post-compact-resume.md"; reset_a; rm -f "$HELD_A"
 
 echo
