@@ -2272,6 +2272,10 @@ def cmd_find(session_id: str, query: str) -> int:
                   "line-codex-tab.py send refuses it. Rename one or address by session id.")
             return 0
         send = top.get("send") or top["address"]
+        if top.get("codex") and not top["state"].startswith("reachable"):
+            print("That Codex tab is not running (stale registration) - nothing to send to. "
+                  "Re-register the tab with line-codex-tab.py register.")
+            return 0
         if top.get("codex"):
             print(f"Codex tab - the SendMessage tool cannot reach it. Send with: "
                   f"python3 {CODEX_TAB_TOOL} send {send} \"<text>\" --from <you>")

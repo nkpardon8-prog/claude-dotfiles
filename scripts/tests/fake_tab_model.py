@@ -23,6 +23,7 @@ class TabModel:
         self.echo_submitted = True # the submitted text stays visible in the output
         self.leaked_enter = 0      # Enter presses that hit a dialog
         self.leaked_text = []      # text typed into a dialog
+        self.wrap = 0              # wrap the composer at this many columns (0 = no wrapping)
 
     def to_dict(self):
         return dict(self.__dict__)
@@ -51,6 +52,12 @@ class TabModel:
         self.composer = ""
         self.busy = self.work_on_submit
 
+    def wrapped(self, first, text, rest):
+        if not self.wrap or len(text) <= self.wrap:
+            return [first + text]
+        chunks = [text[i:i + self.wrap] for i in range(0, len(text), self.wrap)]
+        return [first + chunks[0]] + [rest + c for c in chunks[1:]]
+
     def render(self):
         if self.raw is not None:
             return self.raw
@@ -63,12 +70,12 @@ class TabModel:
                 return "\n".join(rows) + "\n"
             if self.busy:
                 rows.append("• Working (3s • esc to interrupt)")
-            rows += ["› " + (self.composer or PLACEHOLDER), "  gpt-6.2 high · ~/work"]
+            rows += self.wrapped("› ", self.composer or PLACEHOLDER, "  ") + ["  gpt-6.2 high · ~/work"]
             return "\n".join(rows) + "\n"
         if self.dialog:
             rows += ["Do you want to proceed?", "❯ 1. Yes", "  2. No"]
             return "\n".join(rows) + "\n"
         if self.busy:
             rows.append("✻ Pondering… (12s · esc to interrupt)")
-        rows += [RULE, "❯ " + self.composer, RULE, "  ? for shortcuts"]
+        rows += [RULE] + self.wrapped("❯ ", self.composer, "  ") + [RULE, "  ? for shortcuts"]
         return "\n".join(rows) + "\n"
