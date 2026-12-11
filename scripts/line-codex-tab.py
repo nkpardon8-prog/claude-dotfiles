@@ -667,9 +667,13 @@ def deliver_locked(t, text, sender):
         return finish("uncertain", "could not read the target screen; nothing was typed")
     if pre == "no-tab":
         return finish("no-tab")
-    st = box_of(t, pre)[0]
+    st, held_now = box_of(t, pre)
     if st == "draft":
-        return finish("draft", "the target holds unsent text; nothing was typed")
+        # A Claude window draws a grey "suggested next prompt" in its EMPTY box; the screen text carries no
+        # colour, so it reads exactly like typed text. Refusing is the safe direction: say what the box shows.
+        shown = f" (the box shows: {snip(held_now, 60)!r}; if that is only Claude's grey suggestion, it clears on any keystroke)" \
+            if t["kind"] == "claude" else ""
+        return finish("draft", "the target holds unsent text; nothing was typed" + shown)
     if st == "dialog":
         return finish("busy", "the target is showing a permission dialog; nothing was typed")
     if st == "unknown":

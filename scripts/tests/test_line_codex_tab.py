@@ -185,6 +185,108 @@ class ScreenReading(Base):
         self.assertEqual(self.m.claude_state(s), "idle")
 
 
+FIXTURES = HERE / "fixtures"
+
+
+class ClaudeRealScreens(Base):
+    """The composer reader on a screen captured from a real Pane Claude window that was WORKING with an
+    EMPTY prompt (spinner row and an update notice above the box, composer line `❯` + a no-break space,
+    3 footer rows). Idle, draft and suggestion variants are cut from the same capture."""
+    WORKING = (FIXTURES / "claude-pane-working-empty-prompt.txt").read_text()
+
+    def edit(self, text, drop=(), composer=None, swap=()):
+        rows = []
+        for r in text.splitlines():
+            if any(d in r for d in drop):
+                continue
+            if composer is not None and r.startswith("❯"):
+                r = "❯\xa0" + composer
+            rows.append(r)
+        out = "\n".join(rows) + "\n"
+        for a, b in swap:
+            self.assertIn(a, out)
+            out = out.replace(a, b)
+        return out
+
+    def idle(self, **kw):
+        return self.edit(self.WORKING, drop=("Frolicking", "Update installed"), swap=((" · esc to interrupt", ""),), **kw)
+
+    def test_the_capture_is_what_we_think_it_is(self):
+        row = next(r for r in self.WORKING.splitlines() if r.startswith("❯"))
+        self.assertEqual(row, "❯\xa0")
+        self.assertIn("Frolicking…", self.WORKING)
+        self.assertIn("Update installed", self.WORKING)
+
+    def test_working_with_an_empty_prompt_is_busy_not_draft(self):
+        self.assertEqual(self.m.claude_box(self.WORKING), ("busy", ""))
+
+    def test_idle_with_an_empty_prompt_is_idle(self):
+        self.assertEqual(self.m.claude_box(self.idle()), ("idle", ""))
+
+    def test_the_update_notice_alone_never_makes_a_draft(self):
+        notice_only = self.edit(self.WORKING, drop=("Frolicking",), swap=((" · esc to interrupt", ""),))
+        self.assertEqual(self.m.claude_box(notice_only), ("idle", ""))
+
+    def test_real_draft_text_is_a_draft_working_or_idle(self):
+        self.assertEqual(self.m.claude_box(self.edit(self.WORKING, composer="please also run the linter")),
+                         ("draft", "please also run the linter"))
+        self.assertEqual(self.m.claude_box(self.idle(composer="please also run the linter")),
+                         ("draft", "please also run the linter"))
+
+    def test_a_grey_suggested_prompt_reads_as_a_draft_and_is_refused_with_the_text_shown(self):
+        # The screen text has no colour, so a suggestion cannot be told from typing: the safe direction is to refuse.
+        screen = self.idle(composer="lmk when it's all done")
+        self.assertEqual(self.m.claude_box(screen), ("draft", "lmk when it's all done"))
+        t = self.claude_target(transport="pane", panel="aaaaaaaa-1111")
+        self.m.read_screen = lambda tt: screen
+        self.m.identity_problem = lambda tt: ""
+        self.m.deliver_locked(t, "hello", "orch")
+        self.assertEqual(self.last(), "draft")
+        self.assertTrue(any("lmk when it's all done" in l and "grey suggestion" in l for l in self.out))
+        self.assertEqual(self.typed, [])
+
+    def test_claudes_own_placeholder_hint_is_empty(self):
+        self.assertEqual(self.m.claude_box(self.idle(composer='Try "fix lint errors"'))[0], "idle")
+
+    def deliver_fixture(self, pre):
+        """Run deliver_locked on a Pane Claude window whose screen starts as `pre`; the fake window shows the typed
+        message in its box after typing and in its transcript (box empty again) after Enter."""
+        t = self.claude_target(transport="pane", panel="aaaaaaaa-1111")
+        typed, screens = [], [pre]
+        self.m.identity_problem = lambda tt: ""
+        self.m.read_screen = lambda tt: screens[-1]
+
+        def type_text(tt, body):
+            typed.append(body)
+            screens.append(self.edit(pre, composer=body))
+            return True
+
+        def press_enter(tt):
+            body = typed[-1]
+            screens.append(self.edit(pre, composer="").replace("\n✻ Frolicking", f"\n❯ {body}\n✻ Frolicking", 1)
+                           if "Frolicking" in pre else self.edit(pre, composer="") + f"\n❯ {body}\n")
+            return True
+
+        self.m.type_text, self.m.press_enter = type_text, press_enter
+        self.m.deliver_locked(t, "hello", "orch")
+        return typed
+
+    def test_a_working_window_with_an_empty_prompt_takes_the_message_and_queues_it(self):
+        typed = self.deliver_fixture(self.WORKING)
+        self.assertEqual(self.last(), "busy-queued")
+        self.assertEqual(len(typed), 1)
+
+    def test_an_idle_window_with_an_empty_prompt_takes_the_message(self):
+        typed = self.deliver_fixture(self.idle())
+        self.assertEqual(self.last(), "delivered")
+        self.assertEqual(len(typed), 1)
+
+    def test_a_real_draft_in_a_working_window_is_left_alone(self):
+        typed = self.deliver_fixture(self.edit(self.WORKING, composer="half a thought"))
+        self.assertEqual(self.last(), "draft")
+        self.assertEqual(typed, [])
+
+
 class TerminalDelivery(Base):
     def test_codex_idle_message_is_actually_received_text_first_then_separate_enter(self):
         t = self.codex_target()
