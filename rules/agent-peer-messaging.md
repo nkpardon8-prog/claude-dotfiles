@@ -79,10 +79,9 @@ under a second. Pass the ADDRESS column (not the `bridge:` line, which is for Se
 send`: a name found only on another Mac is probed and delivered over ssh. A Codex tab learns its own name with
 `line-codex-tab.py list` and registers (`register <name>`, then `--confirm`) if it is missing.
 
-Which directions work: any Pane tab on any Mac that has the dotfiles and an ssh alias (Pane typing works over
-ssh); a Terminal.app tab only from the Mac it lives on (macOS blocks Terminal scripting from an ssh login), so
-a Terminal-hosted tab such as the Air's `codex-a` answers a probe from the mini but cannot be typed into from
-there. Air to mini uses the `nickmini-docker` alias; mini to Air uses the `air-line` alias (both in
+Which directions work: any tab on any Mac that has the dotfiles and an ssh alias. Measured on real tabs: a
+Pane tab (the mini's `codex-mini`) is typed into over ssh from the Air, and a Terminal.app tab (the Air's
+`codex-a`) is typed into over ssh from the mini through the restricted key. Air to mini uses the `nickmini-docker` alias; mini to Air uses the `air-line` alias (both in
 `scripts/line-relay-peers.json` `_message_aliases`). An alias this Mac's ssh config does not know is skipped
 silently after its first failure (cached for an hour), so each Mac lists every alias and only its own resolve.
 
