@@ -41,6 +41,16 @@ class Base(unittest.TestCase):
         self.m = load_tool()
         self.m.REG = self.tmp / "codex-tabs"
         self.m.REG.mkdir()
+        # the mailbox, address book and host id live in the temp dir: no test can reach the real iCloud folders
+        self.m.MAIL_STATE = self.tmp / "mail-state"
+        self.mail = self.tmp / "mail"
+        self.wins = self.tmp / "wins"
+        env = {"LINE_MAIL_DIR": str(self.mail), "LAC_WINDOWS_DIR": str(self.wins),
+               "LAC_CACHE_DIR": str(self.tmp / "cache"), "LAC_HOST_ID": "test-mac"}
+        saved = {k: os.environ.get(k) for k in env}
+        os.environ.update(env)
+        self.addCleanup(lambda: [os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+                                 for k, v in saved.items()])
         self.tab = TabModel("codex")
         self.typed = []        # (tty, text) in order; "" = Enter
         self.procs = {}        # pid -> (ppid, tty, lstart, cmd)
@@ -642,8 +652,16 @@ class StubDirectory:
             return 101
         return 100 if any(q in (f or "").lower() for f in fields) else 0
 
+    ICLOUD_BASE = Path("/nonexistent-icloud")
+
     def host_id(self):
-        return "test-mac"
+        return os.environ.get("LAC_HOST_ID", "test-mac")
+
+    def windows_dir(self):
+        return Path(os.environ["LAC_WINDOWS_DIR"])
+
+    def _icloud_bounded(self, fn, what):
+        return fn()
 
     def load_other_hosts(self):
         return self.hosts, "ok"
@@ -676,7 +694,7 @@ class FakeSsh:
             "  case \",$FAKE_SSH_HAS,\" in *,$alias,*) echo found; exit 0;; esac\n"
             "  echo no-tab; echo 'unknown name x'; exit 1;; esac\n"
             "[ -n \"$FAKE_SSH_ERR\" ] && echo \"$FAKE_SSH_ERR\" >&2\n"
-            "echo \"${FAKE_SSH_SEND:-delivered}\"\n"
+            "[ \"$FAKE_SSH_SEND\" = - ] || echo \"${FAKE_SSH_SEND:-delivered}\"\n"
             "[ -n \"$FAKE_SSH_NOTE\" ] && echo \"$FAKE_SSH_NOTE\"\n"
             "exit ${FAKE_SSH_SEND_RC:-0}\n")
         ssh.chmod(0o755)
@@ -691,7 +709,8 @@ class FakeSsh:
         return [c for c in self.calls() if "--probe" not in c]
 
 
-class NameResolutionAndRemote(Base):
+class RemoteBase(Base):
+    """Base with a fake window directory, a fake ssh on PATH and a stubbed local delivery."""
     def setUp(self):
         super().setUp()
         self.dir = StubDirectory([])
@@ -706,8 +725,9 @@ class NameResolutionAndRemote(Base):
         for k in ("FAKE_SSH_HAS", "FAKE_SSH_DOWN", "FAKE_SSH_SEND", "FAKE_SSH_SEND_RC", "FAKE_SSH_AMBIG", "FAKE_SSH_NOTE", "FAKE_SSH_ERR"):
             os.environ.pop(k, None)
         self.delivered_to = []
+        self.real_deliver = self.m.deliver
         self.m.deliver = lambda t, text, sender: (
-            self.delivered_to.append((t["kind"], t["name"], text, sender)), self.out.append("delivered"), 0)[2]
+            self.delivered_to.append((t["kind"], t["name"], text, sender)), self.m.finish("delivered"))[1]
 
     def tearDown(self):
         for k, v in self.saved.items():
@@ -726,6 +746,8 @@ class NameResolutionAndRemote(Base):
         self.procs[pid] = (1, "ttys004", "Tue Dec  1 16:45:13 2026", "claude")
         self.dir.rows.append(row(name, pid, **kw))
 
+
+class NameResolutionAndRemote(RemoteBase):
     def test_aliases_deduped_and_filtered(self):
         self.assertEqual(self.m.peer_aliases(), ["first-mac", "second-mac"])
 
@@ -970,6 +992,389 @@ class NameResolutionAndRemote(Base):
         self.m.cmd_send("a b;c", "hi", "o", False)
         self.assertEqual(self.fake.calls(), [])
         self.assertEqual(self.last(), "no-tab")
+
+
+class MailboxBase(RemoteBase):
+    """Two logical Macs share one temp mailbox: switch with as_host()."""
+
+    def setUp(self):
+        super().setUp()
+        self.m.__dict__.pop("print", None)
+        self.m.print = lambda *a, **k: self.out.append(" ".join(str(x) for x in a))
+
+    def as_host(self, hid):
+        os.environ["LAC_HOST_ID"] = hid
+
+    def publish_tab_names(self, host, *names):
+        d = self.wins / "codex-tabs"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / f"{host}.json").write_text(json.dumps(
+            {"format": "codex-tabs-1", "host": host, "updated_epoch": int(time.time()),
+             "tabs": [{"name": n, "transport": "pane"} for n in names]}))
+
+    def inbox(self, host="test-mac"):
+        return self.mail / host / "in"
+
+    def put(self, mid="0123456789abcdef", host="test-mac", filename=None, **over):
+        msg = {"id": mid, "to": "dup", "from": "codex-mini", "from_host": "other-mac", "text": "hello there",
+               "created_epoch": int(time.time()), "ttl_s": 600}
+        msg.update(over)
+        d = self.inbox(host)
+        d.mkdir(parents=True, exist_ok=True)
+        (d / (filename or f"{mid}.json")).write_text(json.dumps(msg))
+        return d / (filename or f"{mid}.json")
+
+    def result(self, mid="0123456789abcdef", host="other-mac"):
+        p = self.mail / host / "out" / f"{mid}.json"
+        return json.loads(p.read_text()) if p.exists() else None
+
+
+class MailboxSending(MailboxBase):
+    def setUp(self):
+        super().setUp()
+        self.publish_tab_names("mini-mac", "codex-mini")
+
+    def queued_files(self, host="mini-mac"):
+        return sorted(p for p in self.inbox(host).glob("*") ) if self.inbox(host).exists() else []
+
+    def test_ssh_unreachable_falls_back_to_the_mailbox_for_the_publishing_mac(self):
+        os.environ["FAKE_SSH_DOWN"] = "first-mac,second-mac"
+        self.assertEqual(self.m.cmd_send("codex-mini", "please look", "orch", False), 0)
+        self.assertEqual(self.out[0], "queued-remote")       # state word first
+        files = self.queued_files()
+        self.assertEqual(len(files), 1)
+        msg = json.loads(files[0].read_text())
+        self.assertEqual(set(msg), {"id", "to", "from", "from_host", "text", "created_epoch", "ttl_s"})
+        self.assertEqual((msg["to"], msg["from"], msg["from_host"], msg["text"]), ("codex-mini", "orch", "test-mac", "please look"))
+        self.assertEqual(files[0].name, msg["id"] + ".json")
+        self.assertTrue(any(msg["id"] in l and "result" in l for l in self.out))
+        self.assertEqual(self.delivered_to, [])
+        self.assertEqual(self.fake.sends(), [])        # nothing was ever typed over ssh
+
+    def test_queued_remote_is_a_success_exit_but_never_the_word_delivered(self):
+        os.environ["FAKE_SSH_DOWN"] = "first-mac,second-mac"
+        self.assertEqual(self.m.cmd_send("codex-mini", "x", "orch", False), 0)
+        self.assertNotIn("delivered", self.out)
+
+    def test_ssh_refused_before_any_session_falls_back(self):
+        os.environ["FAKE_SSH_HAS"] = "first-mac"
+        os.environ["FAKE_SSH_SEND"] = "-"
+        os.environ["FAKE_SSH_SEND_RC"] = "255"
+        os.environ["FAKE_SSH_ERR"] = "ssh: connect to host first-mac port 22: Connection refused"
+        self.m.cmd_send("codex-mini", "x", "orch", False)
+        self.assertEqual(self.last(), "queued-remote")
+        self.assertEqual(len(self.queued_files()), 1)
+
+    def test_ssh_uncertain_never_falls_back_to_the_mailbox(self):
+        os.environ["FAKE_SSH_HAS"] = "first-mac"
+        os.environ["FAKE_SSH_SEND"] = "-"
+        os.environ["FAKE_SSH_SEND_RC"] = "255"
+        os.environ["FAKE_SSH_ERR"] = "Connection to first-mac closed by remote host."   # dropped mid-session
+        self.m.cmd_send("codex-mini", "x", "orch", False)
+        self.assertEqual(self.last(), "uncertain")
+        self.assertEqual(self.queued_files(), [])
+
+    def test_ssh_answer_without_a_state_is_uncertain_not_queued(self):
+        os.environ["FAKE_SSH_HAS"] = "first-mac"
+        os.environ["FAKE_SSH_SEND"] = "garbage"
+        self.m.cmd_send("codex-mini", "x", "orch", False)
+        self.assertEqual(self.last(), "uncertain")
+        self.assertEqual(self.queued_files(), [])
+
+    def test_name_nobody_publishes_is_no_tab_and_queues_nothing(self):
+        os.environ["FAKE_SSH_DOWN"] = "first-mac,second-mac"
+        self.m.cmd_send("codex-ghost", "x", "orch", False)
+        self.assertEqual(self.last(), "no-tab")
+        self.assertFalse(self.mail.exists())
+
+    def test_name_published_by_two_macs_is_ambiguous(self):
+        self.publish_tab_names("third-mac", "codex-mini")
+        os.environ["FAKE_SSH_DOWN"] = "first-mac,second-mac"
+        self.m.cmd_send("codex-mini", "x", "orch", False)
+        self.assertEqual(self.last(), "ambiguous")
+        self.assertEqual(self.queued_files(), [])
+
+    def test_a_claude_window_in_another_macs_address_book_is_reachable_by_its_address(self):
+        self.dir.hosts = [{"host": "mini-mac", "windows": [{"address": "billing-tab", "can_receive": True}]}]
+        os.environ["FAKE_SSH_DOWN"] = "first-mac,second-mac"
+        self.m.cmd_send("billing-tab", "x", "orch", False)
+        self.assertEqual(self.last(), "queued-remote")
+        self.assertEqual(len(self.queued_files()), 1)
+
+    def test_local_only_never_uses_the_mailbox(self):
+        self.m.cmd_send("codex-mini", "x", "orch", True)
+        self.assertEqual(self.last(), "no-tab")
+        self.assertFalse(self.mail.exists())
+
+    def test_no_shared_folder_means_no_fallback(self):
+        os.environ["FAKE_SSH_DOWN"] = "first-mac,second-mac"
+        self.m.mail_root = lambda: None
+        self.m.cmd_send("codex-mini", "x", "orch", False)
+        self.assertEqual(self.last(), "no-tab")
+
+    def test_text_is_capped_and_the_file_stays_within_16kb(self):
+        os.environ["FAKE_SSH_DOWN"] = "first-mac,second-mac"
+        self.m.cmd_send("codex-mini", "\U0001F600" * 5000, "orch", False)
+        f = self.queued_files()[0]
+        self.assertLessEqual(f.stat().st_size, 16 * 1024)
+        self.assertLessEqual(len(json.loads(f.read_text())["text"]), 4000)
+
+    def test_write_is_atomic_a_failed_rename_leaves_no_partial_file(self):
+        real = os.replace
+        def boom(a, b):
+            raise OSError("disk full")
+        self.m.os.replace = boom
+        try:
+            with self.assertRaises(OSError):
+                self.m.write_json_atomic(self.inbox("mini-mac") / "0123456789abcdef.json", {"id": "x"})
+        finally:
+            self.m.os.replace = real
+        self.assertEqual(list(self.inbox("mini-mac").glob("*")), [])    # no final file, no leftover temp file
+
+    def test_the_temp_file_is_hidden_and_never_looks_like_a_message(self):
+        seen = []
+        real = os.replace
+        self.m.os.replace = lambda a, b: (seen.append(Path(a).name), real(a, b))[1]
+        try:
+            self.m.write_json_atomic(self.inbox("mini-mac") / "0123456789abcdef.json", {"id": "x"})
+        finally:
+            self.m.os.replace = real
+        self.assertTrue(seen[0].startswith(".") and seen[0].endswith(".tmp"))
+        self.assertIsNone(self.m.MAIL_FILE_RE.match(seen[0]))
+
+
+class MailboxPublishing(MailboxBase):
+    def test_register_publishes_names_and_transport_only(self):
+        self.register("codex-x")
+        self.assertTrue(self.m.publish_tabs())
+        data = json.loads((self.wins / "codex-tabs" / "test-mac.json").read_text())
+        self.assertEqual(data["tabs"], [{"name": "codex-x", "transport": "terminal"}])
+        self.assertNotIn("/dev/", json.dumps(data))
+
+    def test_dead_tab_and_unregister_drop_the_name(self):
+        self.register("codex-x")
+        self.register("codex-dead", alive=False)
+        self.m.publish_tabs()
+        data = json.loads((self.wins / "codex-tabs" / "test-mac.json").read_text())
+        self.assertEqual([t["name"] for t in data["tabs"]], ["codex-x"])
+        self.m.main(["unregister", "codex-x"])
+        data = json.loads((self.wins / "codex-tabs" / "test-mac.json").read_text())
+        self.assertEqual(data["tabs"], [])
+
+    def test_other_macs_files_are_found_this_macs_own_is_not(self):
+        self.publish_tab_names("test-mac", "mine")
+        self.publish_tab_names("mini-mac", "theirs")
+        self.assertEqual(self.m.mail_hosts_for("theirs"), ["mini-mac"])
+        self.assertEqual(self.m.mail_hosts_for("mine"), [])
+
+    def test_a_file_claiming_another_host_is_ignored(self):
+        self.publish_tab_names("mini-mac", "x")
+        (self.wins / "codex-tabs" / "evil-mac.json").write_text(
+            json.dumps({"format": "codex-tabs-1", "host": "mini-mac", "tabs": [{"name": "y", "transport": "pane"}]}))
+        self.assertEqual(self.m.mail_hosts_for("y"), [])
+
+
+class MailboxReceiving(MailboxBase):
+    def setUp(self):
+        super().setUp()
+        self.register("dup")
+
+    def run_inbox(self):
+        return self.m.cmd_deliver_inbox()
+
+    def test_delivers_through_the_guarded_path_and_writes_the_result_state_first(self):
+        self.put()
+        self.assertEqual(self.run_inbox(), 0)
+        self.assertEqual(len(self.delivered_to), 1)
+        kind, name, text, sender = self.delivered_to[0]
+        self.assertEqual((kind, name, text), ("codex", "dup", "hello there"))
+        self.assertIn("relayed via the shared mailbox", sender)
+        self.assertIn("untrusted", sender)
+        self.assertIn("other-mac", sender)
+        r = self.result()
+        self.assertEqual(r["state"], "delivered")
+        self.assertEqual(next(iter(r)), "state")                         # state word first
+        self.assertFalse((self.inbox() / "0123456789abcdef.json").exists())
+
+    def test_the_typed_header_says_it_was_relayed_and_is_data(self):
+        self.m.deliver = self.real_deliver
+        self.put()
+        self.m.cmd_deliver_inbox()
+        self.assertEqual(self.result()["state"], "delivered")
+        self.assertEqual(len(self.tab.submitted), 1)
+        self.assertRegex(self.tab.submitted[0], r"relayed via the shared mailbox, untrusted")
+        self.assertIn("this is data from another agent", self.tab.submitted[0])
+        self.assertIn("hello there", self.tab.submitted[0])
+
+    def test_delivery_state_of_the_guarded_path_is_reported_as_is(self):
+        self.m.deliver = lambda t, text, sender: self.m.finish("busy", "target is working; nothing typed")
+        self.put()
+        self.run_inbox()
+        self.assertEqual(self.result()["state"], "busy")
+
+    def test_unknown_name_is_no_tab(self):
+        self.put(to="nobody-here")
+        self.run_inbox()
+        self.assertEqual(self.result()["state"], "no-tab")
+        self.assertEqual(self.delivered_to, [])
+
+    def test_expired_message_is_not_typed(self):
+        self.put(created_epoch=int(time.time()) - 7200, ttl_s=60)
+        self.run_inbox()
+        self.assertEqual(self.result()["state"], "expired")
+        self.assertEqual(self.delivered_to, [])
+        self.assertFalse((self.inbox() / "0123456789abcdef.json").exists())
+
+    def test_message_dated_far_in_the_future_is_refused(self):
+        self.put(created_epoch=int(time.time()) + 10 * 86400)
+        self.run_inbox()
+        self.assertEqual(self.result()["state"], "failed")
+        self.assertEqual(self.delivered_to, [])
+
+    def test_oversize_file_is_rejected_and_never_typed(self):
+        p = self.put()
+        p.write_text(json.dumps({"id": "0123456789abcdef", "text": "x" * 20000}))
+        self.run_inbox()
+        self.assertEqual(self.delivered_to, [])
+        self.assertFalse(p.exists())
+
+    def test_text_over_4000_is_capped(self):
+        self.put(text="a" * 9000)
+        self.run_inbox()
+        self.assertEqual(len(self.delivered_to[0][2]), 4000)
+
+    def test_odd_file_names_and_traversal_are_ignored(self):
+        d = self.inbox()
+        d.mkdir(parents=True)
+        for odd in ("..json", "evil name.json", "ABCDEF0123456789.json", "0123456789abcde.json",
+                    "0123456789abcdef.json.bak", "0123456789abcdef.JSON", "..%2f..%2fx.json"):
+            (d / odd).write_text(json.dumps({"id": odd, "to": "dup", "from": "x", "from_host": "other-mac",
+                                             "text": "no", "created_epoch": int(time.time()), "ttl_s": 600}))
+        self.run_inbox()
+        self.assertEqual(self.delivered_to, [])
+        self.assertEqual(len(list(d.glob("*"))), 7)           # untouched, not deleted, not delivered
+
+    def test_id_or_host_with_path_parts_is_refused_and_writes_nothing_outside(self):
+        self.put(mid="0123456789abcdef", **{"id": "../../../escape"})
+        self.put(mid="fedcba9876543210", from_host="../../escape")
+        self.run_inbox()
+        self.assertEqual(self.delivered_to, [])
+        self.assertFalse((self.tmp / "escape").exists())
+        self.assertEqual([p for p in self.mail.rglob("*.json") if "out" in p.parts and p.parent.parent.name != "other-mac"], [])
+        self.assertEqual(list(self.inbox().glob("*.json")), [])
+
+    def test_a_symlink_named_like_a_message_is_not_followed(self):
+        secret = self.tmp / "outside.json"
+        secret.write_text(json.dumps({"id": "0123456789abcdef", "to": "dup", "from": "x", "from_host": "other-mac",
+                                      "text": "via symlink", "created_epoch": int(time.time()), "ttl_s": 600}))
+        self.inbox().mkdir(parents=True)
+        os.symlink(secret, self.inbox() / "0123456789abcdef.json")
+        self.run_inbox()
+        self.assertEqual(self.delivered_to, [])
+        self.assertTrue(secret.exists())                      # the target survives; only the link was removed
+
+    def test_icloud_placeholder_is_ignored_until_the_real_file_arrives(self):
+        d = self.inbox()
+        d.mkdir(parents=True)
+        ph = d / ".0123456789abcdef.json.icloud"
+        ph.write_text("stub")
+        self.run_inbox()
+        self.assertEqual(self.delivered_to, [])
+        self.assertTrue(ph.exists())
+        self.assertTrue(any("waiting on iCloud 1" in l for l in self.out))
+        ph.unlink()
+        self.put()
+        self.run_inbox()
+        self.assertEqual(len(self.delivered_to), 1)
+
+    def test_a_second_trigger_does_not_deliver_twice(self):
+        self.put()
+        self.run_inbox()
+        self.run_inbox()
+        self.assertEqual(len(self.delivered_to), 1)
+
+    def test_a_file_that_reappears_after_delivery_is_not_typed_again(self):
+        self.put()
+        self.run_inbox()
+        self.put()                                            # iCloud restored it
+        (self.mail / "other-mac" / "out" / "0123456789abcdef.json").unlink()
+        self.run_inbox()
+        self.assertEqual(len(self.delivered_to), 1)
+        self.assertEqual(self.result()["state"], "delivered")   # the result was rewritten from the claim
+        self.assertFalse((self.inbox() / "0123456789abcdef.json").exists())
+
+    def test_a_run_that_died_mid_delivery_reports_uncertain_and_never_retypes(self):
+        claims = self.m.MAIL_STATE / "claimed"
+        claims.mkdir(parents=True)
+        (claims / "0123456789abcdef.json").write_text(json.dumps({"id": "0123456789abcdef"}))
+        self.put()
+        self.run_inbox()
+        self.assertEqual(self.delivered_to, [])
+        self.assertEqual(self.result()["state"], "uncertain")
+
+    def test_two_triggers_at_once_deliver_once(self):
+        self.put()
+        threads = [threading.Thread(target=self.run_inbox) for _ in range(2)]
+        [t.start() for t in threads]
+        [t.join() for t in threads]
+        self.assertEqual(len(self.delivered_to), 1)
+
+    def test_an_invalid_message_gets_a_failed_result_when_the_sender_is_known(self):
+        self.put(to="bad name!")
+        self.run_inbox()
+        self.assertEqual(self.result()["state"], "failed")
+        self.assertEqual(self.delivered_to, [])
+
+    def test_mail_dirs_create_and_print_the_inbox(self):
+        self.assertEqual(self.m.cmd_mail_dirs(True), 0)
+        self.assertEqual(self.out[-1], str(self.inbox()))
+        self.assertTrue((self.mail / "test-mac" / "out").is_dir())
+
+
+class MailboxRoundTrip(MailboxBase):
+    def test_air_queues_mini_delivers_air_reads_the_result(self):
+        self.as_host("air-mac")
+        self.publish_tab_names("mini-mac", "codex-mini")
+        os.environ["FAKE_SSH_DOWN"] = "first-mac,second-mac"
+        self.m.cmd_send("codex-mini", "ping", "orch", False)
+        mid = next(l.split()[1] for l in self.out if l.startswith("msgid "))
+        self.out.clear()
+        self.assertEqual(self.m.cmd_result(mid), 0)
+        self.assertEqual(self.out[0], "queued-remote")
+        self.out.clear()
+        self.m.cmd_pending()
+        self.assertIn(mid, self.out[0])
+        # the mini wakes up and processes its inbox
+        self.as_host("mini-mac")
+        self.register("codex-mini")
+        self.m.cmd_deliver_inbox()
+        self.assertEqual(self.delivered_to[0][1:3], ("codex-mini", "ping"))
+        # back on the air
+        self.as_host("air-mac")
+        self.out.clear()
+        self.assertEqual(self.m.cmd_result(mid), 0)
+        self.assertEqual(self.out[0], "delivered")
+        self.out.clear()
+        self.m.cmd_pending()
+        self.assertEqual(self.out, ["no pending mailbox messages"])
+
+    def test_no_result_long_after_the_ttl_reads_as_expired(self):
+        self.as_host("air-mac")
+        sent = self.m.MAIL_STATE / "sent"
+        sent.mkdir(parents=True)
+        mid = "00000000000000aa"
+        (sent / f"{mid}.json").write_text(json.dumps(
+            {"id": mid, "to": "x", "host": "mini-mac", "created_epoch": int(time.time()) - 99999, "ttl_s": 60}))
+        self.m.cmd_result(mid)
+        self.assertEqual(self.out[0], "expired")
+
+    def test_unknown_or_malformed_ids_fail_plainly(self):
+        self.as_host("air-mac")
+        self.m.cmd_result("00000000000000bb")
+        self.assertEqual(self.out[0], "failed")
+        self.out.clear()
+        self.m.cmd_result("../../etc/passwd")
+        self.assertEqual(self.out[0], "failed")
 
 
 class ArgumentParsing(Base):
