@@ -88,13 +88,6 @@ DOTFILES_DIR="$HOME/.claude-dotfiles"
 cd "$DOTFILES_DIR" || exit 0
 # Commit-refusal hold (see "COMMIT REFUSALS" below): first-refusal epoch, out of the repo.
 _HELD="$HOME/.claude/.dotfiles-sync-commit-held"
-# Earlier versions captured commit output (which can carry secret-scan hit lines) in temp files
-# named dotfiles-commit.XXXXXX; an interrupted run could leave one. Nothing creates them now.
-# Only mktemp's own shape is removed: a plain file of ours, mode 600, six alphanumerics. A user's
-# dotfiles-commit.backup (normal mode) survives.
-find "${TMPDIR:-/tmp}" -maxdepth 1 -type f -user "$(id -u)" -perm 600 \
-    -name 'dotfiles-commit.[A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9]' \
-    -exec /bin/rm -f {} + 2>/dev/null
 _COMMIT_GRACE_S=1800
 
 # SELF-HEALING HOOK INSTALL. .git/hooks/ is untracked, so a `git pull` that brings in a
@@ -318,7 +311,11 @@ else
         esac
         if [ -z "$_first" ]; then
             _first=$_now
-            echo "$_now" > "$_HELD"
+            if ! echo "$_now" > "$_HELD" 2>/dev/null; then
+                echo "dotfiles-sync: commit refused and the retry hold file cannot be written - pausing instead of retrying forever." >&2
+                _pause "commit refused (${_why:-no hook output}) and $_HELD cannot be written - fix its permissions or remove it, then rm the marker" other
+                exit 5
+            fi
         fi
         if [ $((_now - _first)) -lt "$_COMMIT_GRACE_S" ]; then
             echo "dotfiles-sync: commit refused (${_why:-no hook output}) - holding, the next run retries; pauses after $((_COMMIT_GRACE_S / 60)) min of refusals." >&2

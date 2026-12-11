@@ -32,8 +32,6 @@ WORK=$(cd "$WORK" && pwd -P)
 cleanup() { chmod -R u+rwX "$WORK" 2>/dev/null; rm -rf "$WORK"; }
 trap 'cleanup' EXIT
 trap 'cleanup; exit 3' HUP INT TERM
-# The sync's startup cleanup works in $TMPDIR; give it a sandbox of its own.
-mkdir -p "$WORK/tmp"; export TMPDIR="$WORK/tmp"
 
 # A run from inside a git hook inherits GIT_DIR / GIT_INDEX_FILE; never let the sandbox use them.
 for _v in $(env | sed -n 's/^\(GIT_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$_v"; done
@@ -326,13 +324,12 @@ chk "with a plain message" "$(grep -c 'retry hold file cannot be read' "$WORK/ho
 chmod 600 "$HELD_A"
 chk "and keeps its original start" "$(cat "$HELD_A")" "$_hv"
 
-echo "== T16 startup cleanup removes only this script's own mktemp leftovers =="
+echo "== T16 an empty hold that cannot be written pauses instead of restarting the clock =="
 reset_a; rm -f "$HELD_A"
-echo keep > "$TMPDIR/dotfiles-commit.backup"
-echo stale > "$TMPDIR/dotfiles-commit.AbC123"; chmod 600 "$TMPDIR/dotfiles-commit.AbC123"
-sync host-a >/dev/null
-chk "a user file named dotfiles-commit.backup survives" "$([ -f "$TMPDIR/dotfiles-commit.backup" ] && echo kept)" "kept"
-chk "a mktemp-shaped leftover is removed" "$([ -f "$TMPDIR/dotfiles-commit.AbC123" ] && echo left || echo gone)" "gone"
+: > "$HELD_A"; chmod 400 "$HELD_A"
+chk "a read-only empty hold pauses" "$(sync host-a):$(kind)" "5:other"
+chk "with a plain message" "$(grep -c 'retry hold file cannot be written' "$WORK/host-a.log")" "1"
+chmod 600 "$HELD_A"
 done_skill > "$A/commands/post-compact-resume.md"; reset_a; rm -f "$HELD_A"
 
 echo
