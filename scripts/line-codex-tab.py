@@ -679,7 +679,7 @@ def deliver_locked(t, text, sender):
     ast, aheld = box_of(t, after)
     if aheld.startswith(marker) or ast in ("draft", "dialog", "unknown"):
         return finish("uncertain", "the text may still be in the prompt box")
-    if marker not in after and ast != "busy":
+    if after.count(marker) <= pre.count(marker) and ast != "busy":
         return finish("uncertain", "no trace of the message on screen and the target is not working")
     return finish("busy-queued" if st == "busy" else "delivered")
 
