@@ -5,7 +5,8 @@
   "nicholass-mac-mini": "off",
   "_message_aliases": [
     "nickmini-docker",
-    "oldmini-docker"
+    "oldmini-docker",
+    "air-line"
   ],
-  "_message_aliases_comment": "ssh Host aliases line-codex-tab.py send tries, in order, when a name is not on this Mac. Only aliases of Macs that have ~/.claude-dotfiles. Terminal.app tabs cannot be typed into over ssh (macOS blocks it); Pane tabs can."
+  "_message_aliases_comment": "ssh Host aliases line-codex-tab.py send tries, in order, when a name is not on this Mac. Only aliases of Macs that have ~/.claude-dotfiles; an alias this Mac's ssh config does not know is skipped silently after its first failure. Terminal.app tabs cannot be typed into over ssh (macOS blocks it); Pane tabs can."
 }

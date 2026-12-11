@@ -72,7 +72,28 @@ short. `list`/`find` in `line-agent-communicator.py` also show Codex tabs, ranke
 Known residual risk (not eliminable from outside the tab): a few milliseconds pass between the final screen
 check and the Enter keypress, and a permission dialog could appear in that gap. Do not send to a tab that is
 mid-task unless the message can tolerate that.
+Who can I message? Never guess a name. `python3 ~/.claude-dotfiles/scripts/line-agent-communicator.py list`
+prints every name you can reach (Claude windows on every Mac, and the Codex tabs on this Mac) and `find "<words>"`
+resolves a human description ("the billing window") to one; both are plain text, no prompts, and finish in well
+under a second. Pass the ADDRESS column (not the `bridge:` line, which is for SendMessage) to `line-codex-tab.py
+send`: a name found only on another Mac is probed and delivered over ssh. A Codex tab learns its own name with
+`line-codex-tab.py list` and registers (`register <name>`, then `--confirm`) if it is missing.
+
 Which directions work: any Pane tab on any Mac that has the dotfiles and an ssh alias (Pane typing works over
-ssh); a Terminal.app tab only from the Mac it lives on (macOS blocks Terminal scripting from an ssh login).
-The Mac mini cannot start ssh to the MacBook Air, so mini-to-Air messages need an alias or key the owner adds;
-Air-to-mini needs the `nickmini-docker` alias (present today). Tests: `scripts/hooks/test-line-codex-tab.sh`.
+ssh); a Terminal.app tab only from the Mac it lives on (macOS blocks Terminal scripting from an ssh login), so
+a Terminal-hosted tab such as the Air's `codex-a` answers a probe from the mini but cannot be typed into from
+there. Air to mini uses the `nickmini-docker` alias; mini to Air uses the `air-line` alias (both in
+`scripts/line-relay-peers.json` `_message_aliases`). An alias this Mac's ssh config does not know is skipped
+silently after its first failure (cached for an hour), so each Mac lists every alias and only its own resolve.
+
+Key setup for mini to Air (the Air has Remote Login on). It is a dedicated key per direction, never a shared
+login: the mini holds `~/.ssh/line_air_ed25519` and the Host alias `air-line`; the Air's `~/.ssh/authorized_keys`
+carries that key's public half on one line labelled `line-mini-to-air`, prefixed
+`restrict,command="~/.claude-dotfiles/scripts/line-ssh-entry.sh"`. `restrict` turns off forwarding, ptys and
+agent use; the forced command lets exactly two commands through (`send --local-only --exact --stdin` and the same
+with `--probe`; the message itself travels as JSON on stdin) and refuses everything else with exit 126.
+`scripts/tests/test_line_codex_tab.py` (class SshEntryWrapper) pins that, and pins that the engine's
+`REMOTE_CMD` equals the wrapper's allowlist: change one, change the other in the same commit. To revoke, delete
+the `line-mini-to-air` line from the Air's `authorized_keys` (the key is then useless; Remote Login can stay
+on or be turned off in System Settings > General > Sharing). The key works in one direction only: Air to mini uses
+its own alias and key (`nickmini-docker`). Tests: `scripts/hooks/test-line-codex-tab.sh`.

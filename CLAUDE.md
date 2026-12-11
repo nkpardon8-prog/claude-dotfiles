@@ -52,6 +52,10 @@ name with SendMessage. Don't bloat it.
   registers itself once with `line-codex-tab.py register <name>` (run it twice, second time `--confirm`)
   and lists the others with `line-codex-tab.py list`. Check for Codex peers the same way you check for
   Claude ones before calling an agent unreachable.
+- **Never guess a name.** To see every name you can message (Claude windows on every Mac and Codex tabs) run
+  `python3 ~/.claude-dotfiles/scripts/line-agent-communicator.py list`; to resolve a human description (the
+  billing window) run `... find "<words>"` and pass the ADDRESS it prints to `send`. A Codex tab learns its
+  own name with `line-codex-tab.py list`, and registers if it is missing.
 
 ## Testing and docs
 - While building: run the targeted tests for what you changed.

@@ -1944,7 +1944,9 @@ def print_other_hosts(hosts: list[dict], state: str) -> None:
             if w["owns"]:
                 print(f"  {' ' * wn}  owns: {w['owns'][:96]}")
     print("Message a window on another Mac with SendMessage to its `send to` address (else its ADDRESS) -\n"
-          "it travels over Remote Control. `find \"<name>\"` prints the one to use.")
+          "it travels over Remote Control. `find \"<name>\"` prints the one to use.\n"
+          f"From a Codex tab or a plain shell (no SendMessage tool), use the ADDRESS itself:\n"
+          f"  python3 {CODEX_TAB_TOOL} send <ADDRESS> \"<text>\" --from <you>")
 
 
 def cmd_address_book_paths() -> int:
@@ -2281,6 +2283,7 @@ def cmd_find(session_id: str, query: str) -> int:
                   f"python3 {CODEX_TAB_TOOL} send {send} \"<text>\" --from <you>")
             return 0
         print(f"SendMessage to: {send}")
+        print(f"  From a Codex tab or a plain shell: python3 {CODEX_TAB_TOOL} send {top['address']} \"<text>\" --from <you>")
         if top_tier == 1 and send != top["address"]:
             print(f"  ({top['address']} on {top['where']} - use this bridge address, not the name: "
                   "a window's Remote Control title can lag its name, the bridge address never does)")
