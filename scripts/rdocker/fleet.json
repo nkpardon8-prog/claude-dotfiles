@@ -134,7 +134,7 @@
       "max_slots": 2,
       "heavy_slots": 1,
       "mem_gb": 8,
-      "enabled": false,
+      "enabled": true,
       "ts_key_expiry": "2027-04-16",
       "shards": false,
       "classes": [
@@ -158,7 +158,7 @@
       "max_slots": 2,
       "heavy_slots": 1,
       "mem_gb": 8,
-      "enabled": false,
+      "enabled": true,
       "ts_key_expiry": "2027-05-09",
       "shards": false,
       "classes": [
