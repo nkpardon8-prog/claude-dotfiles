@@ -66,6 +66,9 @@ at the start of the prompt, and says `delivered` only if the id shows on the tar
 The state word is the FIRST line of output (notes such as per-Mac probe results follow it). States: delivered, busy-queued (Claude was working; its box queues the text), busy (working, permission
 dialog, or another sender; nothing typed), draft (target holds unsent text; nothing typed), draft-left (OUR
 text was typed and NOT submitted; it may need clearing by hand), stale, no-tab, failed, uncertain, ambiguous.
+A Claude window's EMPTY box can show a grey "suggested next prompt"; the screen text has no colour, so it reads like
+typing and `draft` is returned (the note shows the box text). That is the safe direction: nothing is typed over it.
+A working window with a truly empty box is `busy-queued`, an idle one `delivered` (fixture: `scripts/tests/fixtures/`).
 An ssh drop during delivery is `uncertain` and is never retried elsewhere; remote output is shown. A long
 message that Codex shows as a collapsed paste cannot be verified and is left as `draft-left`: keep messages
 short. `list`/`find` in `line-agent-communicator.py` also show Codex tabs, ranked the same way.
