@@ -721,7 +721,7 @@ class NameResolutionAndRemote(Base):
 
     def test_ssh_drop_during_delivery_is_uncertain_and_no_other_destination_is_tried(self):
         os.environ["FAKE_SSH_HAS"] = "first-mac"
-        os.environ["FAKE_SSH_SEND"] = ""
+        os.environ["FAKE_SSH_SEND"] = "delivered"   # even if it printed a state before the link dropped
         os.environ["FAKE_SSH_SEND_RC"] = "255"
         self.assertEqual(self.m.cmd_send("zed", "hi", "o", False), 1)
         self.assertEqual(self.last(), "uncertain")
@@ -824,7 +824,7 @@ class CommunicatorCodexRows(unittest.TestCase):
         reg.mkdir()
         # a real separate process stands in for a live Codex: not this test process
         self.child = subprocess.Popen(["sleep", "120"])
-        self.addCleanup(self.child.kill)
+        self.addCleanup(lambda: (self.child.kill(), self.child.wait()))
         lstart = subprocess.run(["ps", "-o", "lstart=", "-p", str(self.child.pid)], capture_output=True,
                                 text=True).stdout.strip()
         old = "Mon Jan  1 00:00:00 2001"

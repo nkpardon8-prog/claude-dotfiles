@@ -238,9 +238,10 @@ def codex_box(text):
     if idx is None or len(rows) - 1 - idx > CODEX_FOOTER_ROWS or CHOICE_ROW.match(rows[idx]):
         return "unknown", ""
     held = rows[idx].lstrip()[1:].strip()
+    held = "" if held == PLACEHOLDER else held
     if any(("Working (" in l) or ("esc to interrupt" in l) for l in rows[-12:]):
         return "busy", held
-    return ("idle" if held in ("", PLACEHOLDER) else "draft"), held
+    return ("draft" if held else "idle"), held
 
 
 def codex_state(text):
@@ -736,7 +737,7 @@ def remote_send(alias, name, text, sender):
     """Deliver on another Mac. Any ssh failure or unreadable answer is `uncertain`, never a reason to try
     another destination: the remote side may already have typed and submitted."""
     r = ssh_run(alias, REMOTE_CMD, {"name": name, "text": clean(text), "from": clean(sender)[:80]})
-    if r is None or r[1] not in STATES:
+    if r is None or r[0] == 255 or r[1] not in STATES:
         return "uncertain"
     return r[1]
 
