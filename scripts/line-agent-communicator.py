@@ -2217,17 +2217,23 @@ def cmd_find(session_id: str, query: str) -> int:
     # find a window wherever it runs. Ties go to this Mac, then to a Mac that is awake.
     hosts, host_state = load_other_hosts()
     cands = []
+    want = query.strip().lower()
+    EXACT_LIVE = 1000   # an exact address of a live destination outranks every loose match, wherever it runs
     for r in rows:
         # `owns` is searched too: it is the only field that distinguishes two windows the folder
         # name alone cannot tell apart.
         sc = score_match(query, r["label"], r["name"], r["owns"], Path(r["cwd"]).name)
         if sc > 0:
+            if (r["name"] or "").strip().lower() == want and r["reachable"] and r["identity"] == "verified":
+                sc = EXACT_LIVE
             st = "reachable" if r["reachable"] else f"NOT reachable - {r['why']}"
             cands.append((sc, 0, {"address": r["name"], "label": r["label"] or "(unnamed)",
                                   "owns": r["owns"], "where": "this Mac", "state": st}))
     for ct in codex_tab_rows():
         sc = score_match(query, ct["name"], "Codex tab")
         if sc > 0:
+            # A stale registration is listed but never outranks a live window (send skips it the same way).
+            sc = (EXACT_LIVE if ct["name"].lower() == want else sc) if ct["reachable"] else 1
             st = "reachable (Codex tab)" if ct["reachable"] else f"NOT reachable - {ct['why']}"
             cands.append((sc, 0, {"address": ct["name"], "label": f"Codex tab ({ct['transport']})",
                                   "owns": "", "where": "this Mac", "state": st, "codex": True}))
@@ -2236,6 +2242,8 @@ def cmd_find(session_id: str, query: str) -> int:
             sc = score_match(query, w["caption"], w["address"], w["owns"], w["cwd_label"], w["label"])
             if sc <= 0:
                 continue
+            if h["live"] and w["can_receive"] and (w["address"] or "").lower() == want:
+                sc = EXACT_LIVE
             if h["live"]:
                 st = "live" if w["can_receive"] else "live, cannot receive"
             else:
@@ -2258,6 +2266,11 @@ def cmd_find(session_id: str, query: str) -> int:
                 print("  " + ACCOUNT_MISMATCH_TEXT.format(label=h["host_label"]))
         print()
         top_tier, top = cands[0][1], cands[0][2]
+        exact_live = [c for c in cands if c[0] >= EXACT_LIVE]
+        if len(exact_live) > 1:
+            print(f"AMBIGUOUS: {len(exact_live)} live destinations answer to exactly \"{query}\" - "
+                  "line-codex-tab.py send refuses it. Rename one or address by session id.")
+            return 0
         send = top.get("send") or top["address"]
         if top.get("codex"):
             print(f"Codex tab - the SendMessage tool cannot reach it. Send with: "
