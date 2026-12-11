@@ -2,5 +2,10 @@
   "_comment": "Which Mac each Mac swaps its window address book with over ssh (one swap updates both sides). Key = host id (line-agent-communicator.py host id). Value = ssh Host alias, or off. Macs on different iCloud accounts only see each other through this.",
   "_default": "off",
   "macbookair-m4": "nickmini-docker",
-  "nicholass-mac-mini": "off"
+  "nicholass-mac-mini": "off",
+  "_message_aliases": [
+    "nickmini-docker",
+    "oldmini-docker"
+  ],
+  "_message_aliases_comment": "ssh Host aliases line-codex-tab.py send tries, in order, when a name is not on this Mac. Only aliases of Macs that have ~/.claude-dotfiles. Terminal.app tabs cannot be typed into over ssh (macOS blocks it); Pane tabs can."
 }

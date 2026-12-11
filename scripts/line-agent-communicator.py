@@ -903,6 +903,50 @@ def collect_live_rows(me: str = "") -> tuple[list[dict], int]:
     return rows, skipped
 
 
+CODEX_TAB_TOOL = Path(__file__).resolve().parent / "line-codex-tab.py"
+
+
+def codex_tab_rows() -> list[dict]:
+    """Interactive Codex tabs registered on THIS Mac (~/.claude/codex-tabs), one row each. They are not
+    Claude windows, so they never enter collect_live_rows (which feeds the address book). Delivery goes
+    through line-codex-tab.py. A tab is receivable only while its recorded process still matches."""
+    reg = HOME / ".claude" / "codex-tabs"
+    if not reg.is_dir():
+        return []
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("line_codex_tab", CODEX_TAB_TOOL)
+        tool = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(tool)
+    except Exception:
+        return []
+    rows = []
+    for f in sorted(reg.glob("*.json")):
+        try:
+            t = tool.codex_target(json.loads(f.read_text()))
+            if not t or not tool.NAME_RE.match(t["name"]):
+                continue
+            ok = tool.same_process(t)
+        except Exception:
+            continue
+        rows.append({"name": t["name"], "transport": t["transport"], "reachable": ok,
+                     "why": "" if ok else "Codex process gone - re-register the tab"})
+    return rows
+
+
+def print_codex_tabs(tabs: list[dict]) -> None:
+    if not tabs:
+        return
+    wn = max(12, max(len(t["name"]) for t in tabs))
+    print()
+    print(f"Codex tabs on this Mac (send with: python3 {CODEX_TAB_TOOL} send <address> \"<text>\" --from <you>):")
+    print(f"{'ADDRESS'.ljust(wn)}  {'WHAT IT IS'.ljust(22)}  {'CAN RECEIVE'}")
+    print(f"{'-' * wn}  {'-' * 22}  {'-' * 11}")
+    for t in tabs:
+        mark = "YES" if t["reachable"] else f"no - {t['why']}"
+        print(f"{t['name'].ljust(wn)}  {('Codex tab (' + t['transport'] + ')').ljust(22)}  {mark}")
+
+
 # --------------------------------------------------------------------------------------
 # address book - the windows on the owner's OTHER Macs
 #
@@ -2076,6 +2120,7 @@ def cmd_list(session_id: str = "", json_out: bool = False) -> int:
     # The other Macs, from the shared iCloud address book. Read AFTER the local rows so a slow
     # iCloud read can never delay or alter what this Mac reports about itself.
     hosts, host_state = load_other_hosts()
+    codex_tabs = codex_tab_rows()
 
     if json_out:
         print(json.dumps({
@@ -2086,6 +2131,7 @@ def cmd_list(session_id: str = "", json_out: bool = False) -> int:
             "duplicateAddresses": dupes,
             "skippedMalformedEntries": skipped,
             "livenessUnknown": ps_is_unusable(),
+            "codexTabs": codex_tabs,
             "otherMacs": hosts,
             "otherMacsState": host_state,
             "accountMismatch": any(h["account_match"] is False for h in hosts),
@@ -2104,6 +2150,7 @@ def cmd_list(session_id: str = "", json_out: bool = False) -> int:
         print("No live Claude Code windows found.")
         if skipped:
             print(f"({skipped} registry entr(y/ies) were malformed and skipped.)")
+        print_codex_tabs(codex_tabs)
         print_other_hosts(hosts, host_state)
         return 0
 
@@ -2138,6 +2185,7 @@ def cmd_list(session_id: str = "", json_out: bool = False) -> int:
     if unnamed:
         print(f"{unnamed} still carry an auto-generated address - run /line in those windows to name them.")
 
+    print_codex_tabs(codex_tabs)
     print_other_hosts(hosts, host_state)
 
     if offline:
@@ -2177,6 +2225,12 @@ def cmd_find(session_id: str, query: str) -> int:
             st = "reachable" if r["reachable"] else f"NOT reachable - {r['why']}"
             cands.append((sc, 0, {"address": r["name"], "label": r["label"] or "(unnamed)",
                                   "owns": r["owns"], "where": "this Mac", "state": st}))
+    for ct in codex_tab_rows():
+        sc = score_match(query, ct["name"], "Codex tab")
+        if sc > 0:
+            st = "reachable (Codex tab)" if ct["reachable"] else f"NOT reachable - {ct['why']}"
+            cands.append((sc, 0, {"address": ct["name"], "label": f"Codex tab ({ct['transport']})",
+                                  "owns": "", "where": "this Mac", "state": st, "codex": True}))
     for h in hosts:
         for w in h["windows"]:
             sc = score_match(query, w["caption"], w["address"], w["owns"], w["cwd_label"], w["label"])
@@ -2205,6 +2259,10 @@ def cmd_find(session_id: str, query: str) -> int:
         print()
         top_tier, top = cands[0][1], cands[0][2]
         send = top.get("send") or top["address"]
+        if top.get("codex"):
+            print(f"Codex tab - the SendMessage tool cannot reach it. Send with: "
+                  f"python3 {CODEX_TAB_TOOL} send {send} \"<text>\" --from <you>")
+            return 0
         print(f"SendMessage to: {send}")
         if top_tier == 1 and send != top["address"]:
             print(f"  ({top['address']} on {top['where']} - use this bridge address, not the name: "

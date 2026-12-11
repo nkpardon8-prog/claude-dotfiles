@@ -51,3 +51,14 @@ It refuses a busy tab or one holding a draft and says so; resend later. If you A
 message Claude windows and other Codex tabs with the same command, and you register your own name once
 (`register <name>`, then `register <name> --confirm`, both run from your own tab). The answer to a message
 you sent comes back as a message typed into YOUR tab, not as the command's output. Do not poll for it.
+
+`send <name>` resolves in this order: a registered Codex tab, a live Claude window on this Mac (same names
+`line-agent-communicator.py find` shows; a duplicate name is refused), then the owner's other Macs over ssh
+(aliases in `scripts/line-relay-peers.json`: this Mac's relay partner plus `_message_aliases`). `--local-only`
+skips the ssh step. States: delivered, busy-queued (Claude was working; its box queues the text), busy (a Codex
+tab was working; nothing typed), draft (target holds unsent text; nothing typed), stale, no-tab, failed,
+uncertain. `list`/`find` in `line-agent-communicator.py` also show Codex tabs.
+Which directions work: any Pane tab on any Mac that has the dotfiles and an ssh alias (Pane typing works over
+ssh); a Terminal.app tab only from the Mac it lives on (macOS blocks Terminal scripting from an ssh login).
+The Mac mini cannot start ssh to the MacBook Air, so mini-to-Air messages need an alias or key the owner adds;
+Air-to-mini needs the `nickmini-docker` alias (present today). Tests: `scripts/hooks/test-line-codex-tab.sh`.

@@ -561,7 +561,7 @@ def remote_send(alias, name, text, sender):
 
 def cmd_send(name, text, sender, local_only):
     if not NAME_RE.match(name):
-        print("name: letters, digits, dot, dash, underscore; max 64\nno-tab"); return 1
+        return finish("no-tab", "name: letters, digits, dot, dash, underscore; max 64")
     e = load(name)
     if e:
         t = codex_target(e)
@@ -582,9 +582,7 @@ def cmd_send(name, text, sender, local_only):
                 print(f"via {alias}")
                 return finish(state)
             print(f"{alias}: {'name not found there' if unknown else 'not reachable'}")
-    print(f"unknown name {name}")
-    print("no-tab")
-    return 1
+    return finish("no-tab", f"unknown name {name}")
 
 
 def main(argv):
