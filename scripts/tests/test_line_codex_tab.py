@@ -50,7 +50,6 @@ class Base(unittest.TestCase):
         self.m.tty_procs = self.fake_tty_procs
         self.m.panel_of = lambda pid: ""
         self.m.runpane = lambda: ""
-        self.m.is_ancestor = lambda pid: False
         self.m.osa = self.fake_osa
         self.out = []
         self.m.print = lambda *a, **k: self.out.append(" ".join(str(x) for x in a))
@@ -91,7 +90,8 @@ class Base(unittest.TestCase):
         return t
 
     def last(self):
-        return self.out[-1]
+        """The delivery state of the most recent call (the state is the FIRST line of each call's output)."""
+        return [l for l in self.out if l in self.m.STATES or l == "found"][-1]
 
     def enters(self):
         return [x for x in self.typed if x[1] == ""]
@@ -210,7 +210,7 @@ class TerminalDelivery(Base):
         self.m.type_text = lambda tt, body: (real(tt, body), setattr(self.tab, "dialog", True))[0]
         self.m.deliver(t, "hello", "orch")
         self.assertEqual(self.last(), "draft-left")
-        self.assertIn("NOT submitted", self.out[-2])
+        self.assertTrue(any("NOT submitted" in l for l in self.out))
         self.assertEqual(self.tab.leaked_enter, 0)
         self.assertEqual(self.enters(), [])
 
@@ -672,12 +672,13 @@ class FakeSsh:
             "alias=\"\"; for a in \"$@\"; do case \"$a\" in -*|ConnectTimeout*|BatchMode*) ;; *) alias=\"$a\"; break;; esac; done\n"
             "case \",$FAKE_SSH_DOWN,\" in *,$alias,*) exit 255;; esac\n"
             "case \"$*\" in *--probe*)\n"
-            "  case \",$FAKE_SSH_AMBIG,\" in *,$alias,*) echo 'two here'; echo ambiguous; exit 1;; esac\n"
+            "  case \",$FAKE_SSH_AMBIG,\" in *,$alias,*) echo ambiguous; echo 'two here'; exit 1;; esac\n"
             "  case \",$FAKE_SSH_HAS,\" in *,$alias,*) echo found; exit 0;; esac\n"
-            "  echo 'unknown name x'; echo no-tab; exit 1;; esac\n"
-            "[ -n \"$FAKE_SSH_NOTE\" ] && echo \"$FAKE_SSH_NOTE\"\n"
+            "  echo no-tab; echo 'unknown name x'; exit 1;; esac\n"
             "[ -n \"$FAKE_SSH_ERR\" ] && echo \"$FAKE_SSH_ERR\" >&2\n"
-            "echo \"${FAKE_SSH_SEND:-delivered}\"; exit ${FAKE_SSH_SEND_RC:-0}\n")
+            "echo \"${FAKE_SSH_SEND:-delivered}\"\n"
+            "[ -n \"$FAKE_SSH_NOTE\" ] && echo \"$FAKE_SSH_NOTE\"\n"
+            "exit ${FAKE_SSH_SEND_RC:-0}\n")
         ssh.chmod(0o755)
 
     def calls(self):
@@ -821,12 +822,49 @@ class NameResolutionAndRemote(Base):
         self.assertEqual(self.delivered_to, [])
         self.assertEqual(self.last(), "no-tab")
 
-    def test_own_window_refused(self):
+    def test_claude_window_refuses_to_message_itself_by_session_id(self):
         self.claude_window("win")
-        self.m.is_ancestor = lambda pid: True
-        self.m.cmd_send("win", "hi", "o", True)
+        os.environ["CLAUDE_CODE_SESSION_ID"] = "s200"
+        try:
+            self.m.cmd_send("win", "hi", "o", True)
+        finally:
+            os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
         self.assertEqual(self.delivered_to, [])
         self.assertEqual(self.last(), "failed")
+        os.environ["CLAUDE_CODE_SESSION_ID"] = "someone-else"
+        try:
+            self.m.cmd_send("win", "hi", "o", True)
+        finally:
+            os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
+        self.assertEqual(self.delivered_to[0][:2], ("claude", "win"))
+
+    def test_sender_named_like_the_destination_is_refused(self):
+        self.register("codex-b")
+        self.m.cmd_send("codex-b", "hi", "codex-b", True)
+        self.assertEqual(self.last(), "failed")
+        self.assertEqual(self.delivered_to, [])
+
+    def test_two_codex_tabs_sharing_one_ancestor_can_message_each_other(self):
+        # every Codex tab's parents lead to ONE shared app-server; that must not make a tab refuse its peers
+        self.register("codex-a", pid=100, tty="/dev/ttys003")
+        self.register("codex-b", pid=101, tty="/dev/ttys014")
+        shared = 1
+        self.procs[100] = (shared, "ttys003", self.procs[100][2], "codex")
+        self.procs[101] = (shared, "ttys014", self.procs[101][2], "codex")
+        self.procs[shared] = (0, "??", "Mon Jan  1 00:00:00 2001", "codex app-server")
+        self.assertEqual(self.m.cmd_send("codex-b", "hello from a", "codex-a", True), 0)
+        self.assertEqual(self.delivered_to[0][:2], ("codex", "codex-b"))
+        self.assertEqual(self.m.cmd_send("codex-a", "hello from b", "codex-b", True), 0)
+        self.assertEqual(self.delivered_to[1][:2], ("codex", "codex-a"))
+        self.assertFalse(hasattr(self.m, "is_ancestor"))
+
+    def test_state_word_is_the_first_line_and_probe_notes_follow(self):
+        self.out.clear()
+        os.environ["FAKE_SSH_HAS"] = "second-mac"
+        self.assertEqual(self.m.cmd_send("zed", "hi", "o", False), 0)
+        self.assertEqual(self.out[0], "delivered")
+        self.assertTrue(any("first-mac: absent" in l for l in self.out[1:]))
+        self.assertTrue(any("second-mac: has it" in l for l in self.out[1:]))
 
     def test_unknown_name_probes_every_alias_then_delivers_text_on_stdin_not_argv(self):
         os.environ["FAKE_SSH_HAS"] = "second-mac"

@@ -63,7 +63,7 @@ with `-` is still the message; a message that is itself a flag (exactly `--local
 checks the target process owns the terminal's foreground and takes a per-terminal lock (two names for one tab
 share it; a second sender gets `busy`). It presses Enter only after re-reading the screen and finding that id
 at the start of the prompt, and says `delivered` only if the id shows on the target's screen afterwards.
-States: delivered, busy-queued (Claude was working; its box queues the text), busy (working, permission
+The state word is the FIRST line of output (notes such as per-Mac probe results follow it). States: delivered, busy-queued (Claude was working; its box queues the text), busy (working, permission
 dialog, or another sender; nothing typed), draft (target holds unsent text; nothing typed), draft-left (OUR
 text was typed and NOT submitted; it may need clearing by hand), stale, no-tab, failed, uncertain, ambiguous.
 An ssh drop during delivery is `uncertain` and is never retried elsewhere; remote output is shown. A long

@@ -15,7 +15,7 @@
                              with --probe it only reports whether the exact name is live (`found`).
   unregister <name>
 
-Delivery state is the last line printed:
+Delivery state is the FIRST line printed (notes follow it):
   delivered | busy-queued | busy | draft | draft-left | stale | no-tab | failed | uncertain | ambiguous
   busy-queued = a Claude window was working; its input box queues what we typed.
   busy = the target was working, showing a permission dialog, or another sender holds it; nothing typed.
@@ -133,19 +133,6 @@ def proc_info(pid):
     if not m:
         return None
     return int(m.group(1)), m.group(2), m.group(3), m.group(4)
-
-
-def is_ancestor(pid):
-    """True when pid is this process or one of its parents (a window must not message itself)."""
-    cur = os.getpid()
-    for _ in range(40):
-        if cur == pid:
-            return True
-        info = proc_info(cur)
-        if not info or info[0] <= 1:
-            return False
-        cur = info[0]
-    return False
 
 
 def panel_of(pid):
@@ -381,7 +368,8 @@ def claude_target(r):
         return None
     tty = "/dev/" + info[1] if info[1] not in ("?", "??") else ""
     panel = panel_of(r["pid"]) if runpane() else ""
-    return {"kind": "claude", "name": r["name"], "transport": "pane" if panel else "terminal", "pid": r["pid"],
+    return {"kind": "claude", "name": r["name"], "sessionId": r.get("sessionId", ""),
+            "transport": "pane" if panel else "terminal", "pid": r["pid"],
             "tty": tty, "lstart": info[2], "panel": panel}
 
 
@@ -720,10 +708,20 @@ def deliver_locked(t, text, sender):
     return finish("busy-queued" if st == "busy" else "delivered")
 
 
-def finish(state, note=""):
-    if note:
-        print(note)
+_NOTES = []
+
+
+def note(msg):
+    """A line to print AFTER the state word (an agent reading only the first line sees the state)."""
+    _NOTES.append(msg)
+
+
+def finish(state, why=""):
+    """Print the delivery state on the first line, then every note. 0 only for delivered / busy-queued."""
     print(state)
+    for n in _NOTES + ([why] if why else []):
+        print(n)
+    _NOTES.clear()
     return 0 if state in ("delivered", "busy-queued") else 1
 
 
@@ -753,14 +751,17 @@ def snip(text, n=200):
 
 def ssh_run(alias, command, payload):
     """Run a command on another Mac over ssh with the JSON payload on stdin (never in the command line).
-    -> {"rc", "last", "lines", "err"} or None when ssh could not finish."""
+    -> {"rc", "state", "rest", "err"}; state is "" when the answer had none."""
     try:
         p = sh(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", alias, command],
                timeout=SSH_TIMEOUT_SEC, stdin=json.dumps(payload))
     except (subprocess.TimeoutExpired, OSError) as e:
-        return {"rc": None, "last": "", "lines": [], "err": f"{e.__class__.__name__}"}
+        return {"rc": None, "state": "", "rest": [], "err": f"{e.__class__.__name__}"}
     lines = [l.strip() for l in p.stdout.splitlines() if l.strip()]
-    return {"rc": p.returncode, "last": lines[-1] if lines else "", "lines": lines, "err": snip(p.stderr)}
+    # the state is the first line; an older remote script printed it last, so accept that too
+    state = next((l for l in (lines[:1] + lines[-1:]) if l in STATES or l == "found"), "")
+    rest = [l for k, l in enumerate(lines) if not (l == state and k in (0, len(lines) - 1))] if state else lines
+    return {"rc": p.returncode, "state": state, "rest": rest, "err": snip(p.stderr)}
 
 
 def remote_probe(alias, name):
@@ -769,8 +770,8 @@ def remote_probe(alias, name):
     r = ssh_run(alias, REMOTE_PROBE_CMD, {"name": name})
     if r["rc"] in (None, 255):
         return "unreachable", r["err"]
-    if r["last"] in ("found", "ambiguous"):
-        return r["last"], snip(" ".join(r["lines"][:-1]))
+    if r["state"] in ("found", "ambiguous"):
+        return r["state"], snip(" ".join(r["rest"]))
     return "absent", ""
 
 
@@ -779,12 +780,12 @@ def remote_send(alias, name, text, sender):
     Any ssh failure or unreadable answer is `uncertain`, never a reason to try another destination: the remote
     side may already have typed and submitted. -> (state, note) with the remote's own words in the note."""
     r = ssh_run(alias, REMOTE_CMD, {"name": name, "text": clean(text), "from": clean(sender)[:80]})
-    said = snip(" ".join(r["lines"][:-1] if r["last"] in STATES else r["lines"]))
+    said = snip(" ".join(r["rest"]))
     extra = f"remote {alias}: {said}" if said else ""
-    if r["rc"] in (None, 255) or r["last"] not in STATES:
+    if r["rc"] in (None, 255) or r["state"] not in STATES:
         why = f"ssh to {alias} ended without a usable answer (rc {r['rc']}); the message may have been delivered"
         return "uncertain", " | ".join(x for x in (why, extra, f"stderr: {r['err']}" if r["err"] else "") if x)
-    return r["last"], extra
+    return r["state"], extra
 
 
 def cmd_probe(name):
@@ -800,10 +801,22 @@ def cmd_probe(name):
     return finish("no-tab", f"unknown name {name}")
 
 
+def is_self(target_name, target, sender):
+    """Never message yourself. A sender is identified only by what it says (--from) or, for a Claude window,
+    by its own session id in the environment. Process ancestry is NOT used: every Codex tab shares one
+    app-server whose parents lead to the first Codex process, so it would make each tab look like another."""
+    if sender.strip().lower() == (target_name or "").strip().lower() and sender.strip():
+        return True
+    mine = os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("CLAUDE_SESSION_ID") or ""
+    return bool(target and target["kind"] == "claude" and mine and target.get("sessionId") == mine)
+
+
 def cmd_send(name, text, sender, local_only, exact=False):
     """exact = the destination was already chosen by exact name (the ssh hop): no loose matching."""
     if not NAME_RE.match(name):
         return finish("no-tab", "name: letters, digits, dot, dash, underscore; max 64")
+    if is_self(name, None, sender):
+        return finish("failed", "that is this window (--from names the destination)")
     # 1. exact name on this Mac (a stale Codex registration is skipped, not allowed to mask a live window)
     found, stale = local_exact(name)
     if len(found) > 1:
@@ -812,8 +825,8 @@ def cmd_send(name, text, sender, local_only, exact=False):
     having = []
     if not local_only:
         for alias in peer_aliases():
-            seen, note = remote_probe(alias, name)
-            print(f"{alias}: {'has it' if seen == 'found' else seen}" + (f" ({note})" if note else ""))
+            seen, snippet = remote_probe(alias, name)
+            note(f"{alias}: {'has it' if seen == 'found' else seen}" + (f" ({snippet})" if snippet else ""))
             if seen == "ambiguous":
                 return finish("ambiguous", f"{alias} reports {name!r} as ambiguous there - refusing to guess")
             if seen == "found":
@@ -821,21 +834,21 @@ def cmd_send(name, text, sender, local_only, exact=False):
     if found and having:
         return finish("ambiguous", f"{name!r} is live here and on {having[0]} - refusing to guess")
     if found:
-        if is_ancestor(found[0]["pid"]):
+        if is_self(name, found[0], sender):
             return finish("failed", "that is this window")
         return deliver(found[0], text, sender)
     if len(having) > 1:
         return finish("ambiguous", f"{name!r} is live on {len(having)} other Macs - refusing to guess")
     if having:
-        print(f"via {having[0]}")
-        state, note = remote_send(having[0], name, text, sender)
-        return finish(state, note)
+        note(f"via {having[0]}")
+        state, said = remote_send(having[0], name, text, sender)
+        return finish(state, said)
     # 3. only now a decisive loose match on a Claude window here (never on the ssh hop)
     fuzzy = [] if exact else claude_fuzzy(name)
     if len(fuzzy) > 1:
         return finish("ambiguous", f"{name!r} loosely matches {len(fuzzy)} live windows - use an exact name")
     if fuzzy:
-        if is_ancestor(fuzzy[0]["pid"]):
+        if is_self(fuzzy[0]["name"], fuzzy[0], sender):
             return finish("failed", "that is this window")
         return deliver(fuzzy[0], text, sender)
     if stale:
