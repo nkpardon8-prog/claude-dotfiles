@@ -180,7 +180,7 @@ def pane_screen(panel):
     if not rp or not PANEL_RE.match(panel):
         return None
     try:
-        p = sh([rp, "panels", "screen", "--panel", panel, "--limit", "60", "--json"])
+        p = sh([rp, "panels", "screen", "--panel", panel, "--limit", "250", "--json"])
     except (subprocess.TimeoutExpired, OSError):
         return None
     if p.returncode != 0:
@@ -251,13 +251,13 @@ def codex_state(text):
     return codex_box(text)[0]
 
 
-def claude_box(text):
+def claude_box(text, limit=60):
     """(state, held) for a Claude screen, by the rule auto-compact-pane-deliver.sh uses: the prompt box is
     the last prompt-mark row whose row above starts with a rule, and it must be the FINAL box (a closing
     rule and at most CLAUDE_FOOTER_ROWS status rows below it; no dialog). busy = a spinner row (ellipsis +
     live timer, not about background work) above the box, or "esc to interrupt".
     state: idle | busy | draft | dialog | unknown. held = the text in the box."""
-    rows = rows_of(text, 60)
+    rows = rows_of(text, limit)
     rule = "───"
     box = None
     for i in range(len(rows) - 1, 0, -1):
@@ -655,7 +655,7 @@ def ours_in_prompt(t, text, prefix, body_len):
     """(state, held) of the target's prompt AFTER we typed: state `ours` when the final prompt starts with our
     message id header. Our own message is excluded from the dialog scan and sizes the region."""
     if t["kind"] == "claude":
-        st, held = claude_box(text)
+        st, held = claude_box(text, 60 + body_len // 20)
         return ("ours" if held.startswith(prefix) else st), held
     rows = rows_of(text, 30 + body_len // 20)
     idx = next((i for i in range(len(rows) - 1, -1, -1)

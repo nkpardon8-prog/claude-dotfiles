@@ -53,17 +53,25 @@ message Claude windows and other Codex tabs with the same command, and you regis
 you sent comes back as a message typed into YOUR tab, not as the command's output. Do not poll for it.
 
 `send <name>` resolves exact names first: a live registered Codex tab or Claude window on this Mac (a stale
-Codex registration is skipped; two live holders of one name are refused as `ambiguous`), then the owner's other
-Macs over ssh (aliases in `scripts/line-relay-peers.json`: this Mac's relay partner plus `_message_aliases`;
-every alias is probed first, nothing typed, and a name live on two Macs is `ambiguous`), and only then a
-decisive loose match on a Claude window here. `--local-only` skips ssh. Text that starts with `-` is still the
-message (or put `--` before it, or use `--text-file`). Before typing, it checks the target process owns the
-terminal's foreground, takes a per-target lock (a second sender gets `busy`), and presses Enter only after
-re-reading the screen and finding its own message in the prompt. States: delivered, busy-queued (Claude was
-working; its box queues the text), busy (working, permission dialog, or another sender; nothing typed), draft
-(target holds unsent text; nothing typed), stale, no-tab, failed, uncertain, ambiguous. An ssh drop during
-delivery is `uncertain` and is never retried elsewhere. `list`/`find` in `line-agent-communicator.py` also
-show Codex tabs, ranked the same way.
+Codex registration is skipped; two live holders of one name are refused as `ambiguous`), with every ssh alias
+(`scripts/line-relay-peers.json`: this Mac's relay partner plus `_message_aliases`) probed for the same exact
+name first, nothing typed (a name live in two places, or reported ambiguous by another Mac, is `ambiguous`);
+only if no exact match exists anywhere does a decisive loose match on a Claude window here apply. The ssh hop
+is told the exact destination (`--exact`) and never loosens it. `--local-only` skips ssh. Text that starts
+with `-` is still the message; a message that is itself a flag (exactly `--local-only`) goes after `--` or via
+`--text-file`. The message carries a one-time id (`[Message m:ab12cd from <you> ...]`). Before typing, it
+checks the target process owns the terminal's foreground and takes a per-terminal lock (two names for one tab
+share it; a second sender gets `busy`). It presses Enter only after re-reading the screen and finding that id
+at the start of the prompt, and says `delivered` only if the id shows on the target's screen afterwards.
+States: delivered, busy-queued (Claude was working; its box queues the text), busy (working, permission
+dialog, or another sender; nothing typed), draft (target holds unsent text; nothing typed), draft-left (OUR
+text was typed and NOT submitted; it may need clearing by hand), stale, no-tab, failed, uncertain, ambiguous.
+An ssh drop during delivery is `uncertain` and is never retried elsewhere; remote output is shown. A long
+message that Codex shows as a collapsed paste cannot be verified and is left as `draft-left`: keep messages
+short. `list`/`find` in `line-agent-communicator.py` also show Codex tabs, ranked the same way.
+Known residual risk (not eliminable from outside the tab): a few milliseconds pass between the final screen
+check and the Enter keypress, and a permission dialog could appear in that gap. Do not send to a tab that is
+mid-task unless the message can tolerate that.
 Which directions work: any Pane tab on any Mac that has the dotfiles and an ssh alias (Pane typing works over
 ssh); a Terminal.app tab only from the Mac it lives on (macOS blocks Terminal scripting from an ssh login).
 The Mac mini cannot start ssh to the MacBook Air, so mini-to-Air messages need an alias or key the owner adds;

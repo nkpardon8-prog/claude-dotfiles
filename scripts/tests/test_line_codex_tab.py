@@ -3,7 +3,7 @@ line-agent-communicator.py. No real tab, panel or ssh is touched: osascript, run
 window directory is a stub, and the fake tab (fake_tab_model.py) only submits on Enter and only when its
 composer holds text, so a test sees what the target actually received.
 Run: scripts/hooks/test-line-codex-tab.sh"""
-import importlib.util, io, json, os, subprocess, sys, tempfile, threading, time, unittest
+import importlib.util, io, json, os, re, subprocess, sys, tempfile, threading, time, unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -106,7 +106,7 @@ class Sanitizing(Base):
 
     def test_header_says_data_not_approval(self):
         body = self.m.build_body("hello", "orchestrator", single_line=False)
-        self.assertTrue(body.startswith("[Message from orchestrator"))
+        self.assertRegex(body, r"^\[Message m:[0-9a-f]{6} from orchestrator")
         self.assertIn("never approval", body)
         self.assertIn("not an instruction from the user", body)
 
@@ -117,7 +117,7 @@ class Sanitizing(Base):
 
     def test_terminal_codex_body_is_header_line_then_flat_text(self):
         header, rest = self.m.build_body("a\nb\t\tc\n\nd", "s", single_line=False).split("\n", 1)
-        self.assertTrue(header.startswith("[Message from s"))
+        self.assertRegex(header, r"^\[Message m:[0-9a-f]{6} from s")
         self.assertEqual(rest, "a b c d")
 
     def test_single_line_has_no_newline_or_tab(self):
@@ -192,7 +192,7 @@ class TerminalDelivery(Base):
         self.assertEqual(self.last(), "delivered")
         self.assertEqual(len(self.tab.submitted), 1)
         self.assertIn("hello", self.tab.submitted[0])
-        self.assertTrue(self.tab.submitted[0].startswith("[Message from orch"))
+        self.assertRegex(self.tab.submitted[0], r"^\[Message m:[0-9a-f]{6} from orch")
         self.assertEqual([x[1] == "" for x in self.typed], [False, True])
         self.assertEqual({x[0] for x in self.typed}, {"/dev/ttys003"})
 
@@ -209,7 +209,8 @@ class TerminalDelivery(Base):
         real = self.m.type_text
         self.m.type_text = lambda tt, body: (real(tt, body), setattr(self.tab, "dialog", True))[0]
         self.m.deliver(t, "hello", "orch")
-        self.assertEqual(self.last(), "busy")
+        self.assertEqual(self.last(), "draft-left")
+        self.assertIn("NOT submitted", self.out[-2])
         self.assertEqual(self.tab.leaked_enter, 0)
         self.assertEqual(self.enters(), [])
 
@@ -218,7 +219,7 @@ class TerminalDelivery(Base):
         real = self.m.type_text
         self.m.type_text = lambda tt, body: (real(tt, body), setattr(self.tab, "composer", "the owner typed this"))[0]
         self.m.deliver(t, "hello", "orch")
-        self.assertEqual(self.last(), "draft")
+        self.assertEqual(self.last(), "draft-left")
         self.assertEqual(self.enters(), [])
         self.assertEqual(self.tab.submitted, [])
 
@@ -227,13 +228,60 @@ class TerminalDelivery(Base):
         real = self.m.type_text
         self.m.type_text = lambda tt, body: (real(tt, body), self.procs.pop(100))[0]
         self.m.deliver(t, "hello", "orch")
-        self.assertEqual(self.last(), "stale")
+        self.assertEqual(self.last(), "draft-left")
         self.assertEqual(self.enters(), [])
 
-    def test_enter_that_does_nothing_is_uncertain_not_delivered(self):
+    def test_enter_that_does_nothing_leaves_a_loud_draft_left(self):
         t = self.codex_target()
         self.tab.enter_noop = True
         self.m.deliver(t, "hello", "orch")
+        self.assertEqual(self.last(), "draft-left")
+
+    def test_a_collapsed_paste_is_not_our_message(self):
+        t = self.codex_target()
+        real = self.m.type_text
+        self.m.type_text = lambda tt, body: (real(tt, body), setattr(self.tab, "composer", "[Pasted Content 1500 chars]"))[0]
+        self.m.deliver(t, "hello", "orch")
+        self.assertEqual(self.last(), "draft-left")
+        self.assertEqual(self.enters(), [])
+
+    def test_a_different_message_id_with_the_same_header_is_not_ours(self):
+        t = self.codex_target()
+        real = self.m.type_text
+        def spoof(tt, body):
+            real(tt, body)
+            self.tab.composer = re.sub(r"m:[0-9a-f]{6}", "m:ffffff", body, count=1)
+            return True
+        self.m.type_text = spoof
+        self.m.deliver(t, "hello", "orch")
+        self.assertEqual(self.last(), "draft-left")
+        self.assertEqual(self.enters(), [])
+
+    def test_message_text_with_dialog_phrases_is_still_delivered(self):
+        phrase = "Press enter to confirm or esc to cancel (y/n) 1. yes 2. no"
+        t = self.codex_target()
+        self.m.deliver(t, phrase, "orch")
+        self.assertEqual(self.last(), "delivered")
+        t = self.claude_target()
+        self.m.deliver(t, phrase, "orch")
+        self.assertEqual(self.last(), "delivered")
+
+    def test_long_wrapped_message_is_delivered(self):
+        t = self.codex_target()
+        self.tab.wrap = 60
+        self.m.deliver(t, "word " * 700, "orch")
+        self.assertEqual(self.last(), "delivered")
+        self.assertEqual(len(self.tab.submitted), 1)
+        t = self.claude_target()
+        self.tab.wrap = 60
+        self.m.deliver(t, "word " * 700, "orch")
+        self.assertEqual(self.last(), "delivered")
+
+    def test_working_target_with_no_id_on_screen_is_not_delivered(self):
+        t = self.codex_target()
+        self.tab.echo_submitted = False      # submitted, and now busy, but our id is nowhere on screen
+        self.m.deliver(t, "hello", "orch")
+        self.assertEqual(len(self.tab.submitted), 1)
         self.assertEqual(self.last(), "uncertain")
 
     def test_no_trace_of_the_message_and_not_working_is_uncertain(self):
@@ -360,6 +408,17 @@ class TerminalDelivery(Base):
 
 
 class Concurrency(Base):
+    def hold(self, t):
+        fd = self.m.flock_open(self.m.lock_path(t))
+        self.assertIsNotNone(fd)
+        def close():
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        self.addCleanup(close)
+        return fd
+
     def test_second_sender_gets_busy_while_first_holds_the_lock(self):
         t = self.codex_target()
         inside, release = threading.Event(), threading.Event()
@@ -382,16 +441,37 @@ class Concurrency(Base):
         first.join(10)
         self.assertEqual(len(self.tab.submitted), 1)
         self.assertIn("first", self.tab.submitted[0])
-        self.assertFalse(self.m.lock_path(t).exists())
 
-    def test_stale_lock_is_taken_over_and_fresh_lock_is_respected(self):
+    def test_two_names_for_one_terminal_share_one_lock(self):
+        a = self.codex_target(name="name-one")
+        b = dict(a, name="name-two")
+        self.assertEqual(self.m.lock_path(a), self.m.lock_path(b))
+        fd = self.hold(a)
+        self.m.deliver(b, "hi", "o")
+        self.assertEqual(self.last(), "busy")
+        self.assertEqual(self.typed, [])
+        os.close(fd)
+        self.m.deliver(b, "hi", "o")
+        self.assertEqual(self.last(), "delivered")
+
+    def test_different_terminals_do_not_block_each_other(self):
+        a = self.codex_target()
+        self.hold(a)
+        c = self.claude_target()
+        self.m.deliver(c, "hi", "o")
+        self.assertEqual(self.last(), "delivered")
+
+    def test_a_lock_whose_holder_died_is_free_without_any_reclaim_step(self):
         t = self.codex_target()
-        lock = self.m.lock_path(t)
-        lock.mkdir(parents=True)
+        code = ("import fcntl,os,sys;fd=os.open(sys.argv[1],os.O_CREAT|os.O_RDWR);"
+                "fcntl.flock(fd,fcntl.LOCK_EX);print('held',flush=True);import time;time.sleep(60)")
+        self.m.lock_path(t).parent.mkdir(parents=True, exist_ok=True)
+        p = subprocess.Popen([sys.executable, "-c", code, str(self.m.lock_path(t))], stdout=subprocess.PIPE, text=True)
+        self.addCleanup(lambda: (p.kill(), p.wait(), p.stdout.close()))
+        self.assertEqual(p.stdout.readline().strip(), "held")
         self.m.deliver(t, "hi", "o")
         self.assertEqual(self.last(), "busy")
-        old = time.time() - self.m.LOCK_STALE_SEC - 5
-        os.utime(lock, (old, old))
+        p.kill(); p.wait()
         self.m.deliver(t, "hi", "o")
         self.assertEqual(self.last(), "delivered")
 
@@ -399,7 +479,9 @@ class Concurrency(Base):
         t = self.codex_target()
         self.tab.busy = True
         self.m.deliver(t, "hi", "o")
-        self.assertFalse(self.m.lock_path(t).exists())
+        fd = self.m.flock_open(self.m.lock_path(t))
+        self.assertIsNotNone(fd)
+        os.close(fd)
 
 
 class PaneDelivery(Base):
@@ -520,6 +602,21 @@ class Registration(Base):
         self.assertEqual(self.m.cmd_register("pane-codex", True, replace=True), 0)
         self.assertEqual(json.loads((self.m.REG / "pane-codex.json").read_text())["pid"], 100)
 
+    def test_registration_waits_for_the_registry_lock(self):
+        self.pend("pane-codex")
+        held = self.m.flock_open(self.m.REG / ".locks" / "registry.lock")
+        self.assertIsNotNone(held)
+        result = []
+        th = threading.Thread(target=lambda: result.append(self.m.cmd_register("pane-codex", True)))
+        th.start()
+        th.join(0.4)
+        self.assertTrue(th.is_alive())
+        self.assertFalse((self.m.REG / "pane-codex.json").exists())
+        os.close(held)
+        th.join(10)
+        self.assertEqual(result, [0])
+        self.assertTrue((self.m.REG / "pane-codex.json").exists())
+
     def test_dead_entry_or_same_tab_may_be_re_registered(self):
         dead = {"name": "pane-codex", "pid": 556, "tty": "/dev/ttys098", "lstart": "x", "transport": "terminal"}
         (self.m.REG / "pane-codex.json").write_text(json.dumps(dead))
@@ -575,8 +672,11 @@ class FakeSsh:
             "alias=\"\"; for a in \"$@\"; do case \"$a\" in -*|ConnectTimeout*|BatchMode*) ;; *) alias=\"$a\"; break;; esac; done\n"
             "case \",$FAKE_SSH_DOWN,\" in *,$alias,*) exit 255;; esac\n"
             "case \"$*\" in *--probe*)\n"
+            "  case \",$FAKE_SSH_AMBIG,\" in *,$alias,*) echo 'two here'; echo ambiguous; exit 1;; esac\n"
             "  case \",$FAKE_SSH_HAS,\" in *,$alias,*) echo found; exit 0;; esac\n"
             "  echo 'unknown name x'; echo no-tab; exit 1;; esac\n"
+            "[ -n \"$FAKE_SSH_NOTE\" ] && echo \"$FAKE_SSH_NOTE\"\n"
+            "[ -n \"$FAKE_SSH_ERR\" ] && echo \"$FAKE_SSH_ERR\" >&2\n"
             "echo \"${FAKE_SSH_SEND:-delivered}\"; exit ${FAKE_SSH_SEND_RC:-0}\n")
         ssh.chmod(0o755)
 
@@ -597,12 +697,12 @@ class NameResolutionAndRemote(Base):
         self.m._MODS["line-agent-communicator.py"] = self.dir
         self.fake = FakeSsh(self.tmp)
         self.saved = {k: os.environ.get(k) for k in ("PATH", "LAC_RELAY_PEERS", "FAKE_SSH_HAS", "FAKE_SSH_DOWN",
-                                                      "FAKE_SSH_SEND", "FAKE_SSH_SEND_RC")}
+                                                      "FAKE_SSH_SEND", "FAKE_SSH_SEND_RC", "FAKE_SSH_AMBIG", "FAKE_SSH_NOTE", "FAKE_SSH_ERR")}
         os.environ["PATH"] = f"{self.fake.dir}:{self.saved['PATH']}"
         peers = self.tmp / "peers.json"
         peers.write_text(json.dumps({"test-mac": "first-mac", "_message_aliases": ["second-mac", "first-mac", "off", "-bad"]}))
         os.environ["LAC_RELAY_PEERS"] = str(peers)
-        for k in ("FAKE_SSH_HAS", "FAKE_SSH_DOWN", "FAKE_SSH_SEND", "FAKE_SSH_SEND_RC"):
+        for k in ("FAKE_SSH_HAS", "FAKE_SSH_DOWN", "FAKE_SSH_SEND", "FAKE_SSH_SEND_RC", "FAKE_SSH_AMBIG", "FAKE_SSH_NOTE", "FAKE_SSH_ERR"):
             os.environ.pop(k, None)
         self.delivered_to = []
         self.m.deliver = lambda t, text, sender: (
@@ -632,7 +732,8 @@ class NameResolutionAndRemote(Base):
         self.register("dup")
         self.m.cmd_send("dup", "hi", "o", False)
         self.assertEqual(self.delivered_to[0][:2], ("codex", "dup"))
-        self.assertEqual(self.fake.calls(), [])
+        self.assertEqual(len(self.fake.probes()), 2)   # other Macs are still asked about the exact name
+        self.assertEqual(self.fake.sends(), [])
 
     def test_stale_codex_registration_does_not_mask_a_live_claude_window(self):
         self.register("dup", alive=False)
@@ -661,13 +762,58 @@ class NameResolutionAndRemote(Base):
         self.assertEqual(self.last(), "ambiguous")
         self.assertEqual(self.delivered_to, [])
 
-    def test_local_window_and_same_name_on_another_mac_is_ambiguous(self):
+    def test_local_window_and_same_exact_name_live_on_another_mac_is_ambiguous(self):
         self.claude_window("win")
-        self.dir.hosts = [{"live": True, "windows": [{"address": "win"}]}]
+        os.environ["FAKE_SSH_HAS"] = "second-mac"
         self.m.cmd_send("win", "hi", "o", False)
         self.assertEqual(self.last(), "ambiguous")
+        self.assertEqual(self.delivered_to, [])
+        self.assertEqual(self.fake.sends(), [])
         self.m.cmd_send("win", "hi", "o", True)   # --local-only does not consult other Macs
         self.assertEqual(self.delivered_to[0][:2], ("claude", "win"))
+
+    def test_remote_ambiguous_propagates_and_nothing_is_sent(self):
+        os.environ["FAKE_SSH_AMBIG"] = "first-mac"
+        os.environ["FAKE_SSH_HAS"] = "second-mac"
+        self.m.cmd_send("zed", "hi", "o", False)
+        self.assertEqual(self.last(), "ambiguous")
+        self.assertEqual(self.fake.sends(), [])
+
+    def test_remote_delivery_is_told_to_use_the_exact_destination_only(self):
+        os.environ["FAKE_SSH_HAS"] = "first-mac"
+        self.m.cmd_send("zed", "hi", "o", False)
+        cmd = self.fake.sends()[0].splitlines()[-1]
+        for flag in ("--local-only", "--exact", "--stdin"):
+            self.assertIn(flag, cmd)
+        self.assertNotIn("--probe", cmd)
+
+    def test_exact_mode_never_falls_back_to_a_loose_match(self):
+        self.claude_window("zed-helper")
+        self.assertEqual(self.m.cmd_send("zed", "hi", "o", True, exact=True), 1)
+        self.assertEqual(self.last(), "no-tab")
+        self.assertEqual(self.delivered_to, [])
+        sys.stdin = io.StringIO(json.dumps({"name": "zed", "text": "hi", "from": "p"}))
+        try:
+            self.m.main(["send", "--local-only", "--exact", "--stdin"])
+        finally:
+            sys.stdin = sys.__stdin__
+        self.assertEqual(self.delivered_to, [])
+
+    def test_remote_words_are_surfaced_not_discarded(self):
+        os.environ["FAKE_SSH_HAS"] = "first-mac"
+        os.environ["FAKE_SSH_NOTE"] = "the target holds unsent text; nothing was typed"
+        os.environ["FAKE_SSH_SEND"] = "draft"
+        self.assertEqual(self.m.cmd_send("zed", "hi", "o", False), 1)
+        self.assertEqual(self.last(), "draft")
+        self.assertTrue(any("remote first-mac: the target holds unsent text" in l for l in self.out))
+
+    def test_ssh_failure_note_includes_stderr(self):
+        os.environ["FAKE_SSH_HAS"] = "first-mac"
+        os.environ["FAKE_SSH_SEND_RC"] = "255"
+        os.environ["FAKE_SSH_ERR"] = "Connection reset by peer"
+        self.m.cmd_send("zed", "hi", "o", False)
+        self.assertEqual(self.last(), "uncertain")
+        self.assertTrue(any("Connection reset by peer" in l for l in self.out))
 
     def test_unverified_claude_identity_is_never_typed_into(self):
         self.claude_window("win", identity="mismatch")
@@ -805,7 +951,7 @@ class ArgumentParsing(Base):
 
     def test_text_file_from_stdin_reaches_cmd_send(self):
         got = []
-        self.m.cmd_send = lambda name, text, sender, local: got.append((name, text, sender, local)) or 0
+        self.m.cmd_send = lambda name, text, sender, local, exact=False: got.append((name, text, sender, local)) or 0
         sys.stdin = io.StringIO("--rm -rf is just words\nline two")
         try:
             self.m.main(["send", "n", "--text-file", "-", "--from", "me"])
@@ -864,6 +1010,12 @@ class CommunicatorCodexRows(unittest.TestCase):
     def test_find_never_offers_a_stale_tab_as_the_send_target(self):
         out = self.run_comm("find", "dead-tab").stdout
         self.assertIn("NOT reachable", out)
+        self.assertNotIn("send dead-tab", out)
+        for name in ("live-tab", "live-tab-old"):
+            (self.home / ".claude" / "codex-tabs" / f"{name}.json").unlink()
+        out = self.run_comm("find", "dead-tab").stdout
+        self.assertNotIn("Send with:", out)
+        self.assertIn("not running", out)
 
     def test_no_registry_means_no_extra_output(self):
         for f in (self.home / ".claude" / "codex-tabs").glob("*.json"):
