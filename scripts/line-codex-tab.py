@@ -325,11 +325,9 @@ def resolve_claude(name):
     info = proc_info(r["pid"])
     if not info:
         return None, "stale"
+    tty = "/dev/" + info[1] if info[1] not in ("?", "??") else ""
     panel = panel_of(r["pid"]) if runpane() else ""
-    if panel:
-        transport, tty = "pane", "/dev/" + info[1] if info[1] not in ("?", "??") else ""
-    else:
-        transport, tty = "terminal", "/dev/" + info[1] if info[1] not in ("?", "??") else ""
+    transport = "pane" if panel else "terminal"
     return {"kind": "claude", "name": r["name"], "transport": transport, "pid": r["pid"], "tty": tty,
             "lstart": info[2], "panel": panel}, ""
 
