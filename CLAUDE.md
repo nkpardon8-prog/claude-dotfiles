@@ -1,6 +1,6 @@
 # Global Rules
 
-Rules version: 2026-12-03. This file loads in every window on every machine. It says how we work;
+Rules version: 2026-12-11. This file loads in every window on every machine. It says how we work;
 each project's own CLAUDE.md holds that project's facts and hard rules.
 
 ## Ownership
