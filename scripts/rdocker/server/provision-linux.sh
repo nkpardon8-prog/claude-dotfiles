@@ -229,19 +229,26 @@ if [ "$DRY" != 1 ]; then
   systemctl list-unit-files ssh.socket >/dev/null 2>&1 && systemctl disable --now ssh.socket 2>/dev/null || true   # socket activation ignores Port/ListenAddress
   systemctl daemon-reload
   systemctl enable ssh >/dev/null 2>&1 || systemctl enable sshd >/dev/null 2>&1 || true
-  if [ "${SSH_CHANGED:-0}" = 1 ]; then
-    # An sshd the socket unit started keeps holding the port after the switch, so a plain restart cannot
-    # bind and fails, and the failed unit then deletes /run/sshd, which breaks every login (Ubuntu 24.04).
-    # Stop the unit, end whatever still listens on the port (open sessions survive), then start clean.
-    systemctl stop ssh 2>/dev/null || systemctl stop sshd 2>/dev/null || true
-    for p in $(ss -Hltnp "sport = :$PORT" 2>/dev/null | grep -o 'pid=[0-9]*' | cut -d= -f2 | sort -u); do
-      kill "$p" 2>/dev/null || true
+  # Cut over whenever the config changed OR sshd is not yet listening where it should (a re-run after a failure).
+  # An sshd left from socket activation keeps its port after the switch, so a plain restart cannot bind, and
+  # the failed unit then deletes /run/sshd, which breaks every new login (Ubuntu 24.04). End only listening
+  # sshd processes that belong to the ssh unit (open sessions are separate processes and survive).
+  ssh_listening() { ss -Hltn "sport = :$PORT" 2>/dev/null | grep -qF "$TS_IP:$PORT"; }
+  stale_sshd() {
+    ss -Hltnp 2>/dev/null | grep -o '"sshd",pid=[0-9]*' | cut -d= -f2 | sort -u | while read -r p; do
+      grep -qE 'ssh\.(service|socket)' "/proc/$p/cgroup" 2>/dev/null && echo "$p"
     done
-    sleep 1
+  }
+  if [ "${SSH_CHANGED:-0}" = 1 ] || ! ssh_listening; then
+    systemctl stop ssh 2>/dev/null || systemctl stop sshd 2>/dev/null || true
+    for p in $(stale_sshd); do kill "$p" 2>/dev/null || true; done
+    for _ in 1 2 3 4 5 6 7 8 9 10; do [ -z "$(stale_sshd)" ] && break; sleep 1; done
     install -d -m 755 /run/sshd
-    systemctl start ssh 2>/dev/null || systemctl start sshd || die "sshd did not start; run 'sudo reboot' on the box, then re-run"
-  else
-    systemctl start ssh 2>/dev/null || true
+    systemctl start ssh 2>/dev/null || systemctl start sshd 2>/dev/null || true
+    for _ in 1 2 3 4 5 6 7 8 9 10; do ssh_listening && break; sleep 1; done
+    ssh_listening || die "sshd is not listening on $TS_IP:$PORT; on the box run 'sudo reboot', then re-run"
+    [ "$(systemctl is-active ssh.socket 2>/dev/null)" = active ] && \
+      die "ssh.socket came back (an ssh.service.d drop-in requires it); remove that drop-in, reboot, re-run"
   fi
 fi
 
