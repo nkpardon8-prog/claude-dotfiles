@@ -247,8 +247,9 @@ if [ "$DRY" != 1 ]; then
     systemctl start ssh 2>/dev/null || systemctl start sshd 2>/dev/null || true
     for _ in 1 2 3 4 5 6 7 8 9 10; do ssh_listening && break; sleep 1; done
     ssh_listening || die "sshd is not listening on $TS_IP:$PORT; on the box run 'sudo reboot', then re-run"
-    [ "$(systemctl is-active ssh.socket 2>/dev/null)" = active ] && \
+    if [ "$(systemctl is-active ssh.socket 2>/dev/null)" = active ]; then
       die "ssh.socket came back (an ssh.service.d drop-in requires it); remove that drop-in, reboot, re-run"
+    fi
   fi
 fi
 
