@@ -14,17 +14,16 @@ only a window with no name at all, or in neither Pane nor Terminal, is skipped a
 Another Mac: `ssh <host> python3 ~/.claude-dotfiles/scripts/relink.py` (Pane windows only; macOS blocks
 AppleScript control of Terminal from an ssh login).
 
-Self-heal: `relink.py --heal` is a Stop hook (installed on every Mac by line-ensure-settings.py). When a
-window finishes a turn it checks itself in milliseconds; if it is /line-named but not linked under that
-name (new window, /line rename, /resume, Pane restore, account switch), it starts a detached relink of
-itself, which types once the window is idle. Retries at most every HEAL_BACKOFF seconds per window.
+Runs only when the owner types /relink. The automatic Stop-hook self-heal was retired 2026-12-11: it
+retyped /remote-control and the limits-reset notice into windows unasked. `--heal` is still accepted and
+does nothing, so a window that loaded the old hook before line-ensure-settings.py removed it never errors.
 
 Account switch: each link is stored with a fingerprint of the claude.ai account it was made under.
 When a window is relinked under a DIFFERENT account (or with --notify-reset), relink then types one
 notice into it, once idle, telling the agent that usage limits reset, so work that stopped on a usage
 or rate limit resumes. The fingerprint is a salted hash; the account id itself is never stored.
 
-Usage: relink.py [--dry-run] [--only NAME ...] [--timeout-min N] [--force] | --heal (hook, JSON on stdin)
+Usage: relink.py [--dry-run] [--only NAME ...] [--timeout-min N] [--force] 
 """
 import argparse
 import json
@@ -39,9 +38,7 @@ STATE = Path(os.environ.get("RELINK_STATE", Path.home() / ".claude" / "relink-st
 SESS = Path(os.environ.get("RELINK_SESSIONS_DIR", Path.home() / ".claude" / "sessions"))
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 POLL = 3.0
-HEAL_BACKOFF = 300
 NOTIFY_ALL = False
-HEAL_LOG = Path.home() / ".claude" / "logs" / "relink-heal.log"
 STEP_TIMEOUT = 90.0
 
 
@@ -311,33 +308,9 @@ def step(w, now):
 
 
 def heal():
-    """Stop-hook entry. Must be fast and must never fail the hook: always exits 0."""
+    """Retired Stop-hook entry (see the module docstring): drains stdin and does nothing."""
     try:
-        sid = str(json.loads(sys.stdin.read() or "{}").get("session_id") or "")
-        if not sid or os.environ.get("RELINK_CHILD"):
-            return 0
-        me = next((d for d in read_sessions() if d.get("sessionId") == sid), None)
-        if not me or not NAME_RE.match(me.get("name") or ""):
-            return 0
-        st = load_state()
-        prev = st.get(sid) or {}
-        bridge = me.get("bridgeSessionId")
-        if linked_ok(prev, me["name"], bridge):
-            return 0
-        if time.time() - float(prev.get("tried") or 0) < HEAL_BACKOFF:
-            return 0
-        prev = dict(prev, tried=int(time.time()))
-        st[sid] = prev
-        tmp = STATE.with_suffix(".tmp")
-        tmp.write_text(json.dumps(st, indent=1))
-        os.replace(tmp, STATE)
-        HEAL_LOG.parent.mkdir(parents=True, exist_ok=True)
-        log = open(HEAL_LOG, "a")
-        log.write(time.strftime("%Y-%m-%d %H:%M:%S ") + f"heal {me['name']} pid {me['pid']}\n")
-        log.flush()
-        subprocess.Popen([sys.executable, os.path.abspath(__file__), "--only", me["name"], "--timeout-min", "30"],
-                         stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True,
-                         env=dict(os.environ, RELINK_CHILD="1"))
+        sys.stdin.read()
     except Exception:
         pass
     return 0
@@ -372,8 +345,8 @@ def main():
         for n, why in skipped:
             print(f"{host} | {n} | skip: {why}")
         return 0
-    # One lock PER WINDOW: two relinks never type into the same window, but a heal of one window never
-    # blocks a heal (or a full run) of another.
+    # One lock PER WINDOW: two relinks never type into the same window, and a run for one window never
+    # blocks a run for another.
     lockdir = STATE.with_name("relink-locks")
     lockdir.mkdir(parents=True, exist_ok=True)
     mine = []

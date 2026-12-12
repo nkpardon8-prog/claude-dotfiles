@@ -32,7 +32,6 @@ def load(home, acct_uuid):
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
     m.Path.home = staticmethod(lambda: home)
-    m.HEAL_LOG = home / "heal.log"
     return m
 
 
@@ -71,9 +70,9 @@ with tempfile.TemporaryDirectory() as t:
 
     # heal: the 2026-11-21 bug - account switched, bridge id unchanged in the session file
     state(fp_a)
-    check("heal relinks a window still on the old account's bridge", run_heal(m, "S1"))
+    check("retired heal never relinks, even after an account switch", not run_heal(m, "S1"))
     state(fp_b)
-    check("heal leaves a window linked under the current account alone", not run_heal(m, "S1"))
+    check("retired heal stays a no-op", not run_heal(m, "S1"))
 
     # plan: same rule for the manual sweep
     state(fp_a)

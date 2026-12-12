@@ -17,8 +17,6 @@ What it ensures (adds what is missing, never reorders or touches anything else):
   - SessionEnd: address-book publish                              (a closed window leaves the list)
   - PreToolUse(SendMessage): line-agent-communicator.py route-send (a name on the other Mac is sent to
                                        its bridge address, so agents just use names)
-  - Stop: relink.py --heal               (a /line-named window not on Remote Control under its name -
-                                       new, renamed, resumed, Pane-restored - relinks itself when idle)
   - SessionStart(startup|resume|clear|compact) + UserPromptSubmit + SubagentStart:
         hooks/rules-in-force.py            (every window and subagent follows the CURRENT CLAUDE.md:
                                        a stale checkout gets the base branch's copy, a rule edit
@@ -63,7 +61,6 @@ REQUIRED = [
      {"type": "command", "command": REASSERT_CMD, "timeout": 10, "async": True}),
     ("SessionEnd", None, {"type": "command", "command": PUBLISH_CMD, "timeout": 5}),
     ("PreToolUse", "SendMessage", {"type": "command", "command": ROUTE_CMD, "timeout": 5}),
-    ("Stop", None, {"type": "command", "command": HEAL_CMD, "timeout": 5}),
     ("SessionStart", "startup|resume|clear|compact",
      {"type": "command", "command": f"{RIF} session-start", "timeout": 15}),
     ("UserPromptSubmit", None, {"type": "command", "command": f"{RIF} prompt", "timeout": 5}),
@@ -75,6 +72,9 @@ RETIRED = [
     # Typed /rename into a Terminal.app tab; never ran in Pane/iTerm/tmux. Replaced 2026-10-16 by
     # the session-title hook (an official sessionTitle output, every terminal).
     "$HOME/.claude-dotfiles/scripts/hooks/line-apply-rename.sh",
+    # Self-heal relink on every Stop typed /remote-control and "usage limits reset" into windows unasked.
+    # Retired 2026-12-11 (owner): Remote Control is relinked only when the owner types /relink.
+    HEAL_CMD,
 ]
 
 

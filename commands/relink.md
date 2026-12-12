@@ -12,12 +12,11 @@ each window (~/.claude/relink-state.json) and skips windows already linked under
 the account signed in now, so
 only new, renamed, or re-connected windows are touched (`--force` redoes all). Locks are per window, so runs never type into the same window.
 
-## Usually you do not need it
-Every Mac carries a Stop hook (`relink.py --heal`, installed by line-ensure-settings.py at session
-start): when a /line-named window finishes a turn and is not on Remote Control under its name and the
-current account - a new
-window after /line, a rename, a /resume, a Pane restore, an account switch - it relinks itself once it
-is idle. /relink is the manual sweep for everything at once, or for a window that never finishes a turn.
+## When to run it
+Run it yourself: nothing relinks automatically (the Stop-hook self-heal was retired 2026-12-11 because it
+retyped /remote-control and the limits-reset notice into windows unasked). Run it after opening, renaming
+or resuming windows, or right after switching claude.ai accounts: windows relinked under a different
+account are told once that usage limits reset.
 
 ## Why it works this way
 The Claude app shows a Remote Control session under the name it was CONNECTED with. `/rename` does not
