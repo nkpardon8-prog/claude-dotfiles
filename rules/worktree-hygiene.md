@@ -7,6 +7,15 @@ fill the disk. The agent that made a worktree clears it, and only when **all** o
 2. Its tests and checks passed **after** landing. Never clean up mid-task or to "make room".
 3. The context is saved: handoff / `CLAUDE.local*.md`, plans, `tmp/` evidence, docs updates.
 
+## Remove it in the same turn it lands
+Do not leave this for later: nobody else will do it, and the disk fills (measured 2026-12-11: 461
+worktrees, the Mac mini down to 1.8 GB free). When your branch lands and its checks pass, save `tmp/` and
+notes, then remove your own worktree in that same turn (`git worktree remove`; the branch stays).
+- Before you create a worktree: if the Mac has under 10 GB free (`df -h /System/Volumes/Data`) or you
+  already hold three or more finished worktrees, clear yours first.
+- Never create worktrees on `/Volumes/rd-temp`; that external drive is temporary and will be removed.
+- Never touch the stats project (any path, worktree or branch with "stats" in it); the owner protects it.
+
 ## What to clear
 - Default: delete only that worktree's `node_modules` (the root and the app subfolders one level
   down). Code, `tmp/`, notes and the branch all stay.
