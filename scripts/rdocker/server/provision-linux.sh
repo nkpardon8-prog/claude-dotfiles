@@ -229,7 +229,20 @@ if [ "$DRY" != 1 ]; then
   systemctl list-unit-files ssh.socket >/dev/null 2>&1 && systemctl disable --now ssh.socket 2>/dev/null || true   # socket activation ignores Port/ListenAddress
   systemctl daemon-reload
   systemctl enable ssh >/dev/null 2>&1 || systemctl enable sshd >/dev/null 2>&1 || true
-  [ "${SSH_CHANGED:-0}" = 1 ] && { systemctl restart ssh 2>/dev/null || systemctl restart sshd; } || systemctl start ssh 2>/dev/null || true
+  if [ "${SSH_CHANGED:-0}" = 1 ]; then
+    # An sshd the socket unit started keeps holding the port after the switch, so a plain restart cannot
+    # bind and fails, and the failed unit then deletes /run/sshd, which breaks every login (Ubuntu 24.04).
+    # Stop the unit, end whatever still listens on the port (open sessions survive), then start clean.
+    systemctl stop ssh 2>/dev/null || systemctl stop sshd 2>/dev/null || true
+    for p in $(ss -Hltnp "sport = :$PORT" 2>/dev/null | grep -o 'pid=[0-9]*' | cut -d= -f2 | sort -u); do
+      kill "$p" 2>/dev/null || true
+    done
+    sleep 1
+    install -d -m 755 /run/sshd
+    systemctl start ssh 2>/dev/null || systemctl start sshd || die "sshd did not start; run 'sudo reboot' on the box, then re-run"
+  else
+    systemctl start ssh 2>/dev/null || true
+  fi
 fi
 
 # 4. capped Docker data disk (ext4 loop image) - BEFORE docker so the dir starts empty -----------------------
