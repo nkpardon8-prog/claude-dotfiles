@@ -219,6 +219,24 @@
       ],
       "enabled": true,
       "ts_key_expiry": "2027-05-29"
+    },
+    {
+      "alias": "rd-dell1",
+      "ip": "100.86.124.27",
+      "port": 22,
+      "user": "rd",
+      "os": "linux",
+      "wsl": false,
+      "speed": 1.36,
+      "max_slots": 2,
+      "heavy_slots": 1,
+      "mem_gb": 8,
+      "name": "dell1",
+      "roles": [
+        "worker"
+      ],
+      "enabled": true,
+      "ts_key_expiry": "none"
     }
   ],
   "wt_lanes": 3,
