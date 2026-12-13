@@ -242,7 +242,7 @@
   "wt_lanes": 3,
   "pool_node_major": 25,
   "push_hosts": [
-    "hp",
-    "dell1"
+    "dell1",
+    "trialvm"
   ]
 }

@@ -554,16 +554,9 @@ def host_for(cfg, entry):
 
 
 # ---------------------------------------------------------------------------- dev push priority
-# A dev push's jobs (job["priority"], rd_run under_safe_push) go before every other waiting job (rr_runner.pl
-# push-spec) and prefer fleet.json's push_hosts, which their runner then keeps for the push.
-PUSH_HOLD_S = 900.0          # how long a worker a push holds is expected to stay closed to other jobs
+# A dev push's jobs (job["priority"], rd_run under_safe_push) get the next freed slot (rr_runner.pl push_yield)
+# and prefer fleet.json's push_hosts, whatever their rank (a max_cost_s overflow machine too).
 PUSH_PREF_QUEUE_S = 300.0    # the longest expected wait a push job accepts to run on a push host
-
-
-def behind_push(host, job):
-    """True when a dev push holds this worker against this job (probe push_yield; a push job: never)."""
-    y = (host.probe or {}).get("push_yield")
-    return not job.get("priority") and (y == "all" or (y == "heavy" and job.get("cls") == "heavy"))
 
 
 def push_hosts(cfg):
@@ -596,11 +589,6 @@ def _runner_pl(pattern):
     except OSError:
         return None
     return re.sub(r"(?m)^\s*#.*\n", "", m.group(0)) if m else None
-
-
-def push_spec_pl():
-    """rr_runner.pl's push-spec block (what a live dev push asks other runs to leave free)."""
-    return _runner_pl(r"^# >>> push-spec.*?^# <<< push-spec\n")
 
 
 def share_spec_pl():
@@ -637,7 +625,7 @@ my $q = eval { local $/; JSON::PP->new->decode(<STDIN> // "{}") } || {};
 # every file the probe reads (~/rr is writable by tested code; /proc, /sys): the share-spec small_read - never
 # a symlink, a FIFO or a device, at most 1 MB ("" otherwise), so no planted file can hang the probe
 sub slurp { (small_read($_[0], 1 << 20))[0] }
-''' + (share_spec_pl() or "@NO-SHARE-SPEC@") + (push_spec_pl() or "@NO-SHARE-SPEC@") + r'''
+''' + (share_spec_pl() or "@NO-SHARE-SPEC@") + r'''
 my %o = (os => ($ENV{RR_OS} || $^O));
 if ($o{os} eq "linux") {
     my $p = test_env("RR_PROC") // "/proc";
@@ -745,7 +733,6 @@ if (!-l "$R/wait" && opendir(my $wd, "$R/wait")) {
     for (readdir $wd) { next unless /^(\d+)$/; $nw++ if kill(0, $1) || $!{EPERM} }
 }
 $o{waiting} = $nw;
-$o{push_yield} = push_yield("$R/push");
 # heavy_cap: the heavy slots the runner hands out (share_caps: fleet heavy_slots lowered to what the live RAM
 # holds, ram_heavy_cap, then the share level); heavy_ram_cap: the RAM step alone (eligibility says which one bit)
 if (defined $hs) {
@@ -1902,7 +1889,7 @@ def queue_wait(host, job, ahead=None, now=None):
     typ = holder_typ(host) * _num((host.cfg or {}).get("rr_queue_overrun_x"), QUEUE_OVERRUN_X)
     for _ in range(ahead):
         heapq.heappush(heap, heapq.heappop(heap) + typ)
-    return max(heap[0], PUSH_HOLD_S) if behind_push(host, job) else heap[0]
+    return heap[0]
 
 
 def score(host, job, cfg=None, model=None):
@@ -1940,7 +1927,7 @@ def score(host, job, cfg=None, model=None):
     # read as free with 18 runs waiting, so every client kept sending it more)
     free, _ = slot_releases(host, job)
     waiting = 0 if job.get("priority") else max(0, int(_num(p.get("waiting"), 0)))
-    free = 0 if behind_push(host, job) else max(0, free - waiting)
+    free = max(0, free - waiting)
     host.free = free
     mem = _num(p.get("mem_avail_mb"))
     room = _num(p.get("mem_room_mb"))    # share level RAM cap / the Mac's free-memory floor, when it has one
@@ -2329,6 +2316,8 @@ def shardable(argv, job, cwd=None, forced=False):
     dirs / globs: a run of named files is small, not worth n checkouts."""
     if job.get("db") or job.get("cls") == "db":
         return False, "a DB job"
+    if job.get("priority"):
+        return False, "a dev push job: it runs whole on its push machine"
     i = next((k for k, a in enumerate(argv[:-1]) if os.path.basename(a) == "vitest" and argv[k + 1] == "run"), None)
     if i is None:
         return False, "not a `vitest run`"

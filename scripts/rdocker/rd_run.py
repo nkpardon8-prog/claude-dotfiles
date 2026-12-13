@@ -2994,12 +2994,12 @@ class Mover:
     def here_finish(self, p, s):
         """The finish here for this job, as it stands now (the fresh probe of this worker, our place in line)."""
         h = next((x for x in p.hosts if x.name == self.h.name), None)
+        if h is not None and (h.probe or {}).get("slots_cap") == 0:
+            return float("inf")                          # drained while we waited: no slot will ever free here
         if h is None or h.probe is None or h.setup_s is None:
             h = self.h                                   # not answering now: what the first plan said, less the wait
             waited = time.monotonic() - (s.wait_since or time.monotonic())
             return max(0.0, (h.queue_s or 0.0) - waited) + (h.setup_s or 0.0) + (h.rank_s or h.run_s or 0.0)
-        if h.probe.get("slots_cap") == 0:
-            return float("inf")                          # drained while we waited: no slot will ever free here
         q = 0.0 if h.state == "free" else rd_pool.queue_wait(h, self.ctx.job, ahead=s.ahead)
         if q is None:
             # no estimate (no slot of its kind seen now): never "no wait" - a typical hold per run up to
@@ -3047,8 +3047,9 @@ class Mover:
             c, here, p = self.candidate(s)
             if c is None or self.stopped.is_set():
                 continue
-            msg = ("%smoving to %s: it finishes in about %s, this queue on %s in about %s (%d ahead); "
-                   "a job moves at most once" % (s.tag, c.name, fmt_wait(c.eta), self.h.name, fmt_wait(here), s.ahead))
+            queue = "is drained" if here == float("inf") else "in about %s (%d ahead)" % (fmt_wait(here), s.ahead)
+            msg = ("%smoving to %s: it finishes in about %s, this queue on %s %s; a job moves at most once"
+                   % (s.tag, c.name, fmt_wait(c.eta), self.h.name, queue))
             if s.request_move((c, p, msg)):
                 return               # host_loop adopts the fresh plan and says so once the session has left
             # refused (it got its slot meanwhile): nothing changes, nothing said
@@ -3383,10 +3384,8 @@ def runner_frames(h, wt, argv, env, deps, tar, envs, deleted, job, pool, outputs
     if pool or getattr(h, "entry", None):    # a fleet worker's gates, --host too (a bare host: the plain slot logic)
         header.update(cls=job["cls"], need_gb=job["need_gb"])
         header.update(rd_pool.heavy_fields(h))    # heavy_slots + mem_gb (rr_runner.pl ram_heavy_cap)
-    if job.get("priority"):          # a dev push (rr_runner.pl push-spec); reserve: keep its preferred worker
+    if job.get("priority"):          # a dev push: the next freed slot is this job's (rr_runner.pl push_yield)
         header["priority"] = 1
-        if h.name in rd_pool.push_hosts(cfg):
-            header["reserve"] = 1
     header.update(extra)
     script = runner_script()
     hjs = json.dumps(header).encode("utf-8")

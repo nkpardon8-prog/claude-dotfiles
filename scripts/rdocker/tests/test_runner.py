@@ -18,6 +18,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -782,6 +783,22 @@ class RunnerTest(unittest.TestCase):
         push.join(30)
         self.assertEqual(p[0].rc, 0, p[0].err)
 
+    def test_a_push_asks_for_the_heavy_slot_alone_only_while_a_general_slot_is_open(self):
+        """Spare slots that are closed (no spare room) are no slot for anyone: the one busy base slot is all
+        there is, so it must be left to the push too."""
+        big = dict(RR_OS="linux", RR_TEST="1", RR_PROC=self.meminfo(64 << 20))
+        self.holding("0", "heavy-0")
+        for shape, word in ((dict(), "heavy"), (dict(slots_base=1, spare_min_free_pct=101), "all")):
+            push, p = self.background(["true"], priority=1, slots=3, heavy_slots=1, cls="heavy", env_extra=big,
+                                      wait_min=0.1, **shape)
+            path = lambda: os.path.join(self.root, "wait", self.waiters()[0])  # noqa: E731
+            self.wait_until(lambda: self.waiters())
+            time.sleep(1.5)
+            with open(path()) as f:
+                self.assertEqual(f.read().split()[1], word)
+            push.join(30)
+            self.assertEqual(p[0].rc, 73, p[0].err)
+
     def test_a_push_that_no_running_job_blocks_holds_nobody_back(self):
         """Nothing runs, the push waits for memory alone: holding others back would help nobody."""
         small = dict(RR_OS="linux", RR_TEST="1", RR_PROC=self.meminfo(8 << 20))    # 8 GB, 4 free
@@ -793,42 +810,37 @@ class RunnerTest(unittest.TestCase):
         push.join(30)
         self.assertEqual(p[0].rc, 73, p[0].err)
 
-    def test_a_reserving_push_keeps_the_worker_until_its_next_step(self):
-        """The preferred push worker: nothing else starts there while a push job runs, nor in the gap before
-        the push's next step; a killed runner leaves nothing behind."""
-        go = os.path.join(self.d, "go")
-        push, p = self.background(["sh", "-c", "while [ ! -e %s ]; do sleep 0.1; done" % go],
-                                  priority=1, reserve=1)
-        self.wait_until(lambda: os.listdir(os.path.join(self.root, "slots")) if os.path.isdir(
-            os.path.join(self.root, "slots")) else [])
-        other = lambda: self.run_runner(["true"], wait_min=0.02, stamps={"dirs": []}).rc  # noqa: E731
-        self.assertEqual(other(), 73)                                   # slots are free: held anyway
-        wfile(go, "")
-        push.join(30)
-        self.assertEqual(p[0].rc, 0, p[0].err)
-        self.assertEqual(other(), 73)                                   # between the push's steps
-        old = time.time() - 120
-        os.utime(os.path.join(self.root, "push", "linger"), (old, old))
-        self.assertEqual(other(), 0)
-        wfile(os.path.join(self.root, "push", "1"), "all\n")            # left by a runner that was killed
-        self.assertEqual(other(), 0)
+    def test_a_push_that_starts_waiting_after_the_check_still_gets_the_slot(self):
+        """A runner's look for a push and its lock are two moments: the push may begin to wait between them."""
+        os.makedirs(os.path.join(self.root, "wait"))
+        mine = os.path.join(self.root, "wait", "%d" % os.getpid())
+        with open(RUNNER) as f:
+            src = f.read()
+        hook = "            my $fh = open_nofollow(\"$dir/$i\", O_RDWR);\n"
+        self.assertEqual(src.count(hook), 1)
+        late = src.replace(hook, "            sleep 2 if $ENV{RR_TEST_PAUSE};\n" + hook)
+        paused = os.path.join(self.d, "rr_runner_paused.pl")
+        wfile(paused, late)
+        with mock.patch.dict(globals(), {"RUNNER": paused}):
+            t, out = self.background(["true"], wait_min=0.1, env_extra={"RR_TEST_PAUSE": "1"})
+            self.wait_until(lambda: os.path.exists(os.path.join(self.root, "slots")))
+            time.sleep(0.7)                                             # it has looked, not yet locked
+            self.holding_file(mine, "1.000 all  \n")
+            t.join(40)
+        self.assertEqual(out[0].rc, 73, out[0].err)
 
-    def test_a_new_push_job_clears_only_the_files_nothing_holds(self):
-        os.makedirs(os.path.join(self.root, "push"))
-        dead = subprocess.Popen(["true"])
-        dead.wait()
-        held = os.path.join(self.root, "push", "%d" % dead.pid)     # a keeper's: under its parent's pid
-        gone = os.path.join(self.root, "push", "1")
-        self.holding_file(held, "all\n")
-        wfile(gone, "all\n")
-        self.assertEqual(self.run_runner(["true"], priority=1, stamps={"dirs": []}).rc, 0)
-        self.assertEqual((os.path.exists(held), os.path.exists(gone)), (True, False))
-
-    def test_a_second_push_job_is_not_held_back(self):
-        os.makedirs(os.path.join(self.root, "push"))
-        f, = self.holding_file(os.path.join(self.root, "push", "%d" % os.getpid()), "all\n")
-        self.assertEqual(self.run_runner(["true"], priority=1, wait_min=0.02, stamps={"dirs": []}).rc, 0)
-        f.close()
+    def test_only_a_live_push_waiter_holds_others_back(self):
+        """A runner that was killed leaves its file unlocked: it holds nobody; a second push job is never held."""
+        os.makedirs(os.path.join(self.root, "wait"))
+        mine = os.path.join(self.root, "wait", "%d" % os.getpid())
+        other = lambda **kw: self.run_runner(["true"], wait_min=0.02, stamps={"dirs": []}, **kw).rc  # noqa: E731
+        wfile(mine, "1.000 all  \n")
+        self.assertEqual(other(), 0)
+        lk, = self.holding_file(mine, "1.000 all  \n")
+        self.assertEqual(other(), 73)
+        self.assertEqual(other(priority=1), 0)
+        lk.close()
+        self.assertEqual(other(), 0)
 
     def test_slots_cap_file_lowers_the_slot_count(self):
         """~/rr/slots.cap (rd-tune) caps `slots`; 0 drains the worker (wait, then 73)."""
