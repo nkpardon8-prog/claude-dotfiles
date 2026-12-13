@@ -241,6 +241,32 @@ def note(msg):
     sys.stderr.flush()
 
 
+def under_safe_push(ps=None, pid=None):
+    """True when an ancestor of this process is `node .../scripts/safe-push.mjs` (the gated dev push): its
+    jobs get priority. Read from `ps` (`pid ppid command` lines), so safe-push itself needs no change; a
+    command line that only mentions the script (a shell, a pgrep) does not count. Unreadable: False."""
+    if ps is None:
+        try:
+            ps = subprocess.run(["/bin/ps", "-axww", "-o", "pid=,ppid=,command="], capture_output=True,
+                                text=True, errors="replace", timeout=10).stdout
+        except (OSError, subprocess.SubprocessError):
+            return False
+    procs = {}
+    for line in ps.splitlines():
+        f = line.split(None, 2)
+        if len(f) == 3 and f[0].isdigit() and f[1].isdigit():
+            procs[int(f[0])] = (int(f[1]), f[2].split())
+    pid, seen = os.getpid() if pid is None else pid, set()
+    while pid in procs and pid not in seen:
+        seen.add(pid)
+        pid, words = procs[pid]
+        if words and os.path.basename(words[0]) == "node":
+            script = next((w for w in words[1:] if not w.startswith("-")), "")
+            if ("/" + script).endswith("/scripts/safe-push.mjs"):
+                return True
+    return False
+
+
 def git_out(args, cwd, check=True):
     """-> stdout bytes of `git <args>` in cwd (RunError when check and git fails). Read-only: with
     GIT_OPTIONAL_LOCKS=0 git never takes the worktree's index.lock to refresh the index, so concurrent
@@ -1304,7 +1330,8 @@ class Session:
         parts = []
         if kv.get("busy") and kv.get("slots"):
             parts.append("%s of %s slots busy" % (kv["busy"], kv["slots"]))
-        gate = {"heavy": "every heavy-job slot is taken", "mem": "not enough free memory for this job"}
+        gate = {"heavy": "every heavy-job slot is taken", "mem": "not enough free memory for this job",
+                "push": "a dev push goes first here"}
         if kv.get("gate") in gate:
             parts.append(gate[kv["gate"]])
         if kv.get("holder", "?") != "?":
@@ -2252,6 +2279,9 @@ def _rrun(argv, env_args, environ0):
         # shim sends every top-level `npm run build` here) runs on this machine, silently
         return run_local(argv, env_pairs)
     job, wt = classify_job(cfg, wt, argv, outputs, os.getcwd())
+    if under_safe_push():
+        job = dict(job, priority=True)
+        note("part of a dev push: this job goes before other waiting jobs")
     if blocked:                                  # before any state write: none would succeed here
         if os.environ.get("RRUN_STRICT") == "1" or not codex_quick(job):
             return infra(EXIT_NEVER_RAN, "%s; %s" % (blocked, "RRUN_STRICT=1: not running it on this machine"
@@ -2968,6 +2998,8 @@ class Mover:
             h = self.h                                   # not answering now: what the first plan said, less the wait
             waited = time.monotonic() - (s.wait_since or time.monotonic())
             return max(0.0, (h.queue_s or 0.0) - waited) + (h.setup_s or 0.0) + (h.rank_s or h.run_s or 0.0)
+        if h.probe.get("slots_cap") == 0:
+            return float("inf")                          # drained while we waited: no slot will ever free here
         q = 0.0 if h.state == "free" else rd_pool.queue_wait(h, self.ctx.job, ahead=s.ahead)
         if q is None:
             # no estimate (no slot of its kind seen now): never "no wait" - a typical hold per run up to
@@ -2984,6 +3016,9 @@ class Mover:
         except Exception:            # a fleet that changed under us: stay
             return None, None, None
         here = self.here_finish(p, s)
+        if (ctx.job.get("priority") and self.h.name in rd_pool.push_hosts(ctx.cfg) and here < float("inf")
+                and time.monotonic() - (s.wait_since or time.monotonic()) < rd_pool.PUSH_PREF_QUEUE_S):
+            return None, here, p     # a push job gives its push machine that long before it looks elsewhere
         best = None                  # the earliest finish that clears the gain rule (rank() is not purely
         for c in p.hosts:            # by finish: this Mac's own worker goes first while free, so look at all)
             if c.name == self.h.name or c.eta is None or c.state not in ("free", "busy"):
@@ -3348,6 +3383,10 @@ def runner_frames(h, wt, argv, env, deps, tar, envs, deleted, job, pool, outputs
     if pool or getattr(h, "entry", None):    # a fleet worker's gates, --host too (a bare host: the plain slot logic)
         header.update(cls=job["cls"], need_gb=job["need_gb"])
         header.update(rd_pool.heavy_fields(h))    # heavy_slots + mem_gb (rr_runner.pl ram_heavy_cap)
+    if job.get("priority"):          # a dev push (rr_runner.pl push-spec); reserve: keep its preferred worker
+        header["priority"] = 1
+        if h.name in rd_pool.push_hosts(cfg):
+            header["reserve"] = 1
     header.update(extra)
     script = runner_script()
     hjs = json.dumps(header).encode("utf-8")

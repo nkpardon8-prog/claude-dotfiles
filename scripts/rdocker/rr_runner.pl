@@ -288,6 +288,7 @@ sub await_go {
     status('READY');
     until ($go) {
         fail("interrupted before the command started", 130) if $intr;
+        drain_stdin();
         fail("laptop went away before GO; the command was not started", 130)
             if !$stdin_open || time - $last_hb > $hb;
         ctl_read() if defined $run_id;
@@ -486,8 +487,12 @@ sub detach_grace { num_or($h{detach_grace_s}, detach_hb()) }
 # Is the client gone (=> stop the command)? Attached: stdin EOF or no heartbeat for hb_timeout. A
 # keeper has no stdin: KILL in <id>.ctl, or no heartbeat (<id>.hb mtime) for detach_grace_s - only
 # detach_hb_s once an INT came (the client asked it to stop; its silence after that is no sleep).
+# A step that never reads the laptop's stream (a node_modules copy, a git checkout) leaves its heartbeats
+# unread: read them all before judging the laptop gone by their age.
+sub drain_stdin { read_stdin() while $stdin_open && IO::Select->new(\*STDIN)->can_read(0) }
 sub client_lost {
     return $killed || time - $last_hb > ($intr ? detach_hb() : detach_grace()) if $role eq 'keeper';
+    drain_stdin();
     $killed || !$stdin_open || time - $last_hb > hb_timeout();
 }
 
@@ -1056,6 +1061,64 @@ sub set_owner {
         ($h{owner_client} ? "from=$h{owner_client}" : ());
 }
 
+# >>> push-spec: rd_pool.PROBE splices this block (one copy of the rule), so it uses nothing but small_read.
+# A dev push's jobs (header priority) hold <rr>/push/<pid> locked for as long as their runner lives; its word
+# says what other runs must not take: "all", "heavy" or "-". <rr>/push/linger (touched as a reserving job
+# ends) keeps the whole worker for the push's next step. -> 'all', 'heavy' or ''.
+sub push_yield {
+    my ($d) = @_;
+    my $want = '';
+    return $want if -l $d || !opendir(my $dh, $d);
+    for my $f (readdir $dh) {
+        if ($f eq 'linger') {
+            my @s = lstat "$d/$f";
+            return 'all' if @s && time - $s[9] < 60;
+        }
+        next unless $f =~ /^\d+$/;
+        my $fh;
+        sysopen($fh, "$d/$f", O_RDONLY | O_NOFOLLOW | O_NONBLOCK) && -f $fh or next;
+        next if flock($fh, LOCK_SH | LOCK_NB);    # its runner is gone
+        my ($word) = small_read("$d/$f", 8);
+        return 'all' if $word =~ /^all/;
+        $want = 'heavy' if $word =~ /^heavy/;
+    }
+    $want;
+}
+# <<< push-spec
+my ($pushf, $pushfh);
+sub push_join {
+    my $d = "$ROOT/push";
+    return if !$h{priority} || -l $d;
+    mkdir $d, 0700 unless -d $d;
+    if (opendir(my $dh, $d)) {    # the files of runners that are gone (a keeper holds one under its parent's pid)
+        for my $f (grep { /^\d+$/ } readdir $dh) { unlink "$d/$f" unless slot_held("$d/$f") }
+    }
+    my $new = "$d/new-$$";    # locked before it takes its name: a reader never sees a live file unlocked
+    unlink $new;
+    my $fh;
+    sysopen($fh, $new, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW, 0600) && flock($fh, LOCK_EX)
+        && rename($new, "$d/$$") or return;
+    ($pushf, $pushfh) = ("$d/$$", $fh);
+    push_says($h{reserve} ? 'all' : '-');
+}
+sub push_says {
+    my ($word) = @_;
+    return unless $pushfh;
+    sysseek $pushfh, 0, 0;
+    syswrite $pushfh, sprintf("%-5s\n", $word);
+}
+sub push_leave {
+    return unless $pushfh;
+    if ($h{reserve} && !$moved) {
+        my $f = "$ROOT/push/linger";
+        my $fh;
+        sysopen($fh, $f, O_WRONLY | O_CREAT | O_NOFOLLOW, 0600) and utime(undef, undef, $fh);
+    }
+    unlink $pushf;
+    close $pushfh;
+    undef $pushfh;
+}
+
 # Runs waiting for a slot register as $ROOT/wait/<pid> ("<epoch>"), so a waiter can say how many
 # wait ahead of it. Best effort: a planted symlink or an unwritable dir just means "ahead=0".
 sub join_waiters {
@@ -1068,7 +1131,7 @@ sub join_waiters {
 }
 sub leave_waiters { unlink $waitf if $waitf; $waitf = '' }
 sub waiters_ahead {
-    return 0 unless $waitf;
+    return 0 if !$waitf || $h{priority};    # a push job goes before every other waiter
     my ($mine) = (small_read($waitf, 64))[0] =~ /^(\d+(?:\.\d+)?)/ or return 0;
     opendir(my $dh, "$ROOT/wait") or return 0;
     my $n = 0;
@@ -1081,7 +1144,7 @@ sub waiters_ahead {
     }
     $n;
 }
-# "WAIT holder=<slug> age=<s> busy=<k> slots=<n> ahead=<a> [gate=heavy|mem] [howner=<who>]": the
+# "WAIT holder=<slug> age=<s> busy=<k> slots=<n> ahead=<a> [gate=heavy|mem|push] [howner=<who>]": the
 # longest-running holder of the slots we just found locked (its .who; the one expected to finish
 # first), how many slots are held and how many runs wait before us.
 sub wait_line {
@@ -1220,6 +1283,7 @@ sub take_slot {
     my $dir = mk("$ROOT/slots");
     my $heavy0 = $h{heavy_slots};    # the fleet's ceiling: each pass caps it by RAM and scales it afresh
     share_gate();
+    push_join();
     $t_wait0 = time;
     my $deadline = time + 60 * ($h{wait_min} // 30);
     my $every = num_or($h{wait_every}, 60) || 60;
@@ -1228,11 +1292,14 @@ sub take_slot {
         $h{heavy_slots} = $heavy0;
         my ($n, $base, $capped) = share_gate();
         my $spare = $base < $n && spare_room();
-        my $heavy_ok = take_heavy($dir);
+        my $yield = $h{priority} ? '' : push_yield("$ROOT/push");
+        my $behind = $yield eq 'all' || ($yield eq 'heavy' && ($h{cls} // '') eq 'heavy');    # a dev push first
+        my $heavy_ok = !$behind && take_heavy($dir);
         my $gate = $heavy_ok && mem_ok();
         if (!$gate && $heavy_fh) { close $heavy_fh; undef $heavy_fh }
         my @try = $gate ? (0 .. ($spare ? $n : $base) - 1) : ();
         @held = () if @try;
+        @held = grep { slot_held("$dir/$_") } 0 .. $n - 1 if $behind;
         my ($sg, $gapped);    # spare_gate's answer, once this pass reaches the spare indexes (held over all of them)
         for my $i (@try) {
             if ($i >= $base && !$sg) {
@@ -1265,6 +1332,7 @@ sub take_slot {
                 ($lock_fh, $who, $slot_t) = ($fh, "$dir/$i.who", int(time));
                 write_slot_files();
                 leave_waiters();
+                push_says('-') unless $h{reserve};    # nothing left to hold others back for
                 status(sprintf 'SLOT %.1f', time - $t_wait0);    # the client's route.log slot_s
                 return;
             }
@@ -1273,17 +1341,22 @@ sub take_slot {
         }
         close $sg->{fh} if $sg && $sg->{fh};
         if ($heavy_fh) { close $heavy_fh; undef $heavy_fh }
-        $wgate = !$gate ? ($heavy_ok ? 'mem' : 'heavy') : $gapped ? 'gap' : $base < $n && !$spare ? 'spare'
-               : $capped ? 'cap' : 'full';
+        $wgate = $behind ? 'push' : !$gate ? ($heavy_ok ? 'mem' : 'heavy') : $gapped ? 'gap'
+               : $base < $n && !$spare ? 'spare' : $capped ? 'cap' : 'full';
         $waitf //= join_waiters();
+        if ($h{priority} && !$h{reserve}) {    # what others must leave for us: only what a running job's end gives
+            my $running = grep { slot_held("$dir/$_") } 0 .. $n - 1;
+            push_says(!$running ? '-' : !$heavy_ok && $running < $n ? 'heavy' : 'all');
+        }
         if (!defined $said || time - $said >= $every) {
             $said = time;
-            status(wait_line($dir, $n, $gate ? '' : $heavy_ok ? 'mem' : 'heavy', \@held));
+            status(wait_line($dir, $n, $behind ? 'push' : $gate ? '' : $heavy_ok ? 'mem' : 'heavy', \@held));
         }
         my $left = $deadline - time;
         # never SLOT here: the client reads SLOT as an admission (it drops a pending move); BUSY carries the wait
         if ($left <= 0) { status(sprintf 'BUSY %.1f', time - $t_wait0); fail(undef, 73) }
-        my $nap = $left < 5 ? $left : 5;
+        my $poll = $h{priority} ? 1 : 5;    # a push job sees a freed slot before the others look again
+        my $nap = $left < $poll ? $left : $poll;
         $nap = $every if $every < $nap;
         pump($nap);    # EOF or Ctrl-C while we wait = the user gave up
         moved_out() if $move_asked;
@@ -2535,6 +2608,7 @@ sub finish {
     eval { pg_down() };                # the lane's Postgres goes whatever the result (never KEPT)
     eval { containers($rc) } if $started;
     leave_waiters();
+    push_leave();
     unlink $own if $own;
     if ($who) { unlink $who; close $lock_fh }
     close $heavy_fh if $heavy_fh;

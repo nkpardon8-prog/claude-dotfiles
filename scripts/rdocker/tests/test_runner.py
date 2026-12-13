@@ -687,6 +687,149 @@ class RunnerTest(unittest.TestCase):
         self.assertIn("outcome=abandoned-setup ", self.runs_log()[-1])          # never a `moved` without MOVED
         self.assertNotIn("exit_reason=moved", self.runs_log()[-1])
 
+    # -------------------------------------------------------------- client heartbeats and push priority
+
+    def beating(self, p, secs=20):
+        """The laptop's heartbeat, far more often than hb_timeout, until the runner ends."""
+        end = time.time() + secs
+        while p.poll() is None and time.time() < end:
+            p.stdin.write(b".")
+            p.stdin.flush()
+            time.sleep(0.1)
+
+    def slow_git(self):
+        """A git that takes 3 s once: a prepare step that does not read the laptop's stream (a big
+        node_modules copy is one: 96 s on dell1)."""
+        mark = os.path.join(self.d, "slow-git-done")
+        wfile(os.path.join(self.bin, "git"),
+              '#!/bin/sh\ncase " $* " in *" checkout "*) [ -e %s ] || { : > %s; sleep 3; } ;; esac\n'
+              'exec %s "$@"\n' % (mark, mark, shutil.which("git")))
+        os.chmod(os.path.join(self.bin, "git"), 0o755)
+        return mark
+
+    def test_a_long_prepare_step_never_reads_as_a_lost_laptop(self):
+        for stamps in ({"dirs": [""]}, {"dirs": []}):     # then an npm step (supervise) / GO (await_go)
+            mark = self.slow_git()
+            r = self.run_runner(["sh", "-c", "echo ran"], hb_timeout=2, stamps=stamps, action=self.beating)
+            self.assertEqual((r.rc, r.out), (0, "ran\n"), r.err)
+            self.assertTrue(os.path.exists(mark), "the slow step never ran")
+            os.unlink(mark)
+
+    def holding(self, *names):
+        """flock slot files as other runs would; -> the open files (close = release)."""
+        os.makedirs(os.path.join(self.root, "slots"), exist_ok=True)
+        out = []
+        for n in names:
+            lk = open(os.path.join(self.root, "slots", n), "a")
+            fcntl.flock(lk, fcntl.LOCK_EX)
+            self.addCleanup(lk.close)
+            out.append(lk)
+        return out
+
+    def holding_file(self, path, text):
+        lk = open(path, "w")
+        lk.write(text)
+        lk.flush()
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        self.addCleanup(lk.close)
+        return [lk]
+
+    def waiters(self):
+        d = os.path.join(self.root, "wait")
+        return [n for n in (os.listdir(d) if os.path.isdir(d) else []) if n.isdigit()]
+
+    def background(self, argv, **kw):
+        out = []
+        t = threading.Thread(target=lambda: out.append(self.run_runner(argv, stamps={"dirs": []}, **kw)))
+        t.start()
+        return t, out
+
+    def wait_until(self, what, secs=15):
+        end = time.time() + secs
+        while not what():
+            self.assertLess(time.time(), end, "timed out")
+            time.sleep(0.05)
+
+    def test_a_push_job_gets_the_freed_slot_before_earlier_waiters(self):
+        order = os.path.join(self.d, "order")
+        held, = self.holding("0")
+        mark = lambda who: ["sh", "-c", "echo %s >> %s; sleep 0.5" % (who, order)]
+        other, o = self.background(mark("other"), wait_every=0.1)     # polls 10x as often as the push
+        self.wait_until(lambda: len(self.waiters()) == 1)
+        push, p = self.background(mark("push"), priority=1)
+        self.wait_until(lambda: len(self.waiters()) == 2)
+        time.sleep(1.5)
+        held.close()
+        push.join(30)
+        other.join(30)
+        self.assertEqual((o[0].rc, p[0].rc), (0, 0), o[0].err + p[0].err)
+        with open(order) as f:
+            self.assertEqual(f.read().split(), ["push", "other"])
+        self.assertIn(" gate=push", o[0].err)
+
+    def test_a_push_waiting_for_a_heavy_slot_holds_back_heavy_jobs_only(self):
+        big = dict(RR_OS="linux", RR_TEST="1", RR_PROC=self.meminfo(64 << 20))
+        hv = dict(slots=3, heavy_slots=1, cls="heavy", env_extra=big)
+        holder, heavy = self.holding("0", "heavy-0")
+        push, p = self.background(["true"], priority=1, **hv)
+        self.wait_until(lambda: self.waiters())
+        time.sleep(0.5)
+        r = self.run_runner(["true"], slots=3, heavy_slots=1, cls="normal", env_extra=big, wait_min=0.05,
+                            stamps={"dirs": []})
+        self.assertEqual(r.rc, 0, r.err)                         # slots 1 and 2 are free for it
+        heavy.close()
+        holder.close()
+        push.join(30)
+        self.assertEqual(p[0].rc, 0, p[0].err)
+
+    def test_a_push_that_no_running_job_blocks_holds_nobody_back(self):
+        """Nothing runs, the push waits for memory alone: holding others back would help nobody."""
+        small = dict(RR_OS="linux", RR_TEST="1", RR_PROC=self.meminfo(8 << 20))    # 8 GB, 4 free
+        push, p = self.background(["true"], priority=1, need_gb=6, wait_min=0.15, env_extra=small)
+        self.wait_until(lambda: self.waiters())
+        time.sleep(1.5)
+        r = self.run_runner(["true"], wait_min=0.05, stamps={"dirs": []}, env_extra=small)
+        self.assertEqual(r.rc, 0, r.err)
+        push.join(30)
+        self.assertEqual(p[0].rc, 73, p[0].err)
+
+    def test_a_reserving_push_keeps_the_worker_until_its_next_step(self):
+        """The preferred push worker: nothing else starts there while a push job runs, nor in the gap before
+        the push's next step; a killed runner leaves nothing behind."""
+        go = os.path.join(self.d, "go")
+        push, p = self.background(["sh", "-c", "while [ ! -e %s ]; do sleep 0.1; done" % go],
+                                  priority=1, reserve=1)
+        self.wait_until(lambda: os.listdir(os.path.join(self.root, "slots")) if os.path.isdir(
+            os.path.join(self.root, "slots")) else [])
+        other = lambda: self.run_runner(["true"], wait_min=0.02, stamps={"dirs": []}).rc  # noqa: E731
+        self.assertEqual(other(), 73)                                   # slots are free: held anyway
+        wfile(go, "")
+        push.join(30)
+        self.assertEqual(p[0].rc, 0, p[0].err)
+        self.assertEqual(other(), 73)                                   # between the push's steps
+        old = time.time() - 120
+        os.utime(os.path.join(self.root, "push", "linger"), (old, old))
+        self.assertEqual(other(), 0)
+        wfile(os.path.join(self.root, "push", "1"), "all\n")            # left by a runner that was killed
+        self.assertEqual(other(), 0)
+
+    def test_a_new_push_job_clears_only_the_files_nothing_holds(self):
+        os.makedirs(os.path.join(self.root, "push"))
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        held = os.path.join(self.root, "push", "%d" % dead.pid)     # a keeper's: under its parent's pid
+        gone = os.path.join(self.root, "push", "1")
+        self.holding_file(held, "all\n")
+        wfile(gone, "all\n")
+        self.assertEqual(self.run_runner(["true"], priority=1, stamps={"dirs": []}).rc, 0)
+        self.assertEqual((os.path.exists(held), os.path.exists(gone)), (True, False))
+
+    def test_a_second_push_job_is_not_held_back(self):
+        os.makedirs(os.path.join(self.root, "push"))
+        f, = self.holding_file(os.path.join(self.root, "push", "%d" % os.getpid()), "all\n")
+        self.assertEqual(self.run_runner(["true"], priority=1, wait_min=0.02, stamps={"dirs": []}).rc, 0)
+        f.close()
+
     def test_slots_cap_file_lowers_the_slot_count(self):
         """~/rr/slots.cap (rd-tune) caps `slots`; 0 drains the worker (wait, then 73)."""
         os.makedirs(os.path.join(self.root, "slots"))

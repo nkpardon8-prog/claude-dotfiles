@@ -764,6 +764,26 @@ fleet.json) is used once it answers.
   "down". `rrun --where` always probes every host and updates the memos from what it sees (a silent
   one shows `(no answer in 4.0 s; jobs skip it for 60s)`); a job skipping a host shows it as `down
   (skipped, not answering since HH:MM; next check in Ns)`. No daemon: rrun reads and writes the memo.
+- **A dev push goes first (2026-12-13).** rrun looks up its own process tree (`ps`): an ancestor `node
+  .../scripts/safe-push.mjs` marks every job of that run as a push job (`rrun: part of a dev push: this job
+  goes before other waiting jobs`). Nothing in the repo or the environment switches it on. There is still no
+  queue for ordinary jobs; a push job jumps them like this:
+  - **Waiting.** Its runner holds `~/rr/push/<pid>` locked (dies with it) and writes what others must leave:
+    `all`, `heavy` (only the heavy slot is in its way, a free slot exists) or `-` (nothing running whose end
+    would help, e.g. a drained worker). Ordinary runners waiting there, or arriving, take no such slot
+    (`gate=push`, runs.log `wgate=push`); the push job polls every 1 s (others 5 s). Push jobs do not hold
+    each other back. Nothing running is stopped: it gets the **next** slot that frees.
+  - **Push machines.** fleet.json top-level `"push_hosts"` (`hp`, then `dell1`: our always-on machines). A
+    push job goes to the first that is up and can start within 5 min (else the normal ranking: down, share
+    off, drained or a long queue fall back at once). While a push job runs or waits on one, and for 60 s
+    after it (`~/rr/push/linger`, the gap before the push's next step), ordinary jobs take no slot there;
+    the planner sees it (probe `push_yield`), sends them elsewhere and moves ones already waiting. Outside
+    a push the machine is open to everyone. A push job waiting on its push machine looks elsewhere only
+    after 5 min there (or at once if it is drained). `RRUN_NOT` / `--host` still win: a pin that excludes a
+    push machine removes it from the push too. Any job waiting on a worker that is then drained
+    (`slots.cap` 0) moves to another.
+  - **Limits.** A runner is the one its client sent, so a Mac that has not pulled this yet (and jobs already
+    waiting at the pull) neither yields nor gets priority. The 30 min slot wait (73) still applies.
 - **Optional workers.** `"optional": true` in fleet.json (`nickmbp`: often away from home, a nice
   addition) = while it is down, and another worker could take the job (free or busy with a predicted finish), it is left out of
   the job's order entirely (no connect attempt, no note); `rrun --where` adds `optional: not tried`,

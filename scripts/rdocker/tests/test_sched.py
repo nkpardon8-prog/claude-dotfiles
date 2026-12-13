@@ -3,6 +3,7 @@ dynamic membership; plus rd_run's shard / hedge runners end to end against a two
 (the fake ssh of tests/test_run.py gives each worker its own HOME)."""
 import fcntl
 import io
+import json
 import os
 import shutil
 import subprocess
@@ -999,6 +1000,34 @@ class MoverUnit(unittest.TestCase):
         with mock.patch.object(rd_pool, "queue_wait", return_value=40.0):
             self.assertEqual(mv.here_finish(p, sess), 55.0)
 
+    def test_a_wait_on_a_drained_worker_is_endless(self):
+        """2026-12-13: a push queued 30 min on hp after its slots.cap went to 0 and ended 73."""
+        sess = rd_run.Session({"rr_wait_min": 5}, [], "0" * 32, rd_run.Timing(False))
+        sess.wait_since, sess.ahead = time.monotonic(), 0
+        here = rd_pool.Host("hp", {}, {"speed": 1.0})
+        here.probe, here.setup_s, here.rank_s, here.state = {"slots_cap": 0}, 5.0, 10.0, "busy"
+        mv = rd_run.Mover(mock.Mock(cfg={}, job={"cls": "normal"}), here, mock.Mock(session=sess))
+        self.assertEqual(mv.here_finish(mock.Mock(hosts=[here]), sess), float("inf"))
+
+    def test_a_push_job_waits_on_its_push_machine_before_it_moves(self):
+        here, other = rd_pool.Host("hp", {}, {}), rd_pool.Host("fast", {}, {})
+        here.probe, here.setup_s, here.rank_s, here.state = {"slots_cap": 2}, 0.0, 500.0, "busy"
+        other.eta, other.state = 1.0, "free"
+        ctx = mock.Mock(cfg={}, job={"cls": "normal", "priority": True}, deps=[], wt={"top": "/x", "slug": "r"})
+        sess = rd_run.Session({"rr_wait_min": 30}, [], "0" * 32, rd_run.Timing(False))
+        mv = rd_run.Mover(ctx, here, mock.Mock(session=sess))
+        with mock.patch.object(rd_pool, "push_hosts", return_value=["hp"]), \
+                mock.patch.object(rd_pool, "plan", return_value=mock.Mock(hosts=[here, other])), \
+                mock.patch.object(rd_pool, "queue_wait", return_value=60.0), \
+                mock.patch.object(rd_pool, "deps_shas", return_value=[]), \
+                mock.patch.object(rd_run, "probe_lanes", return_value={}):
+            sess.wait_since, sess.ahead = time.monotonic(), 0
+            self.assertIsNone(mv.candidate(sess)[0])
+            sess.wait_since = time.monotonic() - rd_pool.PUSH_PREF_QUEUE_S - 1
+            self.assertIs(mv.candidate(sess)[0], other)
+            sess.wait_since, here.probe = time.monotonic(), {"slots_cap": 0}       # drained: leave at once
+            self.assertIs(mv.candidate(sess)[0], other)
+
     def test_slot_before_move_keeps_the_attempt(self):
         """The runner arbitrates: MOVE is written once and the link stays open; a SLOT that comes back
         first drops the pending move (and a give-up), so GO still goes out and nothing is abandoned;
@@ -1407,6 +1436,83 @@ printf ' Test Files  2 passed (2)\n      Tests  4 passed (4)\n'
 '''
 
 
+class DevPush(unittest.TestCase):
+    """A dev push's jobs: found from the process tree, ahead of the queue, preferring fleet.json push_hosts."""
+    setUp = test_pool.PlanUnit.setUp
+    names = Eta.names
+
+    def plan(self, machines, answers, job, hosts=("hp", "dell1"), **kw):
+        def write(path, machines):
+            with open(path, "w") as f:
+                json.dump({"version": 1, "client_keys": [], "machines": machines, "push_hosts": list(hosts)}, f)
+        with mock.patch.object(test_pool, "write_fleet", write):
+            return test_pool.PlanUnit.plan(self, machines, answers, job=job, **kw)
+
+    def pair(self):
+        return [worker("hp", 1.0, max_slots=4), worker("dell1", 0.9, max_slots=4)]
+
+    def test_under_safe_push_reads_the_process_tree(self):
+        def tree(parent):
+            return "1 0 /sbin/launchd\n50 1 %s\n60 50 /bin/bash /x/rrun npx tsc\n70 60 python3 -I rdocker.py\n" % parent
+        for cmd, want in (("node scripts/safe-push.mjs", True),
+                          ("/opt/homebrew/bin/node --trace-warnings /w/scripts/safe-push.mjs --x", True),
+                          ("node scripts/safe-push.mjs.bak", False),
+                          ("node scripts/other-safe-push.mjs", False),
+                          ("zsh -c node scripts/safe-push.mjs", False),
+                          ("pgrep -f node scripts/safe-push.mjs", False),
+                          ("node /x/tool.js scripts/safe-push.mjs", False)):
+            self.assertEqual(rd_run.under_safe_push(tree(cmd), 70), want, cmd)
+        self.assertFalse(rd_run.under_safe_push("", 70))
+
+    def test_a_real_ancestor_is_found(self):
+        d = tempfile.mkdtemp(prefix="sp-", dir=rdmods.TEST_HOME)
+        self.addCleanup(shutil.rmtree, d, True)
+        test_run.wfile(os.path.join(d, "scripts", "safe-push.mjs"),
+                       "%s -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import rd_run; "
+                       "print(rd_run.under_safe_push())' '%s'\nexit 0\n" % (sys.executable, os.path.dirname(os.path.abspath(rd_run.__file__))))
+        run = lambda name: subprocess.run(["/bin/bash", "-c", "exec -a %s /bin/bash scripts/safe-push.mjs" % name],  # noqa: E731
+                                          cwd=d, capture_output=True, text=True, timeout=60).stdout.strip()
+        self.assertEqual((run("node"), run("sh")), ("True", "False"))
+
+    def three(self):
+        return self.pair() + [worker("fast", 2.0, max_slots=4)]
+
+    def test_a_push_job_goes_to_hp_then_dell1_then_wherever_it_finishes_first(self):
+        free = {n: probe(slots_cap=4) for n in ("hp", "dell1", "fast")}
+        job = dict(TSC, priority=True)
+        p, _ = self.plan(self.three(), free, job=TSC)
+        self.assertEqual(p.hosts[0].name, "fast")                             # no push: by finish alone
+        p, _ = self.plan(self.three(), free, job=job)
+        self.assertEqual(self.names(p), ["hp", "dell1", "fast"])
+        full = dict(probe(slots_cap=4, slots_busy=4), ages=[1] * 4,
+                    jobs=[{"cmd": "x", "start": time.time() - 1, "med": 900} for _ in range(4)])
+        for hp in (None, probe(slots_cap=0), full):                          # down, drained, a long queue
+            answers = dict(free, hp=hp) if hp else {k: v for k, v in free.items() if k != "hp"}
+            p, _ = self.plan(self.three(), answers, job=job)
+            self.assertEqual(p.hosts[0].name, "dell1", hp)
+
+    def test_runs_waiting_ahead_do_not_hold_up_a_push_job(self):
+        busy = {"hp": dict(probe(slots_cap=4), waiting=9)}
+        p, _ = self.plan(self.pair(), busy, job=TSC)
+        self.assertEqual(p.hosts[0].state, "busy")
+        p, _ = self.plan(self.pair(), busy, job=dict(TSC, priority=True))
+        self.assertEqual((p.hosts[0].state, p.hosts[0].queue_s), ("free", 0.0))
+
+    def test_other_jobs_go_elsewhere_while_a_push_holds_a_worker(self):
+        def answers(word):
+            return {"hp": dict(probe(slots_cap=4), push_yield=word), "dell1": probe(slots_cap=4)}
+        machines = [worker("hp", 3.0, max_slots=4), worker("dell1", 0.5, max_slots=4)]
+        for word, job, held in (("all", TSC, True), ("all", LINT, True), ("heavy", TSC, True),
+                                ("heavy", LINT, False), ("", TSC, False),
+                                ("all", dict(TSC, priority=True), False)):
+            p, _ = self.plan(machines, answers(word), job=job)
+            hp = next(h for h in p.hosts if h.name == "hp")
+            self.assertEqual(hp.state, "busy" if held else "free", (word, job["cls"]))
+            self.assertEqual(p.hosts[0].name, "dell1" if held else "hp", (word, job["cls"]))
+            if held:
+                self.assertGreaterEqual(hp.queue_s, rd_pool.PUSH_HOLD_S)
+
+
 class SchedE2E(test_run.RunBase):
     """Real rrun against w1 (speed 1.0) and w2 (speed 0.5), each with its own HOME."""
     set_fleet, target = test_pool.PoolE2E.set_fleet, test_pool.PoolE2E.target
@@ -1437,6 +1543,23 @@ class SchedE2E(test_run.RunBase):
         # which would make sharding pointless): w1 600 s, w2 twice that
         self.seed("w1", 600)
         self.seed("w2", 1200)
+
+    def test_rrun_under_a_dev_push_runs_on_and_keeps_the_push_host(self):
+        with open(self.fleet) as f:
+            doc = json.load(f)
+        with open(self.fleet, "w") as f:
+            json.dump(dict(doc, push_hosts=["w2"]), f)                        # w2 is the slower one
+        test_run.wfile(os.path.join(self.d, "scripts", "safe-push.mjs"), 'cd "$1" && shift && "$@"; exit $?\n')
+        r = subprocess.run(["/bin/bash", "-c", 'exec -a node /bin/bash scripts/safe-push.mjs "$0" "$@"',
+                            self.wt, test_run.RRUN, "vitest", "run", "a.test.ts"],
+                           cwd=self.d, env=self.env(), capture_output=True, text=True, timeout=90)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("part of a dev push", r.stderr)
+        self.assertIn("on home-w2", r.stdout)
+        linger = os.path.join(self.whome["w2"], "rr", "push", "linger")
+        self.assertTrue(os.path.exists(linger), r.stderr)
+        r = self.rrun("--where", "vitest", "run", "a.test.ts")                # an ordinary run, right after
+        self.assertIn("pick: w1", r.stdout)
 
     def mirrors(self, w):
         d = os.path.join(self.whome[w], "rr", "w2")

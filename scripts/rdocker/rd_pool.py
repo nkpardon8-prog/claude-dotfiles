@@ -553,6 +553,37 @@ def host_for(cfg, entry):
     return Host(_f(entry, "name") or alias, hc, entry)
 
 
+# ---------------------------------------------------------------------------- dev push priority
+# A dev push's jobs (job["priority"], rd_run under_safe_push) go before every other waiting job (rr_runner.pl
+# push-spec) and prefer fleet.json's push_hosts, which their runner then keeps for the push.
+PUSH_HOLD_S = 900.0          # how long a worker a push holds is expected to stay closed to other jobs
+PUSH_PREF_QUEUE_S = 300.0    # the longest expected wait a push job accepts to run on a push host
+
+
+def behind_push(host, job):
+    """True when a dev push holds this worker against this job (probe push_yield; a push job: never)."""
+    y = (host.probe or {}).get("push_yield")
+    return not job.get("priority") and (y == "all" or (y == "heavy" and job.get("cls") == "heavy"))
+
+
+def push_hosts(cfg):
+    """fleet.json "push_hosts": the workers a push's jobs prefer, best first."""
+    try:
+        import rd_fleet
+    except ImportError:
+        return []
+    return rd_fleet.push_hosts(cfg)
+
+
+def push_first(cfg, order):
+    """`order` with the push hosts that can start this job soon in front, in their fleet.json order; one that
+    is down, off, drained or held up by a long queue keeps its ranked place."""
+    first = [h for name in push_hosts(cfg) for h in order
+             if h.name == name and h.state in ("free", "busy") and h.eta is not None
+             and (h.queue_s or 0.0) <= PUSH_PREF_QUEUE_S]
+    return first + [h for h in order if h not in first]
+
+
 # ---------------------------------------------------------------------------- probe
 
 def _runner_pl(pattern):
@@ -565,6 +596,11 @@ def _runner_pl(pattern):
     except OSError:
         return None
     return re.sub(r"(?m)^\s*#.*\n", "", m.group(0)) if m else None
+
+
+def push_spec_pl():
+    """rr_runner.pl's push-spec block (what a live dev push asks other runs to leave free)."""
+    return _runner_pl(r"^# >>> push-spec.*?^# <<< push-spec\n")
 
 
 def share_spec_pl():
@@ -601,7 +637,7 @@ my $q = eval { local $/; JSON::PP->new->decode(<STDIN> // "{}") } || {};
 # every file the probe reads (~/rr is writable by tested code; /proc, /sys): the share-spec small_read - never
 # a symlink, a FIFO or a device, at most 1 MB ("" otherwise), so no planted file can hang the probe
 sub slurp { (small_read($_[0], 1 << 20))[0] }
-''' + (share_spec_pl() or "@NO-SHARE-SPEC@") + r'''
+''' + (share_spec_pl() or "@NO-SHARE-SPEC@") + (push_spec_pl() or "@NO-SHARE-SPEC@") + r'''
 my %o = (os => ($ENV{RR_OS} || $^O));
 if ($o{os} eq "linux") {
     my $p = test_env("RR_PROC") // "/proc";
@@ -709,6 +745,7 @@ if (!-l "$R/wait" && opendir(my $wd, "$R/wait")) {
     for (readdir $wd) { next unless /^(\d+)$/; $nw++ if kill(0, $1) || $!{EPERM} }
 }
 $o{waiting} = $nw;
+$o{push_yield} = push_yield("$R/push");
 # heavy_cap: the heavy slots the runner hands out (share_caps: fleet heavy_slots lowered to what the live RAM
 # holds, ram_heavy_cap, then the share level); heavy_ram_cap: the RAM step alone (eligibility says which one bit)
 if (defined $hs) {
@@ -1848,7 +1885,9 @@ def queue_wait(host, job, ahead=None, now=None):
     now, then the open slots' holders' releases (slot_releases). None: no slot of its kind exists."""
     import heapq
     free, rel = slot_releases(host, job, now)
-    ahead = int(_num((host.probe or {}).get("waiting"), 0)) if ahead is None else max(0, int(ahead))
+    if ahead is None:
+        ahead = 0 if job.get("priority") else (host.probe or {}).get("waiting")
+    ahead = max(0, int(_num(ahead, 0)))
     heap = [0.0] * free + list(rel)
     _, lim, grow = slot_rule(host)
     if grow is not None and job["cls"] != "heavy":
@@ -1863,7 +1902,7 @@ def queue_wait(host, job, ahead=None, now=None):
     typ = holder_typ(host) * _num((host.cfg or {}).get("rr_queue_overrun_x"), QUEUE_OVERRUN_X)
     for _ in range(ahead):
         heapq.heappush(heap, heapq.heappop(heap) + typ)
-    return heap[0]
+    return max(heap[0], PUSH_HOLD_S) if behind_push(host, job) else heap[0]
 
 
 def score(host, job, cfg=None, model=None):
@@ -1900,8 +1939,8 @@ def score(host, job, cfg=None, model=None):
     # the runs already waiting there take the open slots first (2026-11-23: ethanair, share medium = 3 slots,
     # read as free with 18 runs waiting, so every client kept sending it more)
     free, _ = slot_releases(host, job)
-    waiting = max(0, int(_num(p.get("waiting"), 0)))
-    free = max(0, free - waiting)
+    waiting = 0 if job.get("priority") else max(0, int(_num(p.get("waiting"), 0)))
+    free = 0 if behind_push(host, job) else max(0, free - waiting)
     host.free = free
     mem = _num(p.get("mem_avail_mb"))
     room = _num(p.get("mem_room_mb"))    # share level RAM cap / the Mac's free-memory floor, when it has one
@@ -2255,6 +2294,8 @@ def plan(cfg, job, slug="", deps=(), force=None, probe=None, rcache=None, fresh=
         order = [h for h in order if h not in away]
     else:
         away = []
+    if job.get("priority"):
+        order = push_first(cfg, order)
     local_after = None
     if pool and order and not any(h.state == "free" for h in order) and job.get("local_ok"):
         lf = local_free_gb()

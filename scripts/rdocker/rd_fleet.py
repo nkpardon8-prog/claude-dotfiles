@@ -68,6 +68,9 @@ def problems(fl):
     pnm = fl.get("pool_node_major")
     if pnm is not None and (not isinstance(pnm, int) or isinstance(pnm, bool) or not 1 <= pnm <= 999):
         bad.append("pool_node_major must be a whole number (the node major the pool runs, e.g. 25)")
+    ph = fl.get("push_hosts", [])
+    if not isinstance(ph, list) or not all(isinstance(n, str) for n in ph):
+        bad.append("push_hosts must be a list of machine names (the workers a dev push's jobs prefer, best first)")
     wl = fl.get("wt_lanes")
     if wl is not None and (not isinstance(wl, int) or isinstance(wl, bool) or not 1 <= wl <= WT_LANES_MAX):
         bad.append("wt_lanes must be a whole number from 1 to %d (concurrent rrun jobs per worktree)" % WT_LANES_MAX)
@@ -180,6 +183,16 @@ def pool_node_major(cfg=None):
         return load_doc((cfg or {}).get("fleet_path")).get("pool_node_major")
     except FleetError:
         return None
+
+
+def push_hosts(cfg=None):
+    """The workers a dev push's jobs prefer, best first (top-level "push_hosts", machine names), else [].
+    An older rd_fleet ignores unknown top-level keys, so adding it never breaks an older client."""
+    try:
+        v = load_doc((cfg or {}).get("fleet_path")).get("push_hosts")
+    except FleetError:
+        return []
+    return v if isinstance(v, list) else []
 
 
 def entry(m):
