@@ -44,6 +44,15 @@ class Static(unittest.TestCase):
                        "fstrim", "NOPASSWD", "PermitRootLogin no", "ssh.socket", "rd-tune.timer"):
             self.assertIn(needle, s)
 
+    def test_mac_hardware_gets_a_temperature_driven_fan(self):
+        s = read(PROV)
+        gate = s.index("if [ -d /sys/devices/platform/applesmc.768 ]")
+        block = s[gate:s.index("\nfi\n", gate)]
+        for needle in ("apt-get install -y -qq mbpfan", "/etc/mbpfan.conf", "low_temp = 55", "max_temp = 78",
+                       "systemctl enable --now mbpfan"):
+            self.assertIn(needle, block)
+        self.assertEqual(s.count("mbpfan.conf"), 1)   # only inside the applesmc gate
+
     def test_wsl_isolation_cuts_windows_drive_and_interop(self):
         # B8: on the OpenDental laptop C: holds patient data, and interop gives `wsl.exe -u root`.
         s = read(PROV)
