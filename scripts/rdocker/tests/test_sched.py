@@ -1507,6 +1507,29 @@ class DevPush(unittest.TestCase):
             p, _ = self.plan(self.three(), answers, job=job)
             self.assertEqual(p.hosts[0].name, "trialvm", box)               # the backup, though it ranks last
 
+    def test_a_drained_machine_with_a_heavy_run_left_on_it_is_not_the_push_machine(self):
+        drained = dict(probe(slots_cap=0), heavy_cap=1, heavy_busy=1)
+        answers = {"dell1": drained, "trialvm": probe(slots_cap=4), "fast": probe(slots_cap=4)}
+        p, _ = self.plan(self.three(), answers, job=dict(TSC, priority=True, cls="heavy"))
+        self.assertEqual(p.hosts[0].name, "trialvm")
+
+    def test_a_push_job_is_never_timed_out_onto_this_machine(self):
+        full = dict(probe(slots_cap=4, slots_busy=4), ages=[1] * 4)
+        answers = {n: full for n in ("dell1", "trialvm", "fast")}
+        light = dict(TSC, cls="light", local_ok=True)
+        with mock.patch.object(rd_pool, "local_free_gb", return_value=64.0):
+            p, _ = self.plan(self.three(), answers, job=light)
+            self.assertIsNotNone(p.local_after_s)
+            p, _ = self.plan(self.three(), answers, job=dict(light, priority=True))
+            self.assertIsNone(p.local_after_s)
+
+    def test_a_push_job_is_never_run_twice_at_once(self):
+        job = {"retry_ok": True, "db": False, "cls": "normal"}
+        ctx = mock.Mock(cfg={"rr_hedge": True}, job=job)
+        self.assertTrue(rd_run.hedge_on(ctx, {}))
+        ctx.job = dict(job, priority=True)
+        self.assertFalse(rd_run.hedge_on(ctx, {}))
+
     def test_runs_waiting_ahead_do_not_hold_up_a_push_job(self):
         busy = {"dell1": dict(probe(slots_cap=4), waiting=9)}
         p, _ = self.plan(self.pair(), busy, job=TSC)

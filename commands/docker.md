@@ -768,12 +768,13 @@ fleet.json) is used once it answers.
   .../scripts/safe-push.mjs` marks every job of that run as a push job (`rrun: part of a dev push: this job
   goes before other waiting jobs`). Nothing in the repo or the environment switches it on. There is still no
   queue for ordinary jobs; a push job jumps them like this:
-  - **Waiting.** It holds its `~/rr/wait/<pid>` file locked (the lock dies with it) and writes there what
-    others must not take meanwhile: `all`, `heavy` (only the heavy slot is in its way, a free slot exists)
-    or `-` (nothing running whose end would help). Ordinary runners waiting there, or arriving, take no such
-    slot (`gate=push`, runs.log `wgate=push`); the push job polls every 1 s (others 5 s). Push jobs do not
-    hold each other back and are never sharded. Nothing running is stopped: it gets the **next** slot that frees. A push needs one
-    slot at a time, so no worker is closed to other jobs.
+  - **Waiting.** It holds its `~/rr/wait/<pid>` file locked (the lock dies with it). Before each try it writes
+    there, from the held slot locks alone, what others must not take: `all`; `heavy` (every heavy lock is
+    held and a base slot is free); or `-` (nothing runs there whose end would help). Ordinary runners
+    waiting there, or arriving, take no such slot (`gate=push`, runs.log `wgate=push`); the push job tries
+    every 1 s (others 5 s). Push jobs do not hold each other back, and are never sharded, hedged or timed out
+    onto this Mac. Nothing running is stopped: it gets the **next** slot that frees. A push needs one slot
+    at a time, so no worker is closed to other jobs.
   - **Push machines.** fleet.json top-level `"push_hosts"` (`dell1`, then `trialvm`). A push job goes to the
     first that is up and can start within 5 min, whatever its ordinary rank (`max_cost_s` does not apply to
     this choice); else the normal ranking (down, share off, drained or a long queue fall back at once). One

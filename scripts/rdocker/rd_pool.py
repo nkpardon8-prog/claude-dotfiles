@@ -1813,6 +1813,8 @@ def slot_releases(host, job, now=None):
         return max(k * age, c - age)
     base, n_open, _ = slot_rule(host)
     cap = slot_cap(host)
+    if not cap:
+        return 0, []                     # drained: no holder's end (a heavy one's neither) opens a slot
     jobs = [j for j in p.get("jobs") or [] if isinstance(j, dict)]
 
     def own_left(j):                     # a holder whose own command has a median here: its end, else None
@@ -2284,7 +2286,7 @@ def plan(cfg, job, slug="", deps=(), force=None, probe=None, rcache=None, fresh=
     if job.get("priority"):
         order = push_first(cfg, order)
     local_after = None
-    if pool and order and not any(h.state == "free" for h in order) and job.get("local_ok"):
+    if pool and order and not any(h.state == "free" for h in order) and job.get("local_ok") and not job.get("priority"):
         lf = local_free_gb()
         if lf is not None and lf > float(cfg.get("rr_local_min_free_gb", LOCAL_MIN_FREE_GB)):
             local_after = float(cfg.get("rr_local_after_s", LOCAL_AFTER_S))

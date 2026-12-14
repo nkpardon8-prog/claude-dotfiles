@@ -1256,6 +1256,18 @@ sub behind_push {
     $yield eq 'all' || ($yield eq 'heavy' && ($h{cls} // '') eq 'heavy');
 }
 
+# What a waiting push asks the others to leave (push_yield reads it), said BEFORE each of its tries and from
+# the held locks alone: a slot that frees after this look is already held back for it. "-": nothing runs here
+# whose end would help. "heavy": every heavy lock is held and a base slot is free for the push meanwhile.
+sub push_publish {
+    my ($dir, $n, $base) = @_;
+    return push_says('-') unless grep { slot_held("$dir/$_") } 0 .. $n - 1;
+    my $heavy_only = ($h{cls} // '') eq 'heavy' && defined $h{heavy_slots}
+        && !(grep { !slot_held("$dir/heavy-$_") } 0 .. $h{heavy_slots} - 1)
+        && (grep { !slot_held("$dir/$_") } 0 .. $base - 1);
+    push_says($heavy_only ? 'heavy' : 'all');
+}
+
 sub take_slot {
     my $dir = mk("$ROOT/slots");
     my $heavy0 = $h{heavy_slots};    # the fleet's ceiling: each pass caps it by RAM and scales it afresh
@@ -1268,6 +1280,7 @@ sub take_slot {
         $h{heavy_slots} = $heavy0;
         my ($n, $base, $capped) = share_gate();
         my $spare = $base < $n && spare_room();
+        if ($h{priority}) { $waitf //= join_waiters(); push_publish($dir, $n, $base) }
         my $behind = behind_push();
         my $heavy_ok = !$behind && take_heavy($dir);
         my $gate = $heavy_ok && mem_ok();
@@ -1322,11 +1335,6 @@ sub take_slot {
         $wgate = $behind ? 'push' : !$gate ? ($heavy_ok ? 'mem' : 'heavy') : $gapped ? 'gap'
                : $base < $n && !$spare ? 'spare' : $capped ? 'cap' : 'full';
         $waitf //= join_waiters();
-        if ($h{priority}) {    # what others must leave for us: only what a running job's end gives
-            my $running = grep { slot_held("$dir/$_") } 0 .. $n - 1;
-            my $open = $spare && !$gapped ? $n : $base;
-            push_says(!$running ? '-' : !$heavy_ok && $running < $open ? 'heavy' : 'all');
-        }
         if (!defined $said || time - $said >= $every) {
             $said = time;
             status(wait_line($dir, $n, $behind ? 'push' : $gate ? '' : $heavy_ok ? 'mem' : 'heavy', \@held));

@@ -3068,7 +3068,8 @@ def hedge_on(ctx, environ=None):
     v = (os.environ if environ is None else environ).get("RRUN_HEDGE")
     on = (v.strip() not in ("", "0")) if v is not None else bool(ctx.cfg.get("rr_hedge", False))
     job = ctx.job
-    return bool(on and ctx.plan.pool and job["retry_ok"] and not job["db"] and job["cls"] != "build")
+    return bool(on and ctx.plan.pool and job["retry_ok"] and not job["db"] and job["cls"] != "build"
+                and not job.get("priority"))          # a dev push takes one slot at a time
 
 
 class Hedge:

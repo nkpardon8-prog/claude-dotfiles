@@ -783,21 +783,50 @@ class RunnerTest(unittest.TestCase):
         push.join(30)
         self.assertEqual(p[0].rc, 0, p[0].err)
 
-    def test_a_push_asks_for_the_heavy_slot_alone_only_while_a_general_slot_is_open(self):
-        """Spare slots that are closed (no spare room) are no slot for anyone: the one busy base slot is all
-        there is, so it must be left to the push too."""
+    def test_a_push_asks_for_the_heavy_slot_alone_only_while_a_base_slot_is_free(self):
+        """"heavy" lets light jobs take general slots, so it is said only while one is free for the push too.
+        A closed spare slot is no slot for anyone, and a held one takes no base slot from the push."""
         big = dict(RR_OS="linux", RR_TEST="1", RR_PROC=self.meminfo(64 << 20))
-        self.holding("0", "heavy-0")
-        for shape, word in ((dict(), "heavy"), (dict(slots_base=1, spare_min_free_pct=101), "all")):
+        closed = dict(slots_base=1, spare_min_free_pct=101)
+        for held, shape, word in ((("0",), dict(), "heavy"), (("0",), closed, "all"),
+                                  (("1", "2"), closed, "heavy")):
+            locks = self.holding("heavy-0", *held)
             push, p = self.background(["true"], priority=1, slots=3, heavy_slots=1, cls="heavy", env_extra=big,
                                       wait_min=0.1, **shape)
-            path = lambda: os.path.join(self.root, "wait", self.waiters()[0])  # noqa: E731
             self.wait_until(lambda: self.waiters())
             time.sleep(1.5)
-            with open(path()) as f:
-                self.assertEqual(f.read().split()[1], word)
+            with open(os.path.join(self.root, "wait", self.waiters()[0])) as f:
+                self.assertEqual(f.read().split()[1], word, (held, shape))
             push.join(30)
             self.assertEqual(p[0].rc, 73, p[0].err)
+            for lk in locks:
+                lk.close()
+
+    def test_a_slot_freed_while_a_push_is_trying_stays_the_pushs(self):
+        """The push's try and what it then says are two moments: a slot that frees between them must not be
+        open to the others."""
+        with open(RUNNER) as f:
+            src = f.read()
+        hook = ('        { my $t = "$ENV{RR_TEST_STEP}.%s"; if ($ENV{RR_TEST_STEP} && !-e "$t.at") {\n'
+                '            open my $m, ">", "$t.at"; close $m;\n'
+                '            for (1 .. 400) { last if -e "$t.go"; select undef, undef, undef, 0.05 } } }\n')
+        for anchor, step in (("        $wgate = $behind ? 'push'", "tried"), ("        pump($nap);    # EOF", "nap")):
+            self.assertEqual(src.count(anchor), 1, anchor)
+            src = src.replace(anchor, hook % step + anchor)
+        stepped, at = os.path.join(self.d, "rr_runner_stepped.pl"), os.path.join(self.d, "step")
+        wfile(stepped, src)
+        lk, = self.holding("0")
+        with mock.patch.dict(globals(), {"RUNNER": stepped}):
+            push, p = self.background(["true"], priority=1, env_extra={"RR_TEST_STEP": at})
+            self.wait_until(lambda: os.path.exists(at + ".tried.at"))
+            lk.close()                                                  # frees after the try, before the word
+            wfile(at + ".tried.go", "")
+            self.wait_until(lambda: os.path.exists(at + ".nap.at"))
+            with open(os.path.join(self.root, "wait", self.waiters()[0])) as f:
+                self.assertEqual(f.read().split()[1], "all")
+            wfile(at + ".nap.go", "")
+            push.join(30)
+        self.assertEqual(p[0].rc, 0, p[0].err)
 
     def test_a_push_that_no_running_job_blocks_holds_nobody_back(self):
         """Nothing runs, the push waits for memory alone: holding others back would help nobody."""
