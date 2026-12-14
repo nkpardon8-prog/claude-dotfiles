@@ -1466,7 +1466,13 @@ to `/var/run/docker.sock` (`setup-mini` itself is mac-only; configure the Linux 
 falls back to `/usr/bin/docker`, reads memory/load from `/proc`, and clones the deps store with
 `cp -a --reflink=auto`. On the Linux workers `~/rr` is a reflink-capable XFS image
 (`server/rd-rrfs.sh`, mounted at boot by `rd-rrfs.service`), so a deps-store clone shares blocks and takes
-~1 s instead of 10-35 s; `rd-rrfs rollback` / `drop-old` manage it. A big-RAM worker on a slow disk can keep
+~1 s instead of 10-35 s; `rd-rrfs rollback` / `drop-old` manage it. The image is sparse and mounted without
+discard, so blocks freed inside it stay taken from the root disk until a trim; rd-doctor drains the worker below 5 %
+free on EITHER `~/rr` or the disk holding the image. While that disk is below rd-tune's prune minimum (20 % /
+25 GB), rd-tune (root) fstrims `~/rr` at most every 10 min (60 s cap, idle I/O; only a live loop mount at `~/rr`
+whose image is on a disk, never the RAM volume's tmpfs). Limit: a trim only returns space the image already
+freed. When data on that disk itself keeps it under the drain line, the worker stays drained and rd-doctor's
+log says so (`disk critical`); an operator then shrinks the image or frees the disk. A big-RAM worker on a slow disk can keep
 that image on a tmpfs instead (`rd-rrfs create --ram`, then `presync` + `cutover`; provision picks it for a fresh
 box with >= 96 GB RAM and a rotational or slow root disk, `--rr-ram auto|N|off`): after a reboot `~/rr` starts
 empty (jobs run cold once) except `~/rr/log` and `~/rr/spool`, bind-mounted from `/var/lib/rdocker-rr-keep`, and
