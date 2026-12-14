@@ -47,8 +47,9 @@
 # The mountpoint under the volume is left empty, root-owned and immutable (chattr +i): when the volume is not
 # mounted nothing can write there, so a missing mount fails runs loudly (runner `error rc=70`, which rd-doctor
 # counts toward its drain) instead of silently filling the root disk with a cold ~/rr. rd-doctor also watches
-# the disk under the image (a sparse image needs room to allocate), and rd-tune fstrims ~/rr, and evicts from it
-# between trims, while that disk is low (mounted without discard, the image gives freed blocks back only through a trim).
+# the disk under the image (a sparse image needs room to allocate), and rd-tune fstrims ~/rr while that disk is low,
+# with an eviction pass by rd between trims if needed (mounted without discard, the image gives freed blocks back
+# only through a trim).
 # Rollback by hand: `rd-rrfs rollback` (before drop-old), or: systemctl disable --now rd-rrfs; chattr -i ~rd/rr.
 #
 # RAM mode (a big-RAM worker on a slow disk; measured on a 52 MB/s virtual disk: one 810 MB / 37k-file store

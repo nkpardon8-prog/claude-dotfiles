@@ -10,11 +10,10 @@
 #    30 min): every 30 min, ~/rr/w mirrors and ~/rr/deps entries unused 2 days; on every tick, while the
 #    ~/rr filesystem is low on space, least-recently-used mirrors, then store entries (see prune());
 #    every 30 min, the pool result cache ~/rr/rcache (home worker): expired, then LRU over RCACHE_MAX_MB;
-#    Linux, ~/rr on an rd-rrfs disk image, root only: while the disk holding the image is low (the same prune
-#    thresholds), fstrim ~/rr, then evict LRU entries from ~/rr in batches sized to what that disk lacks, with a
-#    trim after each batch (at most one batch per successful trim; see relieve_image_disk). Nothing outside ~/rr
-#    is ever touched; when data on that disk itself keeps it under rd-doctor's drain line, the doctor drains the
-#    worker and its log says so: an operator then shrinks the image or frees the disk;
+#    Linux, ~/rr on an rd-rrfs (XFS) disk image: while the disk holding the image is low, fstrim ~/rr; if that is
+#    not enough, rd's own prune frees the shortfall in ~/rr, then another trim (root never evicts; see
+#    relieve_image_disk). When data on that disk itself keeps it under rd-doctor's drain line, the doctor drains
+#    the worker and its log says so: an operator then shrinks the image or frees the disk;
 #    Every 30 min and only while no rrun slot is held: npm cache over 1 GB, and - on non-home workers
 #    only - stopped containers (> 24 h) and images (unused, built > 72 h ago), never anything labelled
 #    rdocker.keep nor a KEEP_IMAGE_REPOS image (the DB images; see pin_keep_images) (the home host's
@@ -34,7 +33,7 @@
 # Test hooks (env): RD_MEMINFO, RD_TEMP_FILES, RD_CAP_FILE, RD_CONF, RD_RR_ROOT, RD_STATE_DIR,
 # RD_NO_SERVICES=1, RD_DRAIN_FILE, RD_WSL=0|1, RD_BENCH_N, RD_BENCH_REF, RD_DF_CMD (prints what `df -Pk <path>` does),
 # RD_OS (default uname -s), RD_DOCKER_SOCK (a Mac's Colima socket), RR_COLIMA, RD_FINDMNT, RD_SYS_BLOCK, RD_FSTRIM,
-# RD_UID. `rd-tune --source` only defines the functions.
+# RD_UID, RD_AS_RD. `rd-tune --source` only defines the functions.
 set -u
 CONF="${RD_CONF:-/etc/rdocker/tune.conf}"
 # shellcheck disable=SC2034  # HEAVY_SLOTS: read by the runner's probe via tune.conf
@@ -54,6 +53,9 @@ PRUNE_RECENT_S=${PRUNE_RECENT_S:-1800}
 KEEP_IMAGE_REPOS=${KEEP_IMAGE_REPOS:-postgres}
 # shellcheck disable=SC1090
 [ -r "$CONF" ] && . "$CONF"
+# RD_PRUNE_FREE_GB=<n>: a one-off pass (rd, started by the root timer: see relieve_image_disk) - the ~/rr pressure
+# rule only, with n GB as both minimum and target free; wins over tune.conf.
+case ${RD_PRUNE_FREE_GB:-} in ''|*[!0-9]*) RD_PRUNE_FREE_GB="" ;; *) PRUNE_MIN_FREE_GB=$RD_PRUNE_FREE_GB PRUNE_TARGET_FREE_GB=$RD_PRUNE_FREE_GB ;; esac
 # sha256 chain steps/s (4 threads) of the i7-6700 reference. UNCALIBRATED until measured on the HP.
 BENCH_REF=${RD_BENCH_REF:-1200000}
 MEMINFO="${RD_MEMINFO:-/proc/meminfo}"
@@ -158,7 +160,7 @@ tmo() {   # $1 = seconds, then the command; over that its process group gets TER
 #  * disk-pressure rule (every tick; just one df unless low): below PRUNE_MIN_FREE_PCT % or
 #    PRUNE_MIN_FREE_GB free on the ~/rr filesystem, least-recently-used mirrors go first, then store
 #    entries, one at a time, until PRUNE_TARGET_FREE_PCT % and PRUNE_TARGET_FREE_GB are free or nothing
-#    more is eligible. The disk holding ~/rr's image (Linux, root) has its own rule: relieve_image_disk.
+#    more is eligible. The disk holding ~/rr's image (Linux): relieve_image_disk.
 # Never evicted: a mirror a run uses, and anything used in the last PRUNE_RECENT_S (a run may be preparing
 # it). "Uses": the runner flocks slots/<i> for the run's whole life, BEFORE it touches its mirror or the
 # store, and writes <i>.who = "<repo_slug> <epoch> <pid> <wt12>". PRUNE_PL takes every free slot (so no
@@ -251,10 +253,11 @@ for (sort { $b->[0] <=> $a->[0] || $a->[1] cmp $b->[1] } @cand) {   # least rece
 }
 '
 
-# Free space of the filesystem holding a path -> "<free %> <free GB> <size GB>"; empty when unknown.
+# Free space of the filesystem holding a path -> "<free %> <free GB> <free MB> <size MB>"; empty when unknown.
 # RD_DF_CMD: test hook, a command printing what `df -Pk <path>` prints.
 disk_free() {
-  ${RD_DF_CMD:-df -Pk} "$1" 2>/dev/null | awk 'NR == 2 && $2 > 0 { printf "%d %d %d\n", $4 * 100 / $2, $4 / 1048576, $2 / 1048576 }'
+  ${RD_DF_CMD:-df -Pk} "$1" 2>/dev/null |
+    awk 'NR == 2 && $2 > 0 { printf "%d %d %d %d\n", $4 * 100 / $2, $4 / 1048576, $4 / 1024, $2 / 1024 }'
 }
 
 disk_low() {   # $1 = a path (~/rr, or the image file): true below the minimum free (% or GB); unknown = not low
@@ -273,16 +276,17 @@ disk_ok() {    # $1 = rr: true once the target free (% and GB) is reached; unkno
 
 # rd-rrfs (Linux): ~/rr can be an XFS image file, loop-mounted without discard (rd-rrfs.sh), so blocks freed inside
 # it stay allocated in the file - and taken from the disk holding it, which rd-doctor drains on (rrfs_under) - until
-# an fstrim. That disk also holds other data (on hp, the owner's stats data): nothing outside ~/rr is ever deleted,
-# moved or trimmed - only entries inside ~/rr are evicted, and only ~/rr is trimmed. See relieve_image_disk.
-# Only what is mounted at exactly ~/rr right now counts: a /dev/loopN whose backing file (resolved: a
-# symlinked image is measured where it is) sits on a disk - never a tmpfs, so not the RAM volume (its image is
-# mounted with discard). RD_FINDMNT / RD_SYS_BLOCK / RD_FSTRIM / RD_UID: test hooks.
+# an fstrim. That disk also holds other data (on hp, the owner's stats data), so root only ever measures it and trims
+# ~/rr; evicting is done by rd's own prune (see relieve_image_disk). Only what is mounted at exactly ~/rr right now
+# counts: an XFS /dev/loopN whose backing file (resolved: a symlinked image is measured where it is) sits on a disk -
+# never a tmpfs, so not the RAM volume (its image is mounted with discard).
+# RD_FINDMNT / RD_SYS_BLOCK / RD_FSTRIM / RD_UID / RD_AS_RD: test hooks.
 rr_image_file() {   # $1 = rr -> the disk image file ~/rr is loop-mounted from right now, else nothing
   local dev f fs
   is_mac && return 0
   dev=$(${RD_FINDMNT:-findmnt} -n -o SOURCE --mountpoint "$1" 2>/dev/null | tail -n 1)
   [[ $dev =~ ^/dev/loop[0-9]+$ ]] || return 0
+  [ "$(${RD_FINDMNT:-findmnt} -n -o FSTYPE --mountpoint "$1" 2>/dev/null | tail -n 1)" = xfs ] || return 0
   f=$(cat "${RD_SYS_BLOCK:-/sys/block}/${dev#/dev/}/loop/backing_file" 2>/dev/null) || return 0
   # a deleted backing file reads "<path> (deleted)": no such file, nothing
   f=$(perl -MCwd=abs_path -e 'my $p = abs_path($ARGV[0]); print $p if defined $p && -f $p' "$f")
@@ -292,12 +296,11 @@ rr_image_file() {   # $1 = rr -> the disk image file ~/rr is loop-mounted from r
   echo "$f"
 }
 
-trim_rr() {   # $1 = rr, $2 = its image file (rr_image_file); root only. 0 only when fstrim ran and succeeded
+trim_rr() {   # $1 = rr, $2 = its image file (rr_image_file); root. 0 only when fstrim ran and succeeded
   local rr=$1 img=$2 io="" rc
-  [ "${RD_UID:-$(id -u)}" = 0 ] && [ -n "$img" ] || return 1
   # checked again right before: a cutover may have unmounted it. What is left (an unmount between this check and
   # fstrim's open) can only trim the host filesystem under ~/rr once: a trim never deletes data.
-  [ "$(rr_image_file "$rr")" = "$img" ] || return 1
+  [ -n "$img" ] && [ "$(rr_image_file "$rr")" = "$img" ] || return 1
   stamp rr-trim || return 1   # no cooldown record = no trim (else a full /run trims every tick)
   command -v ionice >/dev/null 2>&1 && io="ionice -c3"
   # shellcheck disable=SC2086
@@ -307,41 +310,39 @@ trim_rr() {   # $1 = rr, $2 = its image file (rr_image_file); root only. 0 only 
   return 1
 }
 
-evict_batch() {   # $1 rr, $2 GB, $3 why: LRU mirrors, then store entries, until ~/rr has $2 GB more free; 0 when any went
-  local rr=$1 why=$3 start kind none=1
-  start=$(disk_free "$rr" | awk '{ print $2 }'); [ -n "$start" ] || return 1
-  for kind in w w2 deps; do
-    while [ "$(disk_free "$rr" | awk '{ print $2 }')" -lt $(( start + $2 )) ] 2>/dev/null &&
-          evict "$rr" "$kind" 0 1 "$why"; do none=0; done
-  done
-  return "$none"
-}
-
-# The disk holding ~/rr's image below PRUNE_MIN_FREE_PCT % or PRUNE_MIN_FREE_GB (root, at most every 10 min): trim ~/rr
-# first (what the image already freed may be enough); then, while that disk is under PRUNE_TARGET_FREE_PCT % or
-# PRUNE_TARGET_FREE_GB, evict one batch from ~/rr sized to what it lacks and trim again (inside this loop the 10-min
-# cooldown does not apply: freed space shows on that disk only after a trim). Never more than one batch per
-# successful trim: it stops when a trim cannot run or fails, when nothing more is eligible, or when a batch and its
-# trim gave that disk nothing back. Not root: nothing (rd cannot trim, so evicting more could not help).
+# The disk holding ~/rr's image below PRUNE_MIN_FREE_PCT % or PRUNE_MIN_FREE_GB (root on Linux, the timer; at most
+# every 10 min): trim ~/rr (what the image already freed may be enough). Still under PRUNE_TARGET_FREE_PCT % /
+# PRUNE_TARGET_FREE_GB: rd's own `rd-tune prune` (as rd, so it can only delete what rd owns, with all its in-use
+# guards) frees that shortfall more in ~/rr (RD_PRUNE_FREE_GB), then one more trim. When that trim gives the disk
+# back under 1 GB (something else is filling it), no eviction for it again for 6 h: never chase it with every mirror.
+# Root itself never deletes anything here; not root: nothing (rd cannot trim, so evicting more could not help).
 relieve_image_disk() {   # $1 = rr
-  local rr=$1 img f free want
+  local rr=$1 img f free want gb out rc as=${RD_AS_RD:-runuser -u $RD_USER --}
   [ "${RD_UID:-$(id -u)}" = 0 ] || return 0
   img=$(rr_image_file "$rr"); [ -n "$img" ] && disk_low "$img" || return 0
   stamped_within rr-trim 600 && return 0
   trim_rr "$rr" "$img" || return 0
-  while ! disk_ok "$img"; do
-    f=$(disk_free "$img"); [ -n "$f" ] || return 0
-    # shellcheck disable=SC2086
-    set -- $f
-    free=$2 want=$(( (PRUNE_TARGET_FREE_PCT * $3 + 99) / 100 ))
-    [ "$want" -ge "$PRUNE_TARGET_FREE_GB" ] || want=$PRUNE_TARGET_FREE_GB
-    evict_batch "$rr" $(( want - free )) "disk under ~/rr low: $1% / $2 GB free" || return 0
-    trim_rr "$rr" "$img" || return 0
-    f=$(disk_free "$img" | awk '{ print $2 }')
-    if [ "${f:-0}" -le "$free" ]; then
-      echo "rd-tune: evicting from ~/rr gave the disk under it nothing back ($free GB free): stopped"; return 0
-    fi
-  done
+  { disk_ok "$img" || stamped_within rr-nogain 21600; } && return 0
+  f=$(disk_free "$img"); [ -n "$f" ] || return 0
+  # shellcheck disable=SC2086
+  set -- $f
+  free=$3 want=$(( (PRUNE_TARGET_FREE_PCT * $4 + 99) / 100 ))              # MB
+  [ "$want" -ge $(( PRUNE_TARGET_FREE_GB * 1024 )) ] || want=$(( PRUNE_TARGET_FREE_GB * 1024 ))
+  f=$(disk_free "$rr"); [ -n "$f" ] || return 0
+  # shellcheck disable=SC2086
+  set -- $f
+  gb=$(( ($3 + want - free + 1023) / 1024 )); [ "$gb" -le $(( $4 / 1024 )) ] || gb=$(( $4 / 1024 ))
+  # shellcheck disable=SC2086
+  out=$($as env RD_PRUNE_FREE_GB="$gb" /bin/bash "$SELF" prune 2>&1); rc=$?
+  [ -n "$out" ] && printf '%s\n' "$out"
+  [ "$rc" = 0 ] || { echo "rd-tune: the prune as $RD_USER for the disk under ~/rr failed (rc $rc)"; return 0; }
+  case "$out" in *"rd-tune: prune rm "*) ;; *) return 0 ;; esac   # nothing went: nothing more to trim
+  trim_rr "$rr" "$img" || return 0
+  f=$(disk_free "$img" | awk '{ print $3 }')
+  if [ $(( ${f:-0} - free )) -lt 1024 ]; then
+    stamp rr-nogain
+    echo "rd-tune: trimming ~/rr after an eviction gave the disk under it $(( ${f:-0} - free )) MB back: no eviction for it for 6 h"
+  fi
 }
 
 empty_trash() {   # $1 = rr; low priority, so a big delete does not starve the runs
@@ -497,15 +498,17 @@ docker_prune() {   # $1 = pressure | (empty)
 }
 
 prune() {
-  local rr home_dir g kind low=0; rr=$(rr_root); home_dir=$(dirname "$rr")
+  local rr home_dir g kind low=0 why="disk low"; rr=$(rr_root); home_dir=$(dirname "$rr")
   [ -d "$rr" ] || return 0
+  [ -n "$RD_PRUNE_FREE_GB" ] && why="disk under the image low"
   empty_trash "$rr"                                   # leftovers of a prune that was killed
   if disk_low "$rr"; then                             # LRU first, one entry per df; mirrors, then the store
     low=1
     for kind in w w2 deps; do
-      while ! disk_ok "$rr" && evict "$rr" "$kind" 0 1 "disk low: $(disk_free "$rr" | awk '{ print $1 "% / " $2 " GB free" }')"; do :; done
+      while ! disk_ok "$rr" && evict "$rr" "$kind" 0 1 "$why: $(disk_free "$rr" | awk '{ print $1 "% / " $2 " GB free" }')"; do :; done
     done
   fi
+  [ -n "$RD_PRUNE_FREE_GB" ] && return 0              # the one-off pass: just that
   if [ "$low" = 1 ] && is_mac; then idle_run pressure; fi
   relieve_image_disk "$rr"
   cooldown_ok prune 1800 || return 0

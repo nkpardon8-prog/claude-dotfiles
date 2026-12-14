@@ -1499,12 +1499,12 @@ falls back to `/usr/bin/docker`, reads memory/load from `/proc`, and clones the 
 ~1 s instead of 10-35 s; `rd-rrfs rollback` / `drop-old` manage it. The image is sparse and mounted without
 discard, so blocks freed inside it stay taken from the root disk until a trim; rd-doctor drains the worker below 5 %
 free on EITHER `~/rr` or the disk holding the image. While that disk is below rd-tune's prune minimum (20 % /
-25 GB), rd-tune (root) fstrims `~/rr` at most every 10 min (60 s cap, idle I/O; only a live loop mount at `~/rr`
-whose image is on a disk, never the RAM volume's tmpfs); if that disk is still under the prune target (25 % /
-30 GB), it evicts least-recently-used mirrors, then store entries, from `~/rr` (the same guards as the `~/rr`
-pressure rule) in batches sized to what the disk lacks, trimming after each batch, and stops when a trim fails or
-cannot run, nothing more is eligible, or a batch gave the disk nothing back (never more than one batch per
-successful trim; as rd, without root, nothing extra). Nothing outside `~/rr` is ever deleted or trimmed.
+25 GB), rd-tune (root) fstrims `~/rr` at most every 10 min (60 s cap, idle I/O; only a live XFS loop mount at
+`~/rr` whose image is on a disk, never the RAM volume's tmpfs). If the disk is still under the prune target
+(25 % / 30 GB), root runs rd's own `rd-tune prune` (as rd: rd's LRU order and in-use guards, and it can only
+delete what rd owns) with `RD_PRUNE_FREE_GB` = `~/rr`'s free space now + the shortfall, then trims once more.
+Root itself never evicts, and nothing outside `~/rr` is touched. If that trim gives the disk back under 1 GB
+(something else is filling it), there is no eviction for it for 6 h.
 When data on that disk itself keeps it under the drain line, the worker stays drained and rd-doctor's
 log says so (`disk critical`); an operator then shrinks the image or frees the disk. A big-RAM worker on a slow disk can keep
 that image on a tmpfs instead (`rd-rrfs create --ram`, then `presync` + `cutover`; provision picks it for a fresh
