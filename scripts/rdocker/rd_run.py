@@ -1383,15 +1383,28 @@ class Session:
             self.last_file, self.last_file_at = files[-1], time.monotonic()
         self.no_db_n += sum(1 for ln in s.splitlines() if NO_DB_RE.search(ln))
         self.heap_oom = self.heap_oom or bool(HEAP_OOM_RE.search(s))
-        files, n = vitest_failures(s)
-        for f in files:
-            if len(self.vfail) <= RERUN_MAX:
-                self.vfail.setdefault(f)
-        self.vfail_n = self.vfail_n if n is None else n
+        if self.vfail is not None:
+            self.collect_failures(s)
         for m in NOT_FOUND_RE.finditer(s):           # exit 127: name the missing tool
             self.missing = os.path.basename(m.group(1) or m.group(2))
         for m in NO_FILE_RE.finditer(s):             # an interpreter's script that is not on the worker
             self.no_file = next(g for g in m.groups() if g)
+
+    def collect_failures(self, s):
+        """vitest's failing files and summary count for rerun_hint. Fails closed: anything unexpected (or a
+        project-tagged FAIL line) turns the hint off for this run, and never reaches the relay - an advisory
+        line must not cost a real run its output or result (tests/test_rerun_hint.py Hostile)."""
+        try:
+            rec = vitest_failures(s)
+            if rec is None:
+                self.vfail = None
+                return
+            for f in rec[0]:
+                if len(self.vfail) <= RERUN_MAX:
+                    self.vfail.setdefault(f)
+            self.vfail_n = self.vfail_n if rec[1] is None else rec[1]
+        except Exception:                # noqa: BLE001 - see the docstring: advisory, fail closed
+            self.vfail = None
 
     def watchdog(self, now):
         """A silent command gets a stderr line (never killed for it); a command past its cap
@@ -2236,8 +2249,11 @@ def rrun(argv, env_args=()):
         rc = _rrun(argv, env_args, environ0)
         if RESULT["job"]:
             sys.stdout.flush()
-            hint = rerun_hint(argv, rc, [v for _k, v in sorted(HINT["runs"].items())], os.getcwd(),
-                              HINT["top"] or os.getcwd(), HINT["expect"])
+            try:                         # advisory: a bug in it must never cost the result line
+                hint = rerun_hint(argv, rc, [v for _k, v in sorted(HINT["runs"].items())], os.getcwd(),
+                                  HINT["top"] or os.getcwd(), HINT["expect"])
+            except Exception:            # noqa: BLE001
+                hint = None
             sys.stderr.write("\n".join([result_line(rc)] + RESULT["after"] + ([hint] if hint else [])
                                        + version_lines()) + "\n")
             sys.stderr.flush()
@@ -3243,25 +3259,45 @@ def shard_argv(argv, i, n):
 # never the exit, the class or what runs; nothing when unsure.
 # tests/test_rerun_hint.py
 
-# vitest's failure lines, colour stripped (" FAIL  src/a.test.ts > suite > name", " FAIL  |project| src/a.test.ts
-# [ src/a.test.ts ]") and its summary ("Test Files  3 failed | 10 passed (13)"; jest's says "Test Suites:")
-VITEST_FAIL_RE = re.compile(r"^[ \t]*FAIL[ \t]+(?:\|[^|\n]+\|[ \t]+)?(\S+)(?:[ \t]+[>\[][^\n]*)?[ \t]*$", re.M)
-VITEST_FILES_RE = re.compile(r"^[ \t]*Test Files[ \t]+(?:(\d+) failed|\d+ (?:passed|skipped|todo))", re.M)
+# vitest's failure lines, colour stripped (" FAIL  src/a.test.ts > suite > name", " FAIL  src/a.test.ts [ src/a.test.ts ]";
+# group 1: a workspace project tag `|unit|`, whose paths may be another project's) and its whole summary line
+# ("Test Files  3 failed | 10 passed (13)", "Test Files  2 failed (2)"; jest's says "Test Suites:")
+VITEST_FAIL_RE = re.compile(r"^[ \t]*FAIL[ \t]+(\|[^|\n]*\|[ \t]+)?(\S+)(?:[ \t]+[>\[][^\n]*)?[ \t]*$", re.M)
+VITEST_FILES_RE = re.compile(r"^[ \t]*Test Files[ \t]+(\d{1,6} [a-z]+(?:[ \t]*\|[ \t]*\d{1,6} [a-z]+)*)[ \t]*"
+                             r"\((\d{1,6})\)[ \t]*$", re.M)
+VITEST_FILE_STATES = ("failed", "passed", "skipped", "todo")
 RERUN_MAX = 50                   # more failing files than this: a broad breakage, the full suite is the check
-RERUN_PATH_RE = re.compile(r"^(?!/)(?!(?:.*/)?\.\.(?:/|$))[\w@.+/-]+$")    # relative, no `..`, no shell chars
+RERUN_PATH_RE = re.compile(r"^(?![/-])(?!(?:.*/)?\.\.(?:/|$))[\w@.+/-]+$")  # relative, no flag, `..` or shell chars
 RERUN_NO_RCS = frozenset((72, 73, 75, 76, 77, 124, 130, 143, 255))       # rrun's / the link's / a signal's
 RERUN_SHELLS = ("bash", "sh", "zsh")
+VITEST_HEADS = ([], ["npx"], ["pnpm"], ["pnpm", "exec"], ["npm", "exec"], ["npm", "exec", "--"], ["yarn"])
 VITEST_BOOL_FLAGS = {"--silent", "--run", "--globals", "--isolate", "--passWithNoTests", "--allowOnly",
                      "--typecheck", "--logHeapUsage", "--hideSkippedTests", "--clearScreen", "--dom",
                      "--expandSnapshotDiff", "--disableConsoleIntercept", "--fileParallelism"}
 
 
+def _summary_failed(parts, total):
+    """A `Test Files` summary's "3 failed | 10 passed" and "(13)" -> its failed count, or None when it is not
+    a whole summary (an unknown state, a repeated one, or counts that do not add up to the total)."""
+    got = {}
+    for part in re.split(r"[ \t]*\|[ \t]*", parts):
+        num, state = part.split(" ")
+        if state not in VITEST_FILE_STATES or state in got:
+            return None
+        got[state] = int(num)
+    return got.get("failed", 0) if sum(got.values()) == int(total) else None
+
+
 def vitest_failures(text):
     """vitest output -> (the files its FAIL lines name, in order, each once; the failed-file count of its
-    last `Test Files` summary line - 0 when it names none failed, None without one)."""
+    last whole `Test Files` summary line, 0 when it names none failed, None without one), or None when
+    the text makes the hint unsure (a FAIL line with a workspace project tag)."""
     s = _ANSI_RE.sub("", text)
+    fails = VITEST_FAIL_RE.findall(s)
+    if any(tag for tag, _f in fails):
+        return None
     counts = VITEST_FILES_RE.findall(s)
-    return list(dict.fromkeys(VITEST_FAIL_RE.findall(s))), (int(counts[-1] or 0) if counts else None)
+    return list(dict.fromkeys(f for _t, f in fails)), (_summary_failed(*counts[-1]) if counts else None)
 
 
 def _vitest_args_sans_filters(args):
@@ -3293,7 +3329,7 @@ def _vitest_args_sans_filters(args):
 def _vitest_rerun(argv, files):
     """`[npx | pnpm [exec] | npm exec | yarn] vitest run ...` -> it with the failing files as its only filters."""
     k = next((j for j, a in enumerate(argv[:-1]) if os.path.basename(a) == "vitest" and argv[j + 1] == "run"), None)
-    if k is None or (k and os.path.basename(argv[0]) not in ("npx", "pnpm", "npm", "yarn")):
+    if k is None or argv[:k] not in VITEST_HEADS:       # vitest itself is the command that runs
         return None
     kept = _vitest_args_sans_filters(argv[k + 2:])
     return None if kept is None else argv[:k + 2] + kept + files
@@ -3352,16 +3388,19 @@ def _rerun_argv(argv, files, cwd):
 
 
 def _shell_rerun(argv, files, cwd):
-    """`bash -c '[cd <dir> && ]<one vitest command>'` -> the same shape, the files inside the script."""
-    m = re.fullmatch(r"\s*(?:cd\s+([\w@.+/-]+)\s*&&\s*)?([^;&|<>`$()\n]+?)\s*", argv[2]) \
-        if len(argv) == 3 and argv[1] == "-c" else None
+    """`bash -c '[cd <dir> && ]vitest run ...'` (or `npx vitest run`) -> the same shape, the files inside
+    the script. Anything else the script runs (an npm script, a comment, a second command): None."""
+    m = re.fullmatch(r"\s*(?:cd\s+([\w@.+/-]+)\s*&&\s*)?([^;&|<>`$()#\n]+?)\s*", argv[2]) \
+        if len(argv) == 3 and argv[1] == "-c" and "#" not in argv[2] else None
     if not m or (m.group(1) and not os.path.isdir(os.path.join(cwd, m.group(1)))):
         return None
     try:
         inner = shlex.split(m.group(2))
     except ValueError:
         return None
-    new = _rerun_argv(inner, files, os.path.join(cwd, m.group(1) or ""))
+    if inner[:1] != ["vitest"] and inner[:2] != ["npx", "vitest"]:
+        return None
+    new = _vitest_rerun(inner, files)
     return None if new is None else argv[:2] + [("cd %s && " % m.group(1) if m.group(1) else "") + shlex.join(new)]
 
 
@@ -3786,7 +3825,7 @@ def attempt(h, wt, argv, env_pairs, timing, t0, job, pool, outputs=(), deps=None
                                    "NODE_OPTIONS=--max-old-space-size=8192 or the repo's own wrapper script, not a "
                                    "code fix" % (sess.tag, h.name))
         if lane is not None and not (sess.no_db_n or sess.heap_oom):   # those hints name the real next step
-            lane.vfails = (list(sess.vfail), sess.vfail_n)
+            lane.vfails = None if sess.vfail is None else (list(sess.vfail), sess.vfail_n)
     elif sess.gone:
         # the worker says the run's result is lost and cannot prove it never ran: it may have run,
         # so it is never re-run (not even a job safe to repeat)

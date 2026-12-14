@@ -8,9 +8,11 @@ and it is left out whenever rrun cannot be sure the suggested command runs exact
 import json
 import os
 import shlex
+import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import rdmods  # noqa: E402
@@ -39,11 +41,22 @@ def runs(*outs):
 
 class Parse(unittest.TestCase):
     def test_fail_lines_and_summary(self):
-        out = vitest_out(["src/a.db.test.ts", "src/b.test.ts"]) + \
-            " FAIL  |server| src/c.test.ts [ src/c.test.ts ]\n"
+        out = vitest_out(["src/a.db.test.ts", "src/b.test.ts"]) + " FAIL  src/c.test.ts [ src/c.test.ts ]\n"
         files, n = rd_run.vitest_failures(out)
         self.assertEqual(files, ["src/a.db.test.ts", "src/b.test.ts", "src/c.test.ts"])   # deduplicated, in order
         self.assertEqual(n, 2)
+
+    def test_project_tagged_fail_line_makes_it_unsure(self):
+        self.assertIsNone(rd_run.vitest_failures(vitest_out(["src/a.test.ts"]) + " FAIL  |unit| src/b.test.ts > x\n"))
+
+    def test_only_a_whole_summary_counts(self):
+        self.assertEqual(rd_run.vitest_failures(" Test Files  2 failed (2)\n")[1], 2)          # all failed
+        self.assertEqual(rd_run.vitest_failures(" Test Files  1 failed | 2 passed | 1 skipped (4)\n")[1], 1)
+        for cut in (" Test Files  3 failed\n", " Test Files  3 failed | 10 passed\n", " Test Files  3 failed (",
+                    " Test Files  3 failed | 10 passed (14)\n",                                  # does not add up
+                    " Test Files  3 failed | 10 exploded (13)\n", " Test Files  9" * 5 + " failed (1)\n",
+                    " Test Files  %s failed | 1 passed (2)\n" % ("9" * 4301)):
+            self.assertIsNone(rd_run.vitest_failures(cut)[1], cut[:60])
 
     def test_passing_summary_counts_zero_and_no_summary_is_none(self):
         self.assertEqual(rd_run.vitest_failures(" Test Files  9 passed (9)\n"), ([], 0))
@@ -107,9 +120,9 @@ class Hint(unittest.TestCase):
         self.assertEqual(self.cmd_of(self.hint(["npm", "run", "test:db"], cwd=server)),
                          ["cd", server, "&&", "rrun", "npm", "run", "test:db", "--",
                           "src/a.db.test.ts", "src/b.test.ts", "src/c.test.ts"])
-        # `rrun bash -c 'cd server && ...'`: the files go inside the script, after the same cd
-        self.assertEqual(self.cmd_of(self.hint(["bash", "-c", "cd server && npm run test:db"])),
-                         ["rrun", "bash", "-c", "cd server && npm run test:db -- src/a.db.test.ts src/b.test.ts "
+        # `rrun bash -c 'cd server && vitest run'`: the files go inside the script, after the same cd
+        self.assertEqual(self.cmd_of(self.hint(["bash", "-c", "cd server && npx vitest run --silent"])),
+                         ["rrun", "bash", "-c", "cd server && npx vitest run --silent src/a.db.test.ts src/b.test.ts "
                           "src/c.test.ts"])
         # npm --prefix server: npm runs the script in server/, where vitest's paths resolve
         self.assertEqual(self.cmd_of(self.hint(["npm", "--prefix", "server", "run", "test:db"])),
@@ -118,6 +131,15 @@ class Hint(unittest.TestCase):
         # a script that does more after the vitest run, or a cd we cannot follow: nothing
         self.assertIsNone(self.hint(["bash", "-c", "cd server && npm run test:db && echo ok"]))
         self.assertIsNone(self.hint(["bash", "-c", "cd $D && npx vitest run"]))
+        # a shell wrapper runs vitest itself or gets nothing (an npm script inside, another program, two cds)
+        for argv in (["bash", "-c", "cd server && npm run test:db"], ["sh", "-c", "node x.js vitest run"],
+                     ["sh", "-c", "cd server && cd src && vitest run"], ["pnpm", "exec", "sh", "-c", "vitest", "run"],
+                     ["pnpm", "exec", "sh", "-c", "vitest run"], ["npx", "-y", "foo", "vitest", "run"]):
+            self.assertIsNone(self.hint(argv), argv)
+        # a shell comment anywhere in the script: nothing
+        self.assertIsNone(self.hint(["bash", "-c", "vitest run #x"]))
+        self.assertIsNone(self.hint(["bash", "-c", "cd server && vitest run -t 'a#b'"]))
+        self.assertIsNotNone(self.hint(["bash", "-c", "cd server && vitest run"]))
         self.assertIsNone(self.hint(["npm", "--prefix", "nowhere", "run", "test:db"]))
 
     def test_sharded_command_drops_the_shard(self):
@@ -154,14 +176,32 @@ class Hint(unittest.TestCase):
         self.assertIsNone(self.hint(["npx", "vitest", "run"], recs=runs(vitest_out(["src/a.test.ts"], n=2))))
         # no vitest summary at all (truncated, or not vitest): nothing
         self.assertIsNone(self.hint(["npx", "vitest", "run"], recs=runs(" FAIL  src/a.test.ts > x\n")))
-        # a path rrun would not put on a command line as is
+        # a path rrun would not put on a command line as is (`..`, or one vitest would read as a flag)
         self.assertIsNone(self.hint(["npx", "vitest", "run"], recs=runs(vitest_out(["../x.test.ts"]))))
+        self.assertIsNone(self.hint(["npx", "vitest", "run"], recs=runs(vitest_out(["--config=x.test.ts"]))))
+        # a project-tagged FAIL line: its path may belong to another project's root - nothing
+        self.assertIsNone(self.hint(["npx", "vitest", "run"],
+                                    recs=runs(vitest_out(["src/a.test.ts"]) + " FAIL  |unit| src/a.test.ts > x\n")))
+        # an incomplete summary (no total): nothing
+        self.assertIsNone(self.hint(["npx", "vitest", "run"], recs=runs(
+            vitest_out(["src/a.test.ts"]).replace(" | 7 passed (8)", ""))))
 
     def test_not_a_vitest_command_prints_nothing(self):
         for argv in (["npx", "jest"], ["npx", "tsc", "--noEmit"], ["pnpm", "test"], ["make", "test"]):
             self.assertIsNone(self.hint(argv), argv)
         # an unknown flag before a bare word: its value or a filter? cannot tell - nothing
         self.assertIsNone(self.hint(["npx", "vitest", "run", "--frobnicate", "x"]))
+
+
+class Hostile(unittest.TestCase):
+    def test_a_parser_error_turns_the_hint_off_never_the_scan(self):
+        sess = rd_run.Session({}, [], "0" * 32, rd_run.Timing(False))
+        with mock.patch.object(rd_run, "vitest_failures", side_effect=ValueError("boom")):
+            sess.scan(b" FAIL  src/a.test.ts > x\nEnvironment variable not found: DATABASE_URL\n")
+        self.assertIsNone(sess.vfail)
+        self.assertEqual(sess.no_db_n, 1)                  # the rest of the scan still ran
+        sess.scan(vitest_out(["src/a.test.ts"]).encode() + b"\n", final=True)
+        self.assertIsNone(sess.vfail)                      # off for the rest of the run
 
 
 class EndToEnd(test_run.RunBase):
@@ -183,6 +223,20 @@ class EndToEnd(test_run.RunBase):
         self.assertEqual(lines[k + 1], "rrun: next: rerun only the 2 failing files: rrun vitest run src/a.test.ts "
                                        "src/b.test.ts (then the full suite once when they pass)")
         self.assertEqual(sum(1 for x in lines if x.startswith("rrun: next: rerun")), 1)
+
+    def test_hostile_output_keeps_the_exit_and_result_line(self):
+        self.fake_vitest("echo ' FAIL  src/a.test.ts > x'\nprintf '\\377\\376\\000\\033[99999999999999m junk\\n'\n"
+                         "printf ' Test Files  %%s failed | 1 passed (2)\\n' %s\n"
+                         "echo ' Test Files  1 failed (1)'\nexit 3\n" % ("9" * 4301))
+        p = subprocess.run([test_run.RRUN, "vitest", "run"], cwd=self.wt, env=self.env(), capture_output=True,
+                           timeout=60)
+        out, err = p.stdout, p.stderr.decode("utf-8", "replace")
+        self.assertEqual(p.returncode, 3, err)
+        self.assertTrue(any(x.startswith("rrun: fail (exit 3") for x in err.splitlines()), err)
+        self.assertIn(b"\xff\xfe\x00", out)                # relayed byte for byte
+        self.assertIn(b"9" * 4301, out)
+        # the last whole summary (1 failed) agrees with the one FAIL file: the junk did not stop the hint either
+        self.assertIn("rrun: next: rerun only the 1 failing file: rrun vitest run src/a.test.ts (", err)
 
     def test_passing_and_foreign_runs_get_none(self):
         self.fake_vitest("echo ' Test Files  3 passed (3)'\nexit 0\n")

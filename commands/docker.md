@@ -731,6 +731,8 @@ DB is a db job.
 A failed vitest run (`npx vitest run`, a one-`vitest run` npm script, `npm run test:db`; `cd dir &&` / `--prefix` kept)
 gets one advisory line, `rrun: next: rerun only the N failing files: rrun <same command, those files, no --shard>`;
 none when unsure (infra exit, >50 files, a lost shard, FAIL lines that disagree with vitest's summary).
+Known limitation: vitest file filters are substring matches, so a suggested path can also select another file whose path contains it (every failing file is still included).
+Known limitation: `test:db` is trusted by name to forward its arguments to `vitest run`.
 
 Troubleshooting: exit 72 → other rruns of this worktree kept it busy (`rrun --mine`); exit 124 →
 the command hit its cap (a hung test runner, e.g. vitest kept alive by open DB handles: the silence line
