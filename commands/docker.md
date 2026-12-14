@@ -988,7 +988,7 @@ user with its own sshd (key-only, Tailscale-only); nothing touches the owner's a
   (`rrun --where` shows it, plus a `share` column), it is tried last, and its runner refuses at once
   (exit 73 + `UNAVAIL share=off`, also when switched off while a job waits for a slot), so rrun moves to
   the next worker. Presets: `low` = 25 % of the cores + a RAM cap of 25 % of the memory, `medium` = 75 % +
-  50 %, `high` = all + 75 %; custom = the given CPU % and GB. The CPU % scales the slots and heavy slots
+  50 %, `high` = all cores and no RAM cap (like no share file; the memory guard still holds new jobs back); custom = the given CPU % and GB. The CPU % scales the slots and heavy slots
   (floor, min 1; heavy after the RAM rule above lowered the fleet ceiling) and the cores the jobs share (fair
   CPU share above); the RAM cap allows one job per 2 GB
   and one heavy job per 6 GB (0 = no heavy job there: heavy-ineligible like fleet `heavy_slots: 0`, and the

@@ -95,8 +95,8 @@
 # Share switch (a worker's owner rents it in or out; the share-spec block and take_slot): off = take no new
 # job (exit 73 with "<nonce> UNAVAIL share=off", the client moves on); low / medium / high or a custom
 # cpu=<%> ram=<GB> = that share of the slots, heavy slots, cores (fair_share) and memory (the RAM cap:
-# slots and the node heap sized to it, a new job waits while the jobs already use it up); no share file
-# (every Linux worker) = full. Old words: some = medium, max = high (the same slots and VM as before).
+# slots and the node heap sized to it, a new job waits while the jobs already use it up); high = every core and
+# no RAM cap (the memory guard below still holds new jobs back); no share file (every Linux worker) = full. Old words: some = medium, max = high (the same slots and VM as before).
 # A Mac worker also guards its owner's apps: a new job is refused (73 + "UNAVAIL memory") while macOS
 # memory pressure is not normal or free memory would drop under the floor (share_guard); running jobs
 # are never touched. SIGUSR1 (rd-worker-mac, the owner's "Off now (stop jobs)") stops a run: before GO
@@ -527,14 +527,14 @@ sub read_stdin {
 #   off | low | medium | high     presets (the old words: some = medium, max = high)
 #   cpu=<10-100> ram=<1-256>      custom, either or both: the percent of the cores jobs may use, and the
 #                                 most memory (GB) they may use together (no cpu= = 100, no ram= = no cap)
-#   preset   cpu   RAM cap (share of the memory of this machine)
+#   preset   cpu   RAM cap (share of the memory of this machine; the memory guard below still applies)
 #   low       25 %   25 %
 #   medium    75 %   50 %
-#   high     100 %   75 %
+#   high     100 %   none (all of it, like max)
 # No file = no switch: every slot, no cap (a Linux worker, as before). A file that is not a small regular
 # file, or says anything else, = off (the intent of the owner wins).
 # (tables live in subs: the runner calls main() before any file-level assignment below it has run)
-sub share_presets { (low => [25, 25], medium => [75, 50], high => [100, 75]) }
+sub share_presets { (low => [25, 25], medium => [75, 50], high => [100, undef]) }
 sub share_aliases { (some => "medium", max => "high") }
 # -> undef (no file) or its text ("" when it cannot be read safely: off). Never through a symlink, never a
 # FIFO or a device (opened non-blocking, must be a regular file), at most 64 bytes.
