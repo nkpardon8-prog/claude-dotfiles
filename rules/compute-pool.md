@@ -14,6 +14,9 @@ safe-push gets the next freed slot); never fake a priority. Push gates stay off 
 leave mid-run (Ethan's Air, Nick's MacBook) and off overloaded ones.
 
 ## Do not waste it
+- Many small checks on one checkout: combine related ones into one rrun command (one test run over
+  several files, `tsc && vitest ...`) when they would finish about as soon; each run pays its own push and
+  setup. Never hold work back to batch it.
 - Run a command once and wait for its result. Never launch the same run twice or abandon a run mid-setup to
   retry it: abandoned setups are the pool's biggest waste.
 - Workers clean their own caches and disks; never delete files on a worker by hand.

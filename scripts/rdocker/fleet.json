@@ -237,7 +237,7 @@
       "ts_key_expiry": "none"
     }
   ],
-  "wt_lanes": 6,
+  "wt_lanes": 8,
   "pool_node_major": 25,
   "push_hosts": [
     "dell1",

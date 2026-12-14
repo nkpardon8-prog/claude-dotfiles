@@ -396,7 +396,7 @@ class Eta(unittest.TestCase):
         with mock.patch.object(sys, "stderr", err):
             sess.on_status("WAIT holder=? age=0 busy=1 slots=1 ahead=0")
         self.assertEqual(err.getvalue(), "rrun: queued on hp: a slot should free soon (it looked free when planned) "
-                                         "(next in line); 1 of 1 slots busy; waits here up to 12 min, moving once "
+                                         "(next in line); 1 of 1 slots busy; waits here up to 12 min, moving "
                                          "if another worker becomes clearly faster\n")
 
     def test_an_overloaded_worker_is_held_off_not_piled_on(self):
@@ -884,7 +884,7 @@ class MoverUnit(unittest.TestCase):
         """The session got its slot between the re-plan and the request: no move, ctx.plan untouched,
         no "moving to" line (host_loop prints it only when the move happened)."""
         plan0, fresh = object(), object()
-        ctx = mock.Mock(plan=plan0, cfg={"rr_move_poll_s": 0.01, "rr_move_first_s": 0.01})
+        ctx = mock.Mock(plan=plan0, moves=0, left=set(), cfg={"rr_move_poll_s": 0.01, "rr_move_first_s": 0.01})
         sess = rd_run.Session({"rr_wait_min": 5}, [], "0" * 32, rd_run.Timing(False))
         sess.wait_since = time.monotonic()
         sess.got_slot = False
@@ -931,7 +931,7 @@ class MoverUnit(unittest.TestCase):
             with mock.patch.object(rd_pool, "shard_mode", return_value=100000):   # bounded however large
                 self.assertEqual(len(rd_run.probe_lanes({}, wt)["mirrors"]), 67)
             here = mock.Mock(probe=None, queue_s=0.0, setup_s=0.0, rank_s=0.0, run_s=0.0, cfg={"host": "w1"})
-            ctx = mock.Mock(cfg={}, job={"cls": "normal"}, wt=wt, deps=[], force=None)
+            ctx = mock.Mock(left=set(), moves=0, cfg={}, job={"cls": "normal"}, wt=wt, deps=[], force=None)
             mv = rd_run.Mover(ctx, here, mock.Mock(), 0)
             sess = rd_run.Session({"rr_wait_min": 5}, [], "0" * 32, rd_run.Timing(False))
             with mock.patch.object(rd_pool, "plan", return_value=mock.Mock(hosts=[])) as pl, \
@@ -946,7 +946,7 @@ class MoverUnit(unittest.TestCase):
         lowest eta of those that clear it."""
         sess = rd_run.Session({"rr_wait_min": 5}, [], "0" * 32, rd_run.Timing(False))
         sess.wait_since = time.monotonic()
-        ctx = mock.Mock(cfg={}, job={"cls": "normal"}, wt={"slug": "s", "top": "/x", "wt12": "0123456789ab"}, deps=[], force=None)
+        ctx = mock.Mock(left=set(), moves=0, cfg={}, job={"cls": "normal"}, wt={"slug": "s", "top": "/x", "wt12": "0123456789ab"}, deps=[], force=None)
         here = mock.Mock(probe=None, queue_s=300.0, setup_s=0.0, rank_s=0.0, run_s=0.0)
         here.name = "hp"
         mv = rd_run.Mover(ctx, here, mock.Mock(session=sess))
@@ -977,7 +977,7 @@ class MoverUnit(unittest.TestCase):
     def test_first_check_comes_soon_after_the_first_wait(self):
         """rr_move_first_s after the attempt's first WAIT (not rr_move_poll_s after the attempt began): a
         job that lost the race to a slot is re-planned within seconds; then every rr_move_poll_s."""
-        ctx = mock.Mock(cfg={"rr_move_poll_s": 30, "rr_move_first_s": 0.3})
+        ctx = mock.Mock(left=set(), moves=0, cfg={"rr_move_poll_s": 30, "rr_move_first_s": 0.3})
         sess = rd_run.Session({"rr_wait_min": 5}, [], "0" * 32, rd_run.Timing(False))
         mv = rd_run.Mover(ctx, mock.Mock(name="hp"), mock.Mock(session=sess))
         calls = []
@@ -1002,7 +1002,7 @@ class MoverUnit(unittest.TestCase):
         to and including this one, never 0; a real estimate - a zero one too - is used as it is."""
         sess = rd_run.Session({"rr_wait_min": 5}, [], "0" * 32, rd_run.Timing(False))
         sess.wait_since, sess.ahead = time.monotonic(), 2
-        ctx = mock.Mock(cfg={}, job={"cls": "normal"})
+        ctx = mock.Mock(left=set(), moves=0, cfg={}, job={"cls": "normal"})
         here = rd_pool.Host("hp", {"rr_queue_overrun_x": 2.0}, {"speed": 1.0})
         here.probe, here.setup_s, here.rank_s, here.state = {"slots_cap": 2}, 5.0, 10.0, "busy"
         mv = rd_run.Mover(ctx, here, mock.Mock(session=sess))
@@ -1018,7 +1018,7 @@ class MoverUnit(unittest.TestCase):
         here, other = rd_pool.Host("trialvm", {}, {}), rd_pool.Host("fast", {}, {})
         here.probe, here.setup_s, here.rank_s, here.state = {"slots_cap": 2}, 0.0, 500.0, "busy"
         other.eta, other.state = 1.0, "free"
-        ctx = mock.Mock(cfg={}, job={"cls": "normal", "priority": True}, deps=[], wt={"top": "/x", "slug": "r"})
+        ctx = mock.Mock(left=set(), moves=0, cfg={}, job={"cls": "normal", "priority": True}, deps=[], wt={"top": "/x", "slug": "r"})
         sess = rd_run.Session({"rr_wait_min": 30}, [], "0" * 32, rd_run.Timing(False))
         mv = rd_run.Mover(ctx, here, mock.Mock(session=sess))
         with mock.patch.object(rd_pool, "push_hosts", return_value=["trialvm"]), \

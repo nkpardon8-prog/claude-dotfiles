@@ -172,7 +172,7 @@ class Fleet(unittest.TestCase):
         self.assertEqual(rd_fleet.wt_lanes({"fleet_path": path}), 5)
         self.assertEqual(rd_fleet.wt_lanes({"fleet_path": os.path.join(self.tmp, "nope.json")}), 3)
         with open(os.path.join(rd_common.HERE, "fleet.json")) as f:
-            self.assertEqual(json.load(f).get("wt_lanes"), 6)                 # the shipped value, explicit
+            self.assertEqual(json.load(f).get("wt_lanes"), 8)                 # the shipped value, explicit
 
     def test_load_missing_or_broken_raises(self):
         with self.assertRaises(rd_fleet.FleetError):

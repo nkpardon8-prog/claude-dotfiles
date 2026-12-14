@@ -42,8 +42,8 @@ take the job is never tried; none may => exit 77 at once, naming each worker's r
 ranking penalty, not a rule: rd_pool.slow_why).
 Pool (rd_pool): with 2+ enabled fleet workers, each job is placed on the worker with the earliest
 predicted finish (queue wait + setup + run) and QUEUES there for its whole rr_wait_min (no short wait
-and bounce: 73 only when that runs out); a Mover re-plans every rr_move_poll_s and moves it at most
-once (rr_move_max) to a worker that became clearly faster. A worker lost before GO, refusing (share
+and bounce: 73 only when that runs out); a Mover re-plans every rr_move_poll_s and moves it up to
+rr_move_max (2) times, each to a worker that became clearly faster. A worker lost before GO, refusing (share
 off) or whose runner fails moves the job to the next one. After GO a lost worker means exit 76 -
 except for jobs that are safe to repeat (tsc/typecheck, lint, vitest/jest, builds; never DB tests),
 which run once more on the next worker. When the pool itself fails (every worker unreachable, a
@@ -1338,7 +1338,7 @@ class Session:
             parts.append("held longest by %s%s for %ss" % (kv["holder"], " (%s)" % kv["howner"]
                                                            if kv.get("howner") else "", kv.get("age", "?")))
         parts.append("waits here up to %s%s" % (fmt_wait(wait_min(self.cfg) * 60),
-                                                 ", moving once if another worker becomes clearly faster"
+                                                 ", moving if another worker becomes clearly faster"
                                                  if self.may_move else ""))
         note("%s%s; %s" % (self.tag, head, "; ".join(parts)))
 
@@ -2774,6 +2774,7 @@ class Ctx:
         self.cache = cache           # rd_cache.Run for a cacheable run, else None
         self.force = None            # --host NAME: re-plans keep to that worker
         self.moves = 0               # Mover moves used (rr_move_max)
+        self.left = set()            # workers a Mover moved this job away from: never moved back to (no ping-pong)
 
 
 def host_loop(ctx, hosts, argv, give_up=None, out=None, err=None, threaded=False, tag="", frac=1.0,
@@ -2816,6 +2817,7 @@ def host_loop(ctx, hosts, argv, give_up=None, out=None, err=None, threaded=False
             # a Mover found a clearly faster worker while this one's slot wait went on: there, once
             c, p, msg = val
             ctx.moves += 1
+            ctx.left.add(h.name)
             ctx.plan = p
             note(msg)
             hosts = [c] + [x for x in p.hosts if x.name != c.name]
@@ -2981,7 +2983,7 @@ def attempt_on(ctx, h, argv, give_up=None, out=None, err=None, tag="", frac=1.0,
 
 # ---------------------------------------------------------------------------- move (one, bounded)
 
-MOVE_MAX = 1             # rr_move_max: moves per job while it waits for a slot (never ping-pong)
+MOVE_MAX = 2             # rr_move_max: moves per job while it waits for a slot (never ping-pong)
 MOVE_POLL_S = 15.0       # rr_move_poll_s: how often a waiting job re-plans (one probe round each time)...
 MOVE_FIRST_S = 3.0       # rr_move_first_s: ...first this long after the attempt's first WAIT (2026-11-25: a job
 #                          that lost the race to a "free" slot - concurrent clients probe the same snapshot -
@@ -2998,7 +3000,7 @@ class Mover:
     the queue from this job's own place in line (the runner's `ahead`), then setup + run - by
     MOVE_GAIN_RATIO of it + MOVE_MIN_GAIN_S, it asks the session to leave for the earliest such worker
     (MOVE: runs.log `moved`; the runner refuses it once it holds a slot) and host_loop starts there.
-    host_loop allows rr_move_max (1) per job, so a job moves at most once."""
+    host_loop allows rr_move_max (2) per job; each move must clear the gain rule, so no ping-pong."""
 
     def __init__(self, ctx, h, lane, n=0):
         self.ctx, self.h, self.lane, self.n = ctx, h, lane, n      # n: the process lane it holds on h
@@ -3044,7 +3046,8 @@ class Mover:
             return None, here, p     # a push job gives its push machine that long before it looks elsewhere
         best = None                  # the earliest finish that clears the gain rule (rank() is not purely
         for c in p.hosts:            # by finish: this Mac's own worker goes first while free, so look at all)
-            if c.name == self.h.name or c.eta is None or c.state not in ("free", "busy"):
+            if (c.name == self.h.name or c.name in getattr(ctx, "left", ()) or c.eta is None
+                    or c.state not in ("free", "busy")):
                 continue
             if c.eta <= here * (1.0 - self.ratio) - self.gain and (best is None or c.eta < best.eta):
                 best = c
@@ -3071,7 +3074,8 @@ class Mover:
             if c is None or self.stopped.is_set():
                 continue
             msg = ("%smoving to %s: it finishes in about %s, this queue on %s in about %s (%d ahead); "
-                   "a job moves at most once" % (s.tag, c.name, fmt_wait(c.eta), self.h.name, fmt_wait(here), s.ahead))
+                   "move %d of %d" % (s.tag, c.name, fmt_wait(c.eta), self.h.name, fmt_wait(here), s.ahead,
+                                        self.ctx.moves + 1, int(self.ctx.cfg.get("rr_move_max", MOVE_MAX))))
             if s.request_move((c, p, msg)):
                 return               # host_loop adopts the fresh plan and says so once the session has left
             # refused (it got its slot meanwhile): nothing changes, nothing said

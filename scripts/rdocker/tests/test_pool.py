@@ -1444,7 +1444,7 @@ class PoolE2E(test_run.RunBase):
         text = "".join(err)
         self.assertEqual((p.returncode, out), (0, "hi\n"), text)
         self.assertEqual(text.count("moving to"), 1, text)
-        self.assertIn("a job moves at most once", text)
+        self.assertIn(" ahead); move 1 of 2", text)
         self.assertEqual(self.target(), "w2")
         runs = self.read(os.path.join(self.whome["w1"], "rr", "log", "runs.log"))
         self.assertIn("outcome=moved", runs)

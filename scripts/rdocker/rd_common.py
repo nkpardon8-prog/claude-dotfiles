@@ -156,7 +156,7 @@ DEFAULTS = {
     "rr_status_every_s": 60,           # a run waiting for a slot / a worktree lane says so this often
     # placement (rd_pool.rank, rd_run.Mover): a job queues on the worker with the earliest predicted
     # finish for all of rr_wait_min, and moves at most rr_move_max times to one that became clearly faster
-    "rr_move_max": 1,                  # moves per job while it waits for a slot (0 = never)
+    "rr_move_max": 2,                  # moves per job while it waits for a slot (0 = never)
     "rr_move_poll_s": 15,              # a waiting job re-plans this often...
     "rr_move_first_s": 3,              # ...first this long after its first WAIT (a lost race moves at once)
     "rr_move_gain_ratio": 0.25,        # another worker must finish this share sooner than here...

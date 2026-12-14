@@ -427,7 +427,7 @@ that one worker, even while others sit idle.
   `TEST_DB_KEEP_CONTAINERS=1` is no longer needed for that. A harness whose cleanup lists every matching
   container (`docker ps -aq --filter name=...`) now gets exit 1 for the others' - scope it with
   `--filter label=$RRUN_DOCKER_LABEL`.
-- **How many at once:** up to **6 runs per laptop worktree** at once (fleet.json top-level `wt_lanes`,
+- **How many at once:** up to **8 runs per laptop worktree** at once (fleet.json top-level `wt_lanes`,
   1-8; 2026-12-13: raised from 3 after half of 506 lane waits in 7 days happened with the pool under 40% busy).
   Each concurrent run of a worktree is a **lane**: its own lock (`rrun-<wt12>[.<k>].lock` in the state
   dir), its own worker mirror and push ref (`<repo>-<12 hex>` / `refs/rrun/<12 hex>`, lane 0 = the
@@ -462,7 +462,7 @@ that one worker, even while others sit idle.
   regular files only, bounded (a planted FIFO is just unreadable). A further run **queues on
   the worker the scheduler picked** (the earliest predicted finish, below) and says so: `rrun: queued on
   hp: about 2 min (2 ahead); 4 of 4 slots busy; held longest by <repo> (<owner>) for 120s; waits here up
-  to 30 min, moving once if another worker becomes clearly faster`, then a short `rrun: still queued on
+  to 30 min, moving if another worker becomes clearly faster`, then a short `rrun: still queued on
   hp: about 1 min (next in line); waited 1 min` every `rr_status_every_s` (60 s). **No bounce
   (2026-11-13):** the job waits there for all of `rr_wait_min` (30) → exit 73; before, a runner answered
   busy after 120 s and the job hopped to another worker (68 bounces a day, 15,025 s, one DB test 367 s
@@ -472,9 +472,9 @@ that one worker, even while others sit idle.
   2026-11-24 had 409 min of such waits); when another worker's predicted finish beats the finish here
   (the queue from its own place in line, then setup + run; with no queue estimate here: the typical
   hold x `rr_queue_overrun_x` per run up to and including this one, never 0) by `rr_move_gain_ratio`
-  (25 %) of it + `rr_move_min_gain_s` (30 s), it moves ONCE to the earliest-finishing worker that clears
-  that bar (`rrun: moving to w2: it finishes in about 4 min, this queue on hp in about 9 min (2 ahead); a
-  job moves at most once`; runs.log `moved`) - `rr_move_max` (1), never ping-pong. **The runner
+  (25 %) of it + `rr_move_min_gain_s` (30 s), it moves to the earliest-finishing worker that clears
+  that bar (`rrun: moving to w2: it finishes in about 4 min, this queue on hp in about 9 min (2 ahead); move
+  1 of 2`; runs.log `moved`) - at most `rr_move_max` (2) times; each move must clear the bar, so no ping-pong. **The runner
   arbitrates a move against its slot:** the client writes `MOVE` and keeps the link open; read during
   the slot wait, the runner ends the run at once (`MOVED <s>`, exit 73, runs.log `moved`); if it had
   already taken its slot, it ignores the MOVE, `SLOT` reaches the client first and the attempt goes on
@@ -687,7 +687,7 @@ and runs a scenario that emits each one):
 
 | code | class       | meaning |
 |------|-------------|---------|
-| 72   | infra       | this worktree stayed busy past the wait (every lane, fleet.json `wt_lanes` 6, held; or a run writing into it / runs blocking a writer); never ran (`rrun --mine`) |
+| 72   | infra       | this worktree stayed busy past the wait (every lane, fleet.json `wt_lanes` 8, held; or a run writing into it / runs blocking a writer); never ran (`rrun --mine`) |
 | 73   | infra       | every worker stayed busy past `rr_wait_min` (it queued on the best one all that time); never ran |
 | 75   | infra       | never ran: no worker reachable and the job may not run on this machine (`RRUN_STRICT=1`, a heavy / DB job), lost before the start |
 | 76   | infra       | may have run: the link (every reconnect) or the worker's record of the result was lost after the start, the runner ended after the start without the command's exit status, or a build's outputs could not be copied back |
