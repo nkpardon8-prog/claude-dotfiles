@@ -14,7 +14,7 @@ rdocker-share stop      # off now AND stop the jobs running here (within about 1
 rdocker-share status    # what it is now, jobs running, paused-for-memory
 ```
 
-On a 16 GB, 10-core Air: low = 2 cores / 4 GB, medium = 5 / 8 GB, high = 10 cores / no RAM cap. On Nick's 64 GB
+On a 16 GB, 10-core Air: low = 2 cores / 4 GB, medium = 7 / 8 GB, high = 10 cores / no RAM cap. On Nick's 64 GB
 MacBook the old `some` / `max` give exactly what they gave before (half / all the job slots, the Docker VM
 6 CPU / 12 GB or 12 / 24).
 
