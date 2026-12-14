@@ -10,6 +10,10 @@
 #    30 min): every 30 min, ~/rr/w mirrors and ~/rr/deps entries unused 2 days; on every tick, while the
 #    ~/rr filesystem is low on space, least-recently-used mirrors, then store entries (see prune());
 #    every 30 min, the pool result cache ~/rr/rcache (home worker): expired, then LRU over RCACHE_MAX_MB;
+#    Linux, ~/rr on an rd-rrfs disk image: fstrim ~/rr while the disk holding the image is low (see trim_rr). A
+#    trim only returns space the image already freed; when data on that disk itself keeps it under rd-doctor's
+#    drain line, the doctor drains the worker and its log says so: an operator then shrinks the image or frees
+#    the disk;
 #    Every 30 min and only while no rrun slot is held: npm cache over 1 GB, and - on non-home workers
 #    only - stopped containers (> 24 h) and images (unused, built > 72 h ago), never anything labelled
 #    rdocker.keep nor a KEEP_IMAGE_REPOS image (the DB images; see pin_keep_images) (the home host's
@@ -28,7 +32,8 @@
 #    (`bash -s bench`), so bench must never read stdin and must find mise's node without shims.
 # Test hooks (env): RD_MEMINFO, RD_TEMP_FILES, RD_CAP_FILE, RD_CONF, RD_RR_ROOT, RD_STATE_DIR,
 # RD_NO_SERVICES=1, RD_DRAIN_FILE, RD_WSL=0|1, RD_BENCH_N, RD_BENCH_REF, RD_DF_CMD (prints what `df -Pk <path>` does),
-# RD_OS (default uname -s), RD_DOCKER_SOCK (a Mac's Colima socket), RR_COLIMA. `rd-tune --source` only defines the functions.
+# RD_OS (default uname -s), RD_DOCKER_SOCK (a Mac's Colima socket), RR_COLIMA, RD_FINDMNT, RD_SYS_BLOCK, RD_FSTRIM,
+# RD_UID. `rd-tune --source` only defines the functions.
 set -u
 CONF="${RD_CONF:-/etc/rdocker/tune.conf}"
 # shellcheck disable=SC2034  # HEAVY_SLOTS: read by the runner's probe via tune.conf
@@ -90,11 +95,14 @@ doctor_drained() { [ -f "$DRAIN_FILE" ] && [ -n "$(find "$DRAIN_FILE" -mmin -5 2
 
 is_wsl() { [ "${RD_WSL:-}" = 1 ] || { [ "${RD_WSL:-}" != 0 ] && grep -qi microsoft /proc/version 2>/dev/null; }; }
 
+stamped_within() {   # $1 = name, $2 = seconds: true when stamped less than that long ago
+  local f="$STATE/$1"
+  [ -f "$f" ] && [ $(( $(date +%s) - $(cat "$f" 2>/dev/null || echo 0) )) -lt "$2" ]
+}
+stamp() { mkdir -p "$STATE" 2>/dev/null && date +%s > "$STATE/$1" 2>/dev/null; }
 cooldown_ok() {   # $1 = name, $2 = seconds (default 300); true when not acted on within that long (then stamps it)
-  local f="$STATE/$1" now gap=${2:-300}; now=$(date +%s)
-  mkdir -p "$STATE"
-  [ -f "$f" ] && [ $(( now - $(cat "$f" 2>/dev/null || echo 0) )) -lt "$gap" ] && return 1
-  echo "$now" > "$f"
+  stamped_within "$1" "${2:-300}" && return 1
+  stamp "$1"
 }
 
 write_cap() {   # only when the value changed; atomic; owned by RD_USER
@@ -248,7 +256,7 @@ disk_free() {
   ${RD_DF_CMD:-df -Pk} "$1" 2>/dev/null | awk 'NR == 2 && $2 > 0 { printf "%d %d\n", $4 * 100 / $2, $4 / 1048576 }'
 }
 
-disk_low() {   # $1 = rr: true below the minimum free (% or GB); unknown = not low
+disk_low() {   # $1 = a path (~/rr, or the image file): true below the minimum free (% or GB); unknown = not low
   local f; f=$(disk_free "$1"); [ -n "$f" ] || return 1
   # shellcheck disable=SC2086
   set -- $f
@@ -260,6 +268,42 @@ disk_ok() {    # $1 = rr: true once the target free (% and GB) is reached; unkno
   # shellcheck disable=SC2086
   set -- $f
   [ "$1" -ge "$PRUNE_TARGET_FREE_PCT" ] && [ "$2" -ge "$PRUNE_TARGET_FREE_GB" ]
+}
+
+# rd-rrfs (Linux): ~/rr can be an XFS image file, loop-mounted without discard (rd-rrfs.sh), so blocks freed inside
+# it stay allocated in the file - and taken from the disk holding it, which rd-doctor drains on (rrfs_under) - until
+# an fstrim. While that disk is below PRUNE_MIN_FREE_PCT % or PRUNE_MIN_FREE_GB, root trims ~/rr at most every
+# 10 min. Only what is mounted at exactly ~/rr right now counts: a /dev/loopN whose backing file (resolved: a
+# symlinked image is measured where it is) sits on a disk - never a tmpfs, so not the RAM volume (its image is
+# mounted with discard). RD_FINDMNT / RD_SYS_BLOCK / RD_FSTRIM / RD_UID: test hooks.
+rr_image_file() {   # $1 = rr -> the disk image file ~/rr is loop-mounted from right now, else nothing
+  local dev f fs
+  is_mac && return 0
+  dev=$(${RD_FINDMNT:-findmnt} -n -o SOURCE --mountpoint "$1" 2>/dev/null | tail -n 1)
+  [[ $dev =~ ^/dev/loop[0-9]+$ ]] || return 0
+  f=$(cat "${RD_SYS_BLOCK:-/sys/block}/${dev#/dev/}/loop/backing_file" 2>/dev/null) || return 0
+  # a deleted backing file reads "<path> (deleted)": no such file, nothing
+  f=$(perl -MCwd=abs_path -e 'my $p = abs_path($ARGV[0]); print $p if defined $p && -f $p' "$f")
+  [ -n "$f" ] || return 0
+  fs=$(${RD_FINDMNT:-findmnt} -n -o FSTYPE --target "$f" 2>/dev/null | tail -n 1)
+  case "$fs" in ''|tmpfs|ramfs) return 0 ;; esac
+  echo "$f"
+}
+
+trim_rr() {   # $1 = rr; root on Linux (the timer)
+  local rr=$1 img io="" rc
+  [ "${RD_UID:-$(id -u)}" = 0 ] || return 0
+  img=$(rr_image_file "$rr"); [ -n "$img" ] && disk_low "$img" || return 0
+  stamped_within rr-trim 600 && return 0
+  # checked again right before: a cutover may have unmounted it. What is left (an unmount between this check and
+  # fstrim's open) can only trim the host filesystem under ~/rr once: a trim never deletes data.
+  [ "$(rr_image_file "$rr")" = "$img" ] || return 0
+  stamp rr-trim || return 0   # no cooldown record = no trim (else a full /run trims every tick)
+  command -v ionice >/dev/null 2>&1 && io="ionice -c3"
+  # shellcheck disable=SC2086
+  tmo 60 nice -n 19 $io "${RD_FSTRIM:-fstrim}" "$rr" >/dev/null 2>&1; rc=$?
+  [ "$rc" = 0 ] || echo "rd-tune: fstrim $rr failed (rc $rc)"
+  return 0
 }
 
 empty_trash() {   # $1 = rr; low priority, so a big delete does not starve the runs
@@ -425,6 +469,7 @@ prune() {
     done
   fi
   if [ "$low" = 1 ] && is_mac; then idle_run pressure; fi
+  trim_rr "$rr"
   cooldown_ok prune 1800 || return 0
   prune_rcache "$rr"
   evict "$rr" w $(( 2 * 86400 )) 0 "unused 2d"

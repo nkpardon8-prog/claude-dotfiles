@@ -3502,6 +3502,7 @@ def attempt(h, wt, argv, env_pairs, timing, t0, job, pool, outputs=(), deps=None
             res = ("lost", "lost %s before the command started" % label(h))
         elif rc == 73 and sess.unavail:    # refused before anything ran: always safe to move on
             why = {"share=off": "its owner turned sharing off",
+                   "drained": "its doctor drained it (slots.cap 0)",
                    "memory": "its owner's own apps need the memory now",
                    "ram-cap": "its share level's RAM cap leaves no room for a heavy job",
                    "ram-total": "its RAM holds no heavy job",

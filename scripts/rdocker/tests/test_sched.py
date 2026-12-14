@@ -494,6 +494,20 @@ class QueueEstimate(unittest.TestCase):
         self.assertEqual(self.names(p)[0], "ethanair")
         self.assertEqual((p.hosts[0].state, p.hosts[0].queue_s), ("free", 0.0))
 
+    def test_a_drained_worker_takes_no_new_job_whatever_it_still_runs(self):
+        """slots.cap 0 (the doctor's drain): the jobs already running there would free slots a moment from
+        now, but the runner refuses every new job until the doctor reopens it - no eta, tried last."""
+        mini = dict(probe(slots_cap=2, ncpu=4), ev=ev(sig=[60] * 5))
+        drained = dict(self.ethanair(2, 0), slots_cap=0)      # 2 jobs still running there
+        p, _ = self.plan(self.machines(), {"ethanair": drained, "mini-a": mini}, job=VITEST)
+        e = [h for h in p.hosts if h.name == "ethanair"][0]
+        self.assertEqual((e.state, e.eta), ("drained", None))
+        self.assertEqual(self.names(p), ["mini-a", "ethanair"])
+        drained["slots_cap"] = 1                                       # reopened: queues there again
+        p, _ = self.plan(self.machines(), {"ethanair": drained, "mini-a": mini}, job=VITEST)
+        e = [h for h in p.hosts if h.name == "ethanair"][0]
+        self.assertEqual((e.state, e.eta is not None), ("busy", True))
+
     def test_without_spare_room_only_the_base_slots_count(self):
         """rr_slots_base (2) always, the rest of the cap only while the worker has room (the runner's
         spare_room: free memory >= 25 %, load per CPU <= 1.5). hp holding 5 of 8 with no room is full."""

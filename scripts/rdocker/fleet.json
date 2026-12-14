@@ -155,7 +155,7 @@
       "roles": [
         "worker"
       ],
-      "speed": 0.31,
+      "speed": 0.33,
       "max_slots": 2,
       "heavy_slots": 1,
       "mem_gb": 8,
@@ -163,11 +163,9 @@
       "ts_key_expiry": "2027-05-09",
       "shards": false,
       "classes": [
-        "light",
-        "normal",
-        "db"
+        "light"
       ],
-      "max_cost_s": 120
+      "max_cost_s": 1
     },
     {
       "name": "nick",

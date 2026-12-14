@@ -44,6 +44,15 @@ class Static(unittest.TestCase):
                        "fstrim", "NOPASSWD", "PermitRootLogin no", "ssh.socket", "rd-tune.timer"):
             self.assertIn(needle, s)
 
+    def test_mac_hardware_gets_a_temperature_driven_fan(self):
+        s = read(PROV)
+        gate = s.index("if [ -d /sys/devices/platform/applesmc.768 ] || ls -d /sys/bus/acpi/drivers/applesmc")
+        block = s[gate:s.index("\nfi\n", gate)]
+        for needle in ("apt-get install -y -qq mbpfan", "/etc/mbpfan.conf", "low_temp = 50", "max_temp = 72", "is-active --quiet mbpfan",
+                       "systemctl enable --now mbpfan"):
+            self.assertIn(needle, block)
+        self.assertEqual(s.count("mbpfan.conf"), 1)   # only inside the applesmc gate
+
     def test_wsl_isolation_cuts_windows_drive_and_interop(self):
         # B8: on the OpenDental laptop C: holds patient data, and interop gives `wsl.exe -u root`.
         s = read(PROV)
@@ -674,6 +683,7 @@ class Tune(unittest.TestCase):
 
     def tune(self, *args, mem=(1000, 900), temp=None, conf=None, **extra):
         extra.setdefault("RD_OS", "Linux")   # the Linux defaults, also when the suite runs on a Mac
+        extra.setdefault("RD_FINDMNT", "false")   # never the worker's own ~/rr mount
         files = []
         if temp is not None:
             t = os.path.join(self.tmp, "temp1_input")
@@ -885,10 +895,99 @@ class Tune(unittest.TestCase):
         r = self.prune(base_gb=0, conf={"PRUNE_MIN_FREE_GB": 95, "PRUNE_TARGET_FREE_GB": 95})   # 90 GB free = low
         self.assertFalse(os.path.exists(m), r.stdout)
 
+    # --- ~/rr loop-mounted from an rd-rrfs disk image: root fstrims it while the disk holding the image is low.
+    # The fake df: ~/rr roomy; the image file's disk 5 % free; anything else roomy.
+    def image_disk(self, mounted=True, fstype="ext4", link=False):
+        under = os.path.realpath(os.path.join(self.tmp, "varlib"))   # what rd-tune resolves (macOS: /private/tmp)
+        os.makedirs(under, exist_ok=True)
+        img = named = os.path.join(under, "rr.xfs")
+        open(img, "a").close()
+        if link:                                  # the loop device was given a symlink in another dir
+            named = os.path.join(self.tmp, "elsewhere", "rr.xfs")
+            os.makedirs(os.path.dirname(named), exist_ok=True)
+            os.symlink(img, named)
+        sysb = os.path.join(self.tmp, "sys", "loop7", "loop")
+        os.makedirs(sysb, exist_ok=True)
+        with open(os.path.join(sysb, "backing_file"), "w") as f:
+            f.write(named + "\n")
+        self.trim_log = os.path.join(self.tmp, "fstrim.log")
+        stubs = {
+            "fake-df": "#!/bin/sh\necho 'Filesystem 1024-blocks Used Available Capacity Mounted on'\n"
+                       'if [ "$1" = "%s" ]; then echo "fake 209715200 199229440 10485760 95%% /"\n'
+                       'else echo "fake 209715200 0 209715200 0%% /x"; fi\n' % img,
+            # `findmnt -n -o SOURCE --mountpoint <dir>` / `findmnt -n -o FSTYPE --target <path>`
+            # FAKE_MNT_ONCE=<file>: the loop mount is there for the first SOURCE query only (a cutover unmounts it)
+            "fake-findmnt": '#!/bin/sh\ncase "$3" in\n  SOURCE) [ "$5" = "%s" ] && %s || exit 0\n'
+                            '    if [ -n "$FAKE_MNT_ONCE" ]; then [ -e "$FAKE_MNT_ONCE" ] && exit 0; : > "$FAKE_MNT_ONCE"; fi\n'
+                            '    echo /dev/loop7 ;;\n  FSTYPE) echo %s ;;\nesac\nexit 0\n'
+                            % (self.rr, "true" if mounted else "false", fstype),
+            "fake-fstrim": '#!/bin/sh\necho "$*" >> "%s"\nexit ${FAKE_TRIM_RC:-0}\n' % self.trim_log,
+        }
+        for name, body in stubs.items():
+            with open(os.path.join(self.bin, name), "w") as f:
+                f.write(body)
+            os.chmod(os.path.join(self.bin, name), 0o755)
+        return dict(RD_DF_CMD=os.path.join(self.bin, "fake-df"), RD_FINDMNT=os.path.join(self.bin, "fake-findmnt"),
+                    RD_SYS_BLOCK=os.path.join(self.tmp, "sys"), RD_FSTRIM=os.path.join(self.bin, "fake-fstrim"),
+                    RD_UID="0")
+
+    def trims(self):
+        return read(self.trim_log).splitlines() if os.path.exists(self.trim_log) else []
+
+    def test_image_disk_low_trims_rr_at_most_every_10_min_and_evicts_nothing(self):
+        m = self.mirror(0, 3600)
+        env = self.image_disk()
+        r = self.tune(**env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.trims(), [self.rr])
+        self.tune(**env)                                          # within 10 min: not again
+        self.assertEqual(self.trims(), [self.rr])
+        self.assertTrue(os.path.exists(m), r.stdout)              # ~/rr is roomy: its own rule never fires
+
+    def test_unmounted_before_the_trim_neither_trims_nor_uses_up_the_cooldown(self):
+        env = self.image_disk()
+        self.tune(FAKE_MNT_ONCE=os.path.join(self.tmp, "mnt-once"), **env)
+        self.assertEqual(self.trims(), [])
+        self.tune(**env)                                          # mounted again: trimmed at once
+        self.assertEqual(self.trims(), [self.rr])
+
+    def test_failed_trim_logs_one_line(self):
+        env = self.image_disk()
+        r = self.tune(FAKE_TRIM_RC="1", **env)
+        self.assertEqual([ln for ln in r.stdout.splitlines() if "fstrim" in ln], ["rd-tune: fstrim %s failed (rc 1)" % self.rr])
+
+    def test_symlinked_image_is_measured_where_its_file_is(self):
+        self.tune(**self.image_disk(link=True))
+        self.assertEqual(self.trims(), [self.rr])
+
+    def test_ram_volume_on_tmpfs_is_never_trimmed(self):
+        self.tune(**self.image_disk(fstype="tmpfs"))
+        self.assertEqual(self.trims(), [])
+
+    def test_unwritable_cooldown_means_no_trim(self):
+        env = self.image_disk()
+        with open(os.path.join(self.tmp, "st"), "w"):   # the state dir path is a file: no cooldown can be recorded
+            pass
+        self.tune(**env)
+        self.tune(**env)
+        self.assertEqual(self.trims(), [])
+
+    def test_no_loop_mount_at_rr_is_never_trimmed(self):
+        # a rolled-back / staged image, or a plain ~/rr: the image file's disk is not ~/rr's business
+        self.tune(**self.image_disk(mounted=False))
+        self.assertEqual(self.trims(), [])
+
+    def test_not_root_and_mac_never_trim(self):
+        env = self.image_disk()
+        self.tune(**{**env, "RD_UID": "1000"})
+        r = self.mac_prune(0, **{**env, "RD_UID": "0"})   # root on a Mac: only the Darwin check stops it
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.trims(), [])
+
     # --- a Mac worker: `rd-tune prune` as rd (rd-worker-mac every 10 min, or rd's own prune-loop)
     def mac_prune(self, base_gb, *args, **extra):
-        env = rdmods.child_env(self.tmp, self.bin, RD_CONF=self.conf(), RD_RR_ROOT=self.rr, RD_OS="Darwin",
-                               RD_DF_CMD=self.fake_df(base_gb), **extra)
+        extra.setdefault("RD_DF_CMD", self.fake_df(base_gb))
+        env = rdmods.child_env(self.tmp, self.bin, RD_CONF=self.conf(), RD_RR_ROOT=self.rr, RD_OS="Darwin", **extra)
         return subprocess.run(["/bin/bash", TUNE] + (list(args) or ["prune"]), capture_output=True, text=True,
                               env=env, timeout=60)
 

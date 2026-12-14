@@ -1059,7 +1059,10 @@ user with its own sshd (key-only, Tailscale-only); nothing touches the owner's a
   answers after sleep (2 checks, no slot held). A db job's `docker info` probe has a 20 s limit.
   On every worker rd-doctor drains (slots.cap 0 until 3 healthy checks) after 3 infra failures in 5 min
   (`lost rc=N`, `rc=134`, `error rc=70`, `deps-failed`); `deps-failed` counts once per worktree and per agent
-  session, so one project's broken install retried in a loop cannot take the worker offline.
+  session, so one project's broken install retried in a loop cannot take the worker offline. A drained worker
+  (`slots.cap` 0) takes no new job: the runner refuses at once (73 + `UNAVAIL drained`, also when drained while a
+  job waits for a slot), rrun moves on, and the planner ranks it last with state `drained` and no eta, whatever
+  still runs there. A cap of 1 or more (or the learned `conc_max`) stays a slot wait.
 - **~/rr prune on a Mac worker = the Linux rules, as `rd`.** `rd-worker-mac` (root) runs `rd-tune prune`
   (`server/rd-tune.sh`, installed as `/usr/local/libexec/rd-tune`) as `rd` at start and every 10 min, in
   the background, single instance (`~/rr/state/prune.lock`), nice 19 + `taskpolicy -b`: mirrors / store
@@ -1486,7 +1489,13 @@ to `/var/run/docker.sock` (`setup-mini` itself is mac-only; configure the Linux 
 falls back to `/usr/bin/docker`, reads memory/load from `/proc`, and clones the deps store with
 `cp -a --reflink=auto`. On the Linux workers `~/rr` is a reflink-capable XFS image
 (`server/rd-rrfs.sh`, mounted at boot by `rd-rrfs.service`), so a deps-store clone shares blocks and takes
-~1 s instead of 10-35 s; `rd-rrfs rollback` / `drop-old` manage it. A big-RAM worker on a slow disk can keep
+~1 s instead of 10-35 s; `rd-rrfs rollback` / `drop-old` manage it. The image is sparse and mounted without
+discard, so blocks freed inside it stay taken from the root disk until a trim; rd-doctor drains the worker below 5 %
+free on EITHER `~/rr` or the disk holding the image. While that disk is below rd-tune's prune minimum (20 % /
+25 GB), rd-tune (root) fstrims `~/rr` at most every 10 min (60 s cap, idle I/O; only a live loop mount at `~/rr`
+whose image is on a disk, never the RAM volume's tmpfs). Limit: a trim only returns space the image already
+freed. When data on that disk itself keeps it under the drain line, the worker stays drained and rd-doctor's
+log says so (`disk critical`); an operator then shrinks the image or frees the disk. A big-RAM worker on a slow disk can keep
 that image on a tmpfs instead (`rd-rrfs create --ram`, then `presync` + `cutover`; provision picks it for a fresh
 box with >= 96 GB RAM and a rotational or slow root disk, `--rr-ram auto|N|off`): after a reboot `~/rr` starts
 empty (jobs run cold once) except `~/rr/log` and `~/rr/spool`, bind-mounted from `/var/lib/rdocker-rr-keep`, and
