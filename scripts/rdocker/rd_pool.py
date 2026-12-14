@@ -231,7 +231,7 @@ def needs_db(argv, cwd):
         a = rest[k]
         k += 1
         if a.startswith("-"):
-            if a in _VITEST_VALUE_FLAGS and k < len(rest):
+            if a in VITEST_VALUE_FLAGS and k < len(rest):
                 k += 1
             continue
         filters.append(a)
@@ -1207,7 +1207,7 @@ def _median(xs):
 # the suite), a -t test-name filter, or a --shard of it. The full suite is the plain kind, so its kind median never comes from
 # targeted runs; both share a family, so a worker's learned ratio still covers both.
 # vitest flags that take a separate value (`--project x`): the value is not a file filter
-_VITEST_VALUE_FLAGS = {"-c", "--config", "-r", "--root", "--dir", "-t", "--testNamePattern", "--project",
+VITEST_VALUE_FLAGS = {"-c", "--config", "-r", "--root", "--dir", "-t", "--testNamePattern", "--project",
                        "--environment", "--pool", "--mode", "--exclude", "--maxWorkers", "--minWorkers",
                        "--retry", "--bail", "--testTimeout", "--hookTimeout", "--reporter",
                        "--sequence.seed"}
@@ -1231,7 +1231,7 @@ def _names_file(arg, cwd=None):
 _TOK = r"(?:<redacted>|[^ |;&<>])"
 _NOGLOB = r"[^ |;&<>*?\[{]"                  # ... with no glob character
 _SEG = r"[^ |;&<>*?\[{/]"                    # ... of one path component
-_VALUE_FLAG = r"(?:%s)" % "|".join(re.escape(f) for f in sorted(_VITEST_VALUE_FLAGS, key=len, reverse=True))
+_VALUE_FLAG = r"(?:%s)" % "|".join(re.escape(f) for f in sorted(VITEST_VALUE_FLAGS, key=len, reverse=True))
 # after the script: any words (a value flag with its value), then a --shard, a test-name filter (-t /
 # --testNamePattern: a few tests of every file) or a word that _names_file (cwd=None): no "-", no glob, a bare
 # name or a last path component with an extension, up to a space or the command's end (a file descriptor -
@@ -2339,7 +2339,7 @@ def shardable(argv, job, cwd=None, forced=False):
         if name in ("-w", "--watch", "--ui", "--outputFile", "--merge-reports", "--standalone") \
                 or name.startswith(("--coverage", "--shard", "--outputFile.")):
             return False, "%s is set" % name
-        if name in _VITEST_VALUE_FLAGS and not eq and k < len(rest):
+        if name in VITEST_VALUE_FLAGS and not eq and k < len(rest):
             val, k = rest[k], k + 1                       # `--project x`: x is no file filter
         if name == "--reporter" and re.search(r"json|junit|blob", val):
             return False, "a machine-read reporter"

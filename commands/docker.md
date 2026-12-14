@@ -728,6 +728,9 @@ DATABASE_URL`, `ECONNREFUSED` to a DB port) keeps its exit and class and gets on
 failures mention DATABASE_URL - likely no test DB on <worker>; rerun with npm run test:db`: a hint,
 never a verdict (a real failure must not hide behind it). The fix is placement: a suite that needs a
 DB is a db job.
+A failed vitest run (`npx vitest run`, a one-`vitest run` npm script, `npm run test:db`; `cd dir &&` / `--prefix` kept)
+gets one advisory line, `rrun: next: rerun only the N failing files: rrun <same command, those files, no --shard>`;
+none when unsure (infra exit, >50 files, a lost shard, FAIL lines that disagree with vitest's summary).
 
 Troubleshooting: exit 72 → other rruns of this worktree kept it busy (`rrun --mine`); exit 124 →
 the command hit its cap (a hung test runner, e.g. vitest kept alive by open DB handles: the silence line
