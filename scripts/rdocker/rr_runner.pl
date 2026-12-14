@@ -1258,14 +1258,14 @@ sub behind_push {
 
 # What a waiting push asks the others to leave (push_yield reads it), said BEFORE each of its tries and from
 # the held locks alone: a slot that frees after this look is already held back for it. "-": nothing runs here
-# whose end would help. "heavy": every heavy lock is held and a base slot is free for the push meanwhile.
+# whose end would help. "heavy": every heavy lock is held, so only heavy jobs are held back (lighter ones use
+# the free slots, and the push may then wait for one of them to end).
 sub push_publish {
-    my ($dir, $n, $base) = @_;
+    my ($dir, $n) = @_;
     return push_says('-') unless grep { slot_held("$dir/$_") } 0 .. $n - 1;
-    my $heavy_only = ($h{cls} // '') eq 'heavy' && defined $h{heavy_slots}
-        && !(grep { !slot_held("$dir/heavy-$_") } 0 .. $h{heavy_slots} - 1)
-        && (grep { !slot_held("$dir/$_") } 0 .. $base - 1);
-    push_says($heavy_only ? 'heavy' : 'all');
+    my $heavy_full = ($h{cls} // '') eq 'heavy' && defined $h{heavy_slots}
+        && !grep { !slot_held("$dir/heavy-$_") } 0 .. $h{heavy_slots} - 1;
+    push_says($heavy_full ? 'heavy' : 'all');
 }
 
 sub take_slot {
@@ -1280,7 +1280,7 @@ sub take_slot {
         $h{heavy_slots} = $heavy0;
         my ($n, $base, $capped) = share_gate();
         my $spare = $base < $n && spare_room();
-        if ($h{priority}) { $waitf //= join_waiters(); push_publish($dir, $n, $base) }
+        if ($h{priority}) { $waitf //= join_waiters(); push_publish($dir, $n) }
         my $behind = behind_push();
         my $heavy_ok = !$behind && take_heavy($dir);
         my $gate = $heavy_ok && mem_ok();

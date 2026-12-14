@@ -783,16 +783,17 @@ class RunnerTest(unittest.TestCase):
         push.join(30)
         self.assertEqual(p[0].rc, 0, p[0].err)
 
-    def test_a_push_asks_for_the_heavy_slot_alone_only_while_a_base_slot_is_free(self):
-        """"heavy" lets light jobs take general slots, so it is said only while one is free for the push too.
-        A closed spare slot is no slot for anyone, and a held one takes no base slot from the push."""
+    def test_a_heavy_push_holds_back_heavy_jobs_only_while_every_heavy_lock_is_held(self):
+        """Lighter jobs keep running beside a push that waits for the heavy lock, however full the general
+        slots are; with a heavy lock free, everything is left to the push."""
         big = dict(RR_OS="linux", RR_TEST="1", RR_PROC=self.meminfo(64 << 20))
         closed = dict(slots_base=1, spare_min_free_pct=101)
-        for held, shape, word in ((("0",), dict(), "heavy"), (("0",), closed, "all"),
-                                  (("1", "2"), closed, "heavy")):
-            locks = self.holding("heavy-0", *held)
-            push, p = self.background(["true"], priority=1, slots=3, heavy_slots=1, cls="heavy", env_extra=big,
-                                      wait_min=0.1, **shape)
+        for held, shape, word in ((("0", "heavy-0"), dict(), "heavy"),
+                                  (("0", "heavy-0"), closed, "heavy"),
+                                  (("0",), dict(slots=1), "all")):
+            locks = self.holding(*held)
+            push, p = self.background(["true"], priority=1, heavy_slots=1, cls="heavy", env_extra=big,
+                                      wait_min=0.1, **dict(dict(slots=3), **shape))
             self.wait_until(lambda: self.waiters())
             time.sleep(1.5)
             with open(os.path.join(self.root, "wait", self.waiters()[0])) as f:

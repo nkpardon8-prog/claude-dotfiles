@@ -1897,8 +1897,8 @@ def codex_quick(job):
     runs here at once, exactly as it would without rrun - no slot queue (rr_wait_min), no wait for an
     unreachable pool (rr_reconnect_wait_min), no heavy-job `never runs on this machine` (75), no 73.
     A db job is the exception and keeps every rule (owner, 2026-11-13: it must never meet a real
-    database here): it queues, waits and ends 75 as anyone's does."""
-    return codex_agent() and (job or {}).get("cls") != "db"
+    database here): it queues, waits and ends 75 as anyone's does. So does a dev push's job."""
+    return codex_agent() and (job or {}).get("cls") != "db" and not (job or {}).get("priority")
 
 
 def sandbox_block():

@@ -1523,6 +1523,11 @@ class DevPush(unittest.TestCase):
             p, _ = self.plan(self.three(), answers, job=dict(light, priority=True))
             self.assertIsNone(p.local_after_s)
 
+    def test_a_push_started_by_codex_still_waits_for_the_pool(self):
+        with mock.patch.object(rd_run, "codex_agent", return_value=True):
+            self.assertTrue(rd_run.codex_quick({"cls": "light"}))
+            self.assertFalse(rd_run.codex_quick({"cls": "light", "priority": True}))
+
     def test_a_push_job_is_never_run_twice_at_once(self):
         job = {"retry_ok": True, "db": False, "cls": "normal"}
         ctx = mock.Mock(cfg={"rr_hedge": True}, job=job)

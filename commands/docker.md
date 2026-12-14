@@ -770,10 +770,11 @@ fleet.json) is used once it answers.
   queue for ordinary jobs; a push job jumps them like this:
   - **Waiting.** It holds its `~/rr/wait/<pid>` file locked (the lock dies with it). Before each try it writes
     there, from the held slot locks alone, what others must not take: `all`; `heavy` (every heavy lock is
-    held and a base slot is free); or `-` (nothing runs there whose end would help). Ordinary runners
+    held: lighter jobs keep using free slots, so a heavy push can then wait for one of them to end); or `-`
+    (nothing runs there whose end would help). Ordinary runners
     waiting there, or arriving, take no such slot (`gate=push`, runs.log `wgate=push`); the push job tries
     every 1 s (others 5 s). Push jobs do not hold each other back, and are never sharded, hedged or timed out
-    onto this Mac. Nothing running is stopped: it gets the **next** slot that frees. A push needs one slot
+    onto this Mac (nor when a Codex agent started the push). Nothing running is stopped: it gets the **next** slot that frees. A push needs one slot
     at a time, so no worker is closed to other jobs.
   - **Push machines.** fleet.json top-level `"push_hosts"` (`dell1`, then `trialvm`). A push job goes to the
     first that is up and can start within 5 min, whatever its ordinary rank (`max_cost_s` does not apply to
