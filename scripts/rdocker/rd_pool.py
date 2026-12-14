@@ -1814,8 +1814,6 @@ def slot_releases(host, job, now=None):
         return max(k * age, c - age)
     base, n_open, _ = slot_rule(host)
     cap = slot_cap(host)
-    if not cap:
-        return 0, []                     # drained: no holder's end (a heavy one's neither) opens a slot
     jobs = [j for j in p.get("jobs") or [] if isinstance(j, dict)]
 
     def own_left(j):                     # a holder whose own command has a median here: its end, else None

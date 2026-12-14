@@ -1014,31 +1014,6 @@ class MoverUnit(unittest.TestCase):
         with mock.patch.object(rd_pool, "queue_wait", return_value=40.0):
             self.assertEqual(mv.here_finish(p, sess), 55.0)
 
-    def test_a_wait_on_a_drained_worker_is_endless(self):
-        """2026-12-13: a push queued 30 min on hp after its slots.cap went to 0 and ended 73."""
-        sess = rd_run.Session({"rr_wait_min": 5}, [], "0" * 32, rd_run.Timing(False))
-        sess.wait_since, sess.ahead = time.monotonic(), 0
-        here = rd_pool.Host("hp", {}, {"speed": 1.0})
-        here.probe, here.state = {"slots_cap": 0, "mem_avail_mb": 100}, "low-mem"           # no setup_s
-        mv = rd_run.Mover(mock.Mock(cfg={}, job={"cls": "normal"}), here, mock.Mock(session=sess))
-        self.assertEqual(mv.here_finish(mock.Mock(hosts=[here]), sess), float("inf"))
-
-    def test_moving_off_a_drained_worker_says_so(self):
-        ctx = mock.Mock(cfg={"rr_move_poll_s": 30, "rr_move_first_s": 0.0})
-        sess = rd_run.Session({"rr_wait_min": 5}, [], "0" * 32, rd_run.Timing(False))
-        here = mock.Mock()
-        here.name = "hp"
-        mv = rd_run.Mover(ctx, here, mock.Mock(session=sess))
-        other = mock.Mock(eta=20.0)
-        other.name = "fast"
-        asked = []
-        with mock.patch.object(mv, "candidate", return_value=(other, float("inf"), None)), \
-                mock.patch.object(sess, "request_move", side_effect=lambda a: asked.append(a) or True):
-            sess.on_status("WAIT holder=? age=0 busy=0 slots=0 ahead=0")
-            mv.start()
-            mv.thread.join(10)
-        self.assertIn("this queue on hp is drained;", asked[0][2])
-
     def test_a_push_job_waits_on_its_push_machine_before_it_moves(self):
         here, other = rd_pool.Host("trialvm", {}, {}), rd_pool.Host("fast", {}, {})
         here.probe, here.setup_s, here.rank_s, here.state = {"slots_cap": 2}, 0.0, 500.0, "busy"
@@ -1054,8 +1029,6 @@ class MoverUnit(unittest.TestCase):
             sess.wait_since, sess.ahead = time.monotonic(), 0
             self.assertIsNone(mv.candidate(sess)[0])
             sess.wait_since = time.monotonic() - rd_pool.PUSH_PREF_QUEUE_S - 1
-            self.assertIs(mv.candidate(sess)[0], other)
-            sess.wait_since, here.probe = time.monotonic(), {"slots_cap": 0}       # drained: leave at once
             self.assertIs(mv.candidate(sess)[0], other)
 
     def test_slot_before_move_keeps_the_attempt(self):
@@ -1520,12 +1493,6 @@ class DevPush(unittest.TestCase):
             answers = dict(free, dell1=box) if box else {k: v for k, v in free.items() if k != "dell1"}
             p, _ = self.plan(self.three(), answers, job=job)
             self.assertEqual(p.hosts[0].name, "trialvm", box)               # the backup, though it ranks last
-
-    def test_a_drained_machine_with_a_heavy_run_left_on_it_is_not_the_push_machine(self):
-        drained = dict(probe(slots_cap=0), heavy_cap=1, heavy_busy=1)
-        answers = {"dell1": drained, "trialvm": probe(slots_cap=4), "fast": probe(slots_cap=4)}
-        p, _ = self.plan(self.three(), answers, job=dict(TSC, priority=True, cls="heavy"))
-        self.assertEqual(p.hosts[0].name, "trialvm")
 
     def test_a_push_job_is_never_timed_out_onto_this_machine(self):
         full = dict(probe(slots_cap=4, slots_busy=4), ages=[1] * 4)

@@ -779,11 +779,10 @@ fleet.json) is used once it answers.
   - **Push machines.** fleet.json top-level `"push_hosts"` (`dell1`, then `trialvm`). A push job goes to the
     first that is up and can start within 5 min, whatever its ordinary rank (`max_cost_s` does not apply to
     this choice); else the normal ranking (down, share off, drained or a long queue fall back at once). One
-    waiting on its push machine looks elsewhere only after 5 min there, or at once if it is drained.
+    waiting on its push machine looks elsewhere only after 5 min there (a drained one refuses it at once).
     `RRUN_NOT` / `--host` still win: a pin that excludes a push machine removes it from the push too.
   - **Limits.** A runner is the one its client sent, so a Mac that has not pulled this yet (and jobs already
     waiting at the pull) neither yields nor gets priority. The 30 min slot wait (73) still applies.
-  - A job of any kind waiting on a worker that is then drained (`slots.cap` 0) moves to another.
 - **Optional workers.** `"optional": true` in fleet.json (`nickmbp`: often away from home, a nice
   addition) = while it is down, and another worker could take the job (free or busy with a predicted finish), it is left out of
   the job's order entirely (no connect attempt, no note); `rrun --where` adds `optional: not tried`,

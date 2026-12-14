@@ -2994,8 +2994,6 @@ class Mover:
     def here_finish(self, p, s):
         """The finish here for this job, as it stands now (the fresh probe of this worker, our place in line)."""
         h = next((x for x in p.hosts if x.name == self.h.name), None)
-        if h is not None and (h.probe or {}).get("slots_cap") == 0:
-            return float("inf")                          # drained while we waited: no slot will ever free here
         if h is None or h.probe is None or h.setup_s is None:
             h = self.h                                   # not answering now: what the first plan said, less the wait
             waited = time.monotonic() - (s.wait_since or time.monotonic())
@@ -3016,7 +3014,7 @@ class Mover:
         except Exception:            # a fleet that changed under us: stay
             return None, None, None
         here = self.here_finish(p, s)
-        if (ctx.job.get("priority") and self.h.name in rd_pool.push_hosts(ctx.cfg) and here < float("inf")
+        if (ctx.job.get("priority") and self.h.name in rd_pool.push_hosts(ctx.cfg)
                 and time.monotonic() - (s.wait_since or time.monotonic()) < rd_pool.PUSH_PREF_QUEUE_S):
             return None, here, p     # a push job gives its push machine that long before it looks elsewhere
         best = None                  # the earliest finish that clears the gain rule (rank() is not purely
@@ -3047,9 +3045,8 @@ class Mover:
             c, here, p = self.candidate(s)
             if c is None or self.stopped.is_set():
                 continue
-            queue = "is drained" if here == float("inf") else "in about %s (%d ahead)" % (fmt_wait(here), s.ahead)
-            msg = ("%smoving to %s: it finishes in about %s, this queue on %s %s; a job moves at most once"
-                   % (s.tag, c.name, fmt_wait(c.eta), self.h.name, queue))
+            msg = ("%smoving to %s: it finishes in about %s, this queue on %s in about %s (%d ahead); "
+                   "a job moves at most once" % (s.tag, c.name, fmt_wait(c.eta), self.h.name, fmt_wait(here), s.ahead))
             if s.request_move((c, p, msg)):
                 return               # host_loop adopts the fresh plan and says so once the session has left
             # refused (it got its slot meanwhile): nothing changes, nothing said
