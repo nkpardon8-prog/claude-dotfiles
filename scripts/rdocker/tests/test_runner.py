@@ -688,7 +688,7 @@ class RunnerTest(unittest.TestCase):
         self.assertNotIn("exit_reason=moved", self.runs_log()[-1])
 
     def test_slots_cap_file_lowers_the_slot_count(self):
-        """~/rr/slots.cap (rd-tune) caps `slots`; 0 drains the worker (wait, then 73)."""
+        """~/rr/slots.cap (rd-tune) caps `slots`; 0 drains the worker (refused at once)."""
         os.makedirs(os.path.join(self.root, "slots"))
         with open(os.path.join(self.root, "slots", "0"), "a") as lk:
             fcntl.flock(lk, fcntl.LOCK_EX)
@@ -696,8 +696,6 @@ class RunnerTest(unittest.TestCase):
             wfile(os.path.join(self.root, "slots.cap"), "1\n")
             r = self.run_runner(["true"], slots=2, wait_min=0.02)
             self.assertEqual(r.rc, 73, r.err)
-        wfile(os.path.join(self.root, "slots.cap"), "0\n")
-        self.assertEqual(self.run_runner(["true"], wait_min=0.02).rc, 73)
         os.unlink(os.path.join(self.root, "slots.cap"))
         os.symlink(os.path.join(self.d, "nowhere"), os.path.join(self.root, "slots.cap"))
         self.assertEqual(self.run_runner(["true"]).rc, 0)                     # a planted link: ignored
@@ -708,6 +706,26 @@ class RunnerTest(unittest.TestCase):
         os.unlink(os.path.join(self.root, "slots.cap"))
         os.mkfifo(os.path.join(self.root, "slots.cap"))                     # a FIFO: never hangs, admits nothing
         self.assertEqual(self.run_runner(["true"], wait_min=0.02).rc, 73)
+
+    def test_slots_cap_zero_refuses_at_once_like_share_off(self):
+        """A drained worker (rd-doctor: slots.cap 0) is closed until the doctor reopens it, not full for a
+        moment: the runner answers UNAVAIL drained and 73 without waiting out the job's whole wait, even with
+        a free slot; a cap of 1 or the header's conc_max alone keep the slot wait."""
+        os.makedirs(os.path.join(self.root, "slots"))
+        wfile(os.path.join(self.root, "slots.cap"), "0\n")
+        t0 = time.time()
+        r = self.run_runner(["true"], slots=2, wait_min=5)
+        self.assertEqual(r.rc, 73, r.err)
+        self.assertLess(time.time() - t0, 10)                       # no slot wait
+        self.assertIn("%s UNAVAIL drained" % self.nonce, r.err)
+        self.assertIn("drained by its doctor", r.err)
+        self.assertNotIn(" WAIT ", r.err)
+        self.assertEqual(self.calls(), [])                          # nothing prepared or run
+        self.assertIn("exit_reason=refused", self.runs_log()[-1])
+        wfile(os.path.join(self.root, "slots.cap"), "1\n")
+        self.assertEqual(self.run_runner(["true"], slots=2).rc, 0)
+        os.unlink(os.path.join(self.root, "slots.cap"))
+        self.assertEqual(self.run_runner(["true"], slots=2, conc_max=1).rc, 0)
 
     def test_heavy_jobs_hold_a_heavy_slot_too(self):
         os.makedirs(os.path.join(self.root, "slots"))

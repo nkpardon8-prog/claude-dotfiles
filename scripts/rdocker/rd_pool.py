@@ -25,7 +25,8 @@ runs.log (see "evidence" below; 2026-11-11, replacing a bench-speed scalar and c
     free  = open slots not held (heavy jobs: min with free heavy slots); capped by ~/rr/slots.cap and the
             owner's share switch (rr_runner.pl share-spec: low / medium / high / cpu=% ram=GB scale the
             slots and cap the memory - probe mem_room_mb counts as the memory there; off = state "off",
-            no eta, tried last; a Mac under memory pressure = state "paused", the same)
+            no eta, tried last; a Mac under memory pressure = state "paused", the same; slots.cap 0 (the doctor's
+            drain) = state "drained", the same: its runner refuses every new job)
     overload: load1 / ncpu >= rr_overload_ratio (1.5) at probe time => "busy" even with a free
             slot, and run x= load1 / ncpu (a worker already oversubscribed is held off, not piled on)
     contention (rr_cont_aware, on by default): run = Model.predict x f / mem_factor with ONE factor
@@ -1868,7 +1869,7 @@ def queue_wait(host, job, ahead=None, now=None):
 
 def score(host, job, cfg=None, model=None):
     """-> (eta seconds or None when the host cannot take the job at all now, free slots). Lower is
-    better. Sets host.state (down/off/paused/busy/low-mem/free) and, with an eta, host.eta and its parts:
+    better. Sets host.state (down/off/paused/drained/busy/low-mem/free) and, with an eta, host.eta and its parts:
 
         eta = setup + queue + rank + rtt + risk     (risk: plan() adds it once every host is scored)
         run = Model.predict / (cpu_share * mem_factor)   (the evidence's run at the load seen now: pred_s)
@@ -1892,6 +1893,9 @@ def score(host, job, cfg=None, model=None):
         return None, 0
     if p.get("share") == "off":          # the owner paused this worker: no new jobs
         host.state = "off"
+        return None, 0
+    if slot_cap(host) == 0:              # drained (slots.cap 0): the runner refuses every new job; the jobs
+        host.state = "drained"           # still running there must not read as slots about to free
         return None, 0
     if p.get("paused"):                  # a Mac whose own apps need the memory now: its runner refuses
         host.state = "paused"
@@ -2171,7 +2175,7 @@ def rank(hosts, cfg, pool):
     cap = lambda h: _num((h.probe or {}).get("slots_cap"), h.cfg.get("rr_slots", 1)) * h.speed  # noqa: E731
     full = sorted((h for h in hosts if h.state in ("busy", "low-mem") and h.eta is None), key=lambda h: -cap(h))
     down = sorted((h for h in hosts if h.state == "down"), key=lambda h: -(h.cfg.get("rr_slots", 1) * h.speed))
-    off = [h for h in hosts if h.state in ("off", "paused")]
+    off = [h for h in hosts if h.state in ("off", "paused", "drained")]
     order = sorted(fast + won, key=by_eta) + [h for h in slow if h not in won] + full + down + off
     own = [h for h in fast if is_own(h) and h.state == "free"]
     return own + [h for h in order if h not in own]
@@ -2487,6 +2491,8 @@ def where_report(cfg, job, p, shards=None):
     else:
         lines.append("pick: %s%s" % (first.name, " (its owner turned sharing off: nothing runs there now)"
                                      if first.state == "off"
+                                     else " (its doctor drained it: nothing starts there)"
+                                     if first.state == "drained"
                                      else " (its owner's Mac needs its memory now: nothing starts there)"
                                      if first.state == "paused"
                                      else (" (earliest finish ~%s)" % fmt_s(first.eta)) if p.pool and first.eta is not None

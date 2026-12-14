@@ -93,7 +93,8 @@
 # RR_NODE_V_S (the `node -v` bound, default 5 s).
 #
 # Share switch (a worker's owner rents it in or out; the share-spec block and take_slot): off = take no new
-# job (exit 73 with "<nonce> UNAVAIL share=off", the client moves on); low / medium / high or a custom
+# job (exit 73 with "<nonce> UNAVAIL share=off", the client moves on; slots.cap 0, the doctor's drain, refuses the
+# same way with UNAVAIL drained); low / medium / high or a custom
 # cpu=<%> ram=<GB> = that share of the slots, heavy slots, cores (fair_share) and memory (the RAM cap:
 # slots and the node heap sized to it, a new job waits while the jobs already use it up); high = every core and
 # no RAM cap (the memory guard below still holds new jobs back); no share file (every Linux worker) = full. Old words: some = medium, max = high (the same slots and VM as before).
@@ -1017,6 +1018,12 @@ sub share_off {
     status('UNAVAIL share=off');
     fail("this worker's owner has turned sharing off; not taking new jobs", 73);
 }
+# slots.cap 0 (rd-doctor's drain, rd-tune, or an unreadable file: fail closed): the worker stays closed until its
+# doctor reopens it, which is no short full spell, so it refuses like share off and the client moves on at once.
+sub drained {
+    status('UNAVAIL drained');
+    fail("this worker is drained by its doctor (slots.cap 0); not taking new jobs", 73);
+}
 # The memory guard said no (share_guard): refused like share off, so the client moves on at once.
 sub share_paused {
     my ($why) = @_;
@@ -1133,6 +1140,8 @@ sub timeout_field {
 sub share_gate {
     my $sp = share_now();
     share_off() if $sp->{level} eq 'off';    # also switched off while we waited: move on now
+    my $sc = slots_cap();
+    drained() if defined $sc && $sc == 0;    # likewise drained while we waited
     if (my $why = share_guard($OS, need_mb())) { share_paused($why) }
     my $fleet_heavy = $h{heavy_slots};
     $caps = caps_of($sp);
@@ -1155,7 +1164,7 @@ sub share_gate {
     my $n = $caps->{slots};
     my $lim = min_defined(slots_cap(), conc_max());
     my $capped = defined $lim && $lim < $n;
-    $n = $lim if $capped;    # slots.cap 0 = drained: wait (then 73) like a full mini
+    $n = $lim if $capped;
     my $base = defined $h{slots_base} && $h{slots_base} =~ /^\d+$/ && $h{slots_base} >= 1
         && $h{slots_base} < $n ? $h{slots_base} : $n;
     ($n, $base, $capped);

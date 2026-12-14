@@ -1039,7 +1039,10 @@ user with its own sshd (key-only, Tailscale-only); nothing touches the owner's a
   answers after sleep (2 checks, no slot held). A db job's `docker info` probe has a 20 s limit.
   On every worker rd-doctor drains (slots.cap 0 until 3 healthy checks) after 3 infra failures in 5 min
   (`lost rc=N`, `rc=134`, `error rc=70`, `deps-failed`); `deps-failed` counts once per worktree and per agent
-  session, so one project's broken install retried in a loop cannot take the worker offline.
+  session, so one project's broken install retried in a loop cannot take the worker offline. A drained worker
+  (`slots.cap` 0) takes no new job: the runner refuses at once (73 + `UNAVAIL drained`, also when drained while a
+  job waits for a slot), rrun moves on, and the planner ranks it last with state `drained` and no eta, whatever
+  still runs there. A cap of 1 or more (or the learned `conc_max`) stays a slot wait.
 - **~/rr prune on a Mac worker = the Linux rules, as `rd`.** `rd-worker-mac` (root) runs `rd-tune prune`
   (`server/rd-tune.sh`, installed as `/usr/local/libexec/rd-tune`) as `rd` at start and every 10 min, in
   the background, single instance (`~/rr/state/prune.lock`), nice 19 + `taskpolicy -b`: mirrors / store
