@@ -2307,6 +2307,7 @@ def _rrun(argv, env_args, environ0):
     crun, cache_why = cache_prepare(cfg, wt, argv, env_pairs, deps, job, outputs) if wt \
         else (None, "not in a git worktree")
     hit = rd_cache.lookup(crun.key) if crun is not None and opts.cache and not opts.host else None
+    hit = None if hit is not None and kept_off(hit[0], cfg) else hit
     timing.mark("cache", "cache_s")
     if hit is not None and not opts.where:
         return replay_hit(hit, argv, t0)
@@ -2322,7 +2323,7 @@ def _rrun(argv, env_args, environ0):
         return 2
     timing.mark("plan", "plan_s")
     pans = pool_answer(shared, plan)
-    where_pool = pool_where(shared, pans, plan) if opts.where else []
+    where_pool = pool_where(shared, pans, plan, cfg) if opts.where else []
     if pans is None:
         shared = None                    # no home worker answered: this Mac's tier only, as before
     if shared is not None and not opts.where:
@@ -2335,10 +2336,10 @@ def _rrun(argv, env_args, environ0):
             pans = got
             ROUTE_EXTRA["pcache"] = "waited-" + got["st"]
             ROUTE_EXTRA["pwait_s"] = "%.1f" % got["waited"]
-            if not (got["st"] == "hit" and pool_hit_ok(got["meta"], shared)):
+            if not (got["st"] == "hit" and pool_hit_ok(got["meta"], shared, cfg)):
                 plan = rd_pool.plan(cfg, job, wt["slug"], dshas, force=opts.host,   # time passed: place it afresh
                                     **probe_lanes(cfg, wt))
-        if pans["st"] == "hit" and pool_hit_ok(pans["meta"], shared):
+        if pans["st"] == "hit" and pool_hit_ok(pans["meta"], shared, cfg):
             return replay_pool_hit(pans["meta"], pans["frames"], argv, t0)
         if shared.leased:
             shared.start_refresh()
@@ -2615,9 +2616,25 @@ def pool_answer(shared, plan):
     return shared.answer(plan.rcache)
 
 
-def pool_hit_ok(meta, shared):
-    """A pool entry is replayed only when its (signed) node tag is fleet.json's pool_node_major."""
-    return shared.pool_node is not None and meta.get("node") == shared.pool_node
+def pool_hit_ok(meta, shared, cfg):
+    """A pool entry is replayed only when its (signed) node tag is fleet.json's pool_node_major and
+    its worker is not one this run keeps off."""
+    return shared.pool_node is not None and meta.get("node") == shared.pool_node and not kept_off(meta, cfg)
+
+
+def kept_off(meta, cfg):
+    """A cached result made on a worker this run keeps off (--not / RRUN_NOT, by name or ssh alias):
+    steering around a bad worker must not replay that worker's result. meta["worker"] lists every
+    worker the run used (rd_cache.Run.save)."""
+    avoid = set(cfg.get("rr_not") or [])
+    if not avoid:
+        return False
+    try:
+        import rd_fleet
+        avoid |= {m["name"] for m in rd_fleet.load(cfg) if m.get("alias") in avoid}
+    except Exception:       # no usable fleet.json: names only (as rd_pool.without)
+        pass
+    return any(w.strip() in avoid for w in str(meta.get("worker") or "").split(","))
 
 
 def producer_node(ctx):
@@ -2706,7 +2723,7 @@ def share_after():
     sh.finish(meta, frames)
 
 
-def pool_where(shared, pans, plan):
+def pool_where(shared, pans, plan, cfg):
     """`rrun --where`: what the pool tier would do (no lease is taken)."""
     home = getattr(plan, "home", None)
     if shared is None or home is None:
@@ -2715,7 +2732,10 @@ def pool_where(shared, pans, plan):
         return ["pool cache (%s): did not answer - this Mac's cache only" % home.name]
     if pans["st"] == "hit":
         m = pans["meta"]
-        if not pool_hit_ok(m, shared):
+        if kept_off(m, cfg):
+            return ["pool cache (%s): a result made on %s, which this run keeps off (--not) - runs"
+                    % (home.name, m.get("worker"))]
+        if not pool_hit_ok(m, shared, cfg):
             return ["pool cache (%s): a result made with node %s, but the pool runs node %s (fleet.json "
                     "pool_node_major) - runs" % (home.name, m.get("node") or "?", shared.pool_node)]
         return ["pool cache (%s): hit - replays the result from %s ago on %s%s (exit %d)" % (

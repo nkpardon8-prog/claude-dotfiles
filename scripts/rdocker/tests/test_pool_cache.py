@@ -378,10 +378,10 @@ class PoolCacheE2E(test_run.RunBase):
         self.fleet = os.path.join(self.d, "fleet.json")
         self.set_fleet()
 
-    def set_fleet(self, pool_node_major=25, **cfg):
+    def set_fleet(self, pool_node_major=25, w2_speed=0.5, **cfg):
         w1 = test_pool.worker("w1", 1.0)
         w1["roles"] = ["home", "worker"]
-        doc = {"version": 1, "client_keys": [], "machines": [w1, test_pool.worker("w2", 0.5)]}
+        doc = {"version": 1, "client_keys": [], "machines": [w1, test_pool.worker("w2", w2_speed)]}
         if pool_node_major is not None:
             doc["pool_node_major"] = pool_node_major          # the pool runs node 25 (the fake node's)
         with open(self.fleet, "w") as f:
@@ -599,6 +599,24 @@ class PoolCacheE2E(test_run.RunBase):
         self.assertLess(took, 6, "rrun waited on the upload")
         self.assertEqual(self.entries(), [])                     # still on its way
         self.assertTrue(self.wait_for(lambda: len(self.entries()) == 1, 30), "the detached upload never landed")
+
+    def test_a_result_from_a_worker_kept_off_is_not_replayed(self):
+        """--not / RRUN_NOT steers around a bad worker: its result, from either tier, must not come back."""
+        self.set_fleet(w2_speed=2.0)                                         # made on w2 (w1: the home worker)
+        r1 = self.rrun("vitest", "run", VITEST_RC="1")
+        self.assertEqual((r1.returncode, self.runs()), (1, 1), r1.stderr)
+        self.assertTrue(self.wait_for(lambda: len(self.entries()) == 1), "never uploaded")
+        self.assertTrue(self.wait_for(lambda: not self.entries(".lease")), "lease left behind")
+        self.assertIn("ago on w2", self.rrun2("vitest", "run", VITEST_RC="1").stderr)   # nothing kept off: a hit
+        self.assertEqual(self.runs(), 1)
+        self.assertIn("which this run keeps off", self.rrun2("--where", "vitest", "run", VITEST_RC="1", RRUN_NOT="w2").stdout)
+        r2 = self.rrun2("vitest", "run", VITEST_RC="1", RRUN_NOT="w2")       # the pool tier
+        self.assertEqual(self.runs(), 2, r2.stderr)
+        self.assertNotIn("cached result", r2.stderr)
+        self.assertTrue(self.wait_for(lambda: not self.entries(".lease")), "lease left behind")
+        r3 = self.rrun("vitest", "run", VITEST_RC="1", RRUN_NOT="w2")        # this Mac's tier holds w2's
+        self.assertEqual(self.runs(), 2, r3.stderr)                         # w1's result, from the pool tier
+        self.assertIn("from the pool cache (same code + command, 0s ago on w1", r3.stderr)
 
     def test_a_result_from_another_node_major_is_not_replayed(self):
         self.rrun("vitest", "run")

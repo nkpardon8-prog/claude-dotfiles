@@ -144,8 +144,9 @@ that one worker, even while others sit idle.
   prefix on a hook-rewritten command too: `RRUN_NOT=hp npm test`). It affects only the command that carries
   it - nothing is stored, no other window changes - and the pool still picks, waits and moves among the rest.
   A name no fleet machine has, a list that leaves no worker, or one naming the `--host` worker exits 2. It
-  keeps pool workers out; a run that never reaches the pool (a cached result, a local run or fallback on this
-  machine) is as without it, and such a run starts no background warm. `--jobs` / `--bench` ignore it.
+  keeps pool workers out, and a cached result (either tier) made on a worker it names is not replayed: the
+  run goes to the rest. A run that never reaches the pool (another cached result, a local run or fallback on
+  this machine) is as without it, and such a run starts no background warm. `--jobs` / `--bench` ignore it.
 - **Pin (`rrun --host NAME`, `RRUN_HOST`)** only when the result must come from that machine (a lane's push
   rule, a measured comparison), for that command; never carry a pin into a handoff or a helper's prompt as a
   standing rule. A pinned job that has to wait says so.
