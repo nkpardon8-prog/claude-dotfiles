@@ -2841,8 +2841,8 @@ def host_loop(ctx, hosts, argv, give_up=None, out=None, err=None, threaded=False
             record(h.name, argv, EXIT_SIGILL, time.monotonic() - t0)
             return "done", infra(EXIT_SIGILL, tag + val, "rerun it" + ("; placement sends this repo to a newer CPU "
                                                                       "when the pool has one" if ctx.plan.pool else ""))
-        if kind == "busy" and "not taking jobs" not in val:
-            slot_busy = True                    # a real slot wait (not a refusal): worth a re-plan
+        if kind == "busy" and ("not taking jobs" not in val or "not taking jobs for now" in val):
+            slot_busy = True                    # a slot wait or a refusal that clears: worth a re-plan
         if kind == "lost_go":
             # lost_go = the connection died before the command's exit code arrived (the worker went
             # away: ssh died, no keepalive answer, host down). A command that exited with a real code
@@ -3505,7 +3505,10 @@ def attempt(h, wt, argv, env_pairs, timing, t0, job, pool, outputs=(), deps=None
                    "ram-total": "its RAM holds no heavy job",
                    "heavy-slots": "its fleet heavy_slots is 0",
                    "docker": "its Docker engine did not start"}.get(sess.unavail, sess.unavail)
-            res = ("busy", "%s is not taking jobs (%s)" % (h.name, why))
+            # a drain, the owner's memory need or a Docker start clears on its own: "for now" makes
+            # host_loop re-plan within the job's wait; sharing off or a RAM rule does not clear by waiting
+            res = ("busy", "%s is not taking jobs%s (%s)"
+                   % (h.name, " for now" if sess.unavail in ("drained", "memory", "docker") else "", why))
         elif rc == 73:                     # no slot within the job's whole wait (rr_wait_min)
             res = ("busy", "%s had no free slot after %s" % (h.name, fmt_wait(wait_min(cfg) * 60)))
         elif rc in (69, 70):               # the pool's fault (no repo there, its runner broke): another worker

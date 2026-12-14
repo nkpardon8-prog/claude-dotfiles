@@ -1583,6 +1583,26 @@ class PoolE2E(test_run.RunBase):
         self.assertEqual((r.returncode, r.stdout), (0, "hi\n"), r.stderr)
         self.assertIn("w1 is not taking jobs (its owner turned sharing off) - trying w2", r.stderr)
 
+    def test_every_worker_drained_waits_and_takes_one_that_reopens(self):
+        """A drain clears on its own (rd-tune frees the disk, the doctor reopens), unlike sharing turned off:
+        when every worker refuses as drained, the job re-plans within its wait and runs on the one that
+        reopened, instead of failing 73 at once."""
+        self.set_fleet(rr_wait_min=0.25)
+        caps = [os.path.join(self.whome[n], "rr", "slots.cap") for n in ("w1", "w2")]
+        for c in caps:
+            os.makedirs(os.path.dirname(c), exist_ok=True)
+            test_run.wfile(c, "0\n")
+        reopen = __import__("threading").Timer(3, lambda: test_run.wfile(caps[1], "2\n"))
+        reopen.start()
+        try:
+            r = self.rrun("/bin/sh", "-c", "echo hi", timeout=120)
+        finally:
+            reopen.cancel()
+        self.assertEqual((r.returncode, r.stdout), (0, "hi\n"), r.stderr)
+        self.assertIn("not taking jobs for now (its doctor drained it", r.stderr)
+        self.assertIn("re-planning", r.stderr)
+        self.assertEqual(self.target(), "w2")
+
     def test_bench_writes_speed_on_each_worker(self):
         self.set_fleet(rr_bench_iters=2000)
         for n in self.whome:

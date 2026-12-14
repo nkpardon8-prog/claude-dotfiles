@@ -9,8 +9,8 @@ Compute section of the global rules; detail lives in `/docker`.
 3. Normal dev tests while building.
 4. Full suites and bulk runs: last, one at a time per window.
 
-Push gates mark their own jobs in code (the prod lane owns that mechanism); never fake a priority. Until it
-is live, do not start bulk runs while a push gate is waiting. Push gates stay off lent machines that can
+Push gates mark their own jobs in code (the prod lane owns that mechanism, live since 2026-12-13: a waiting
+safe-push gets the next freed slot); never fake a priority. Push gates stay off lent machines that can
 leave mid-run (Ethan's Air, Nick's MacBook) and off overloaded ones.
 
 ## Do not waste it
