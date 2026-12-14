@@ -2631,9 +2631,13 @@ def kept_off(meta, cfg):
         return False
     try:
         import rd_fleet
-        avoid |= {m["name"] for m in rd_fleet.load(cfg) if m.get("alias") in avoid}
+        fleet = rd_fleet.load(cfg)
+        avoid |= {m["name"] for m in fleet if m.get("alias") in avoid} | \
+            {m.get("alias") for m in fleet if m["name"] in avoid}
     except Exception:       # no usable fleet.json: names only (as rd_pool.without)
         pass
+    if cfg.get("host") in avoid:
+        avoid.add("mini")   # the label a run without a usable fleet records for cfg's host (rd_pool.pick_hosts)
     return any(w.strip() in avoid for w in str(meta.get("worker") or "").split(","))
 
 
