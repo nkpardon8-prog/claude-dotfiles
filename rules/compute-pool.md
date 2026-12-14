@@ -17,6 +17,9 @@ leave mid-run (Ethan's Air, Nick's MacBook) and off overloaded ones.
 - Many small checks on one checkout: combine related ones into one rrun command (one test run over
   several files, `tsc && vitest ...`) when they would finish about as soon; each run pays its own push and
   setup. Never hold work back to batch it.
+- After a suite fails, rerun only the failing files until they pass, then the full suite once (failing
+  runs over 10 min were a third of all pool time on 2026-12-13). Run DB suites split (`--shard=N/M`), never
+  whole on one worker.
 - Run a command once and wait for its result. Never launch the same run twice or abandon a run mid-setup to
   retry it: abandoned setups are the pool's biggest waste.
 - Workers clean their own caches and disks; never delete files on a worker by hand.
