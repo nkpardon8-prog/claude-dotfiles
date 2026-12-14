@@ -2841,8 +2841,9 @@ def host_loop(ctx, hosts, argv, give_up=None, out=None, err=None, threaded=False
             record(h.name, argv, EXIT_SIGILL, time.monotonic() - t0)
             return "done", infra(EXIT_SIGILL, tag + val, "rerun it" + ("; placement sends this repo to a newer CPU "
                                                                       "when the pool has one" if ctx.plan.pool else ""))
-        if kind == "busy" and ("not taking jobs" not in val or "not taking jobs for now" in val):
-            slot_busy = True                    # a slot wait or a refusal that clears: worth a re-plan
+        if kind == "busy" and ("not taking jobs" not in val or ("not taking jobs for now" in val and not retried)):
+            slot_busy = True                    # a slot wait or a refusal that clears: worth a re-plan (never after a
+            #                                     lost-run retry: the lost worker may still be running it)
         if kind == "lost_go":
             # lost_go = the connection died before the command's exit code arrived (the worker went
             # away: ssh died, no keepalive answer, host down). A command that exited with a real code
