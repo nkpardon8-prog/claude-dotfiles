@@ -964,6 +964,14 @@ class Tune(unittest.TestCase):
         self.tune(**self.image_disk(fstype="tmpfs"))
         self.assertEqual(self.trims(), [])
 
+    def test_unwritable_cooldown_means_no_trim(self):
+        env = self.image_disk()
+        with open(os.path.join(self.tmp, "st"), "w"):   # the state dir path is a file: no cooldown can be recorded
+            pass
+        self.tune(**env)
+        self.tune(**env)
+        self.assertEqual(self.trims(), [])
+
     def test_no_loop_mount_at_rr_is_never_trimmed(self):
         # a rolled-back / staged image, or a plain ~/rr: the image file's disk is not ~/rr's business
         self.tune(**self.image_disk(mounted=False))
@@ -972,8 +980,7 @@ class Tune(unittest.TestCase):
     def test_not_root_and_mac_never_trim(self):
         env = self.image_disk()
         self.tune(**{**env, "RD_UID": "1000"})
-        env.pop("RD_UID")
-        r = self.mac_prune(0, **env)
+        r = self.mac_prune(0, **{**env, "RD_UID": "0"})   # root on a Mac: only the Darwin check stops it
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.trims(), [])
 

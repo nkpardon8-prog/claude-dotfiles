@@ -99,7 +99,7 @@ stamped_within() {   # $1 = name, $2 = seconds: true when stamped less than that
   local f="$STATE/$1"
   [ -f "$f" ] && [ $(( $(date +%s) - $(cat "$f" 2>/dev/null || echo 0) )) -lt "$2" ]
 }
-stamp() { mkdir -p "$STATE"; date +%s > "$STATE/$1"; }
+stamp() { mkdir -p "$STATE" 2>/dev/null && date +%s > "$STATE/$1" 2>/dev/null; }
 cooldown_ok() {   # $1 = name, $2 = seconds (default 300); true when not acted on within that long (then stamps it)
   stamped_within "$1" "${2:-300}" && return 1
   stamp "$1"
@@ -298,7 +298,7 @@ trim_rr() {   # $1 = rr; root on Linux (the timer)
   # checked again right before: a cutover may have unmounted it. What is left (an unmount between this check and
   # fstrim's open) can only trim the host filesystem under ~/rr once: a trim never deletes data.
   [ "$(rr_image_file "$rr")" = "$img" ] || return 0
-  stamp rr-trim
+  stamp rr-trim || return 0   # no cooldown record = no trim (else a full /run trims every tick)
   command -v ionice >/dev/null 2>&1 && io="ionice -c3"
   # shellcheck disable=SC2086
   tmo 60 nice -n 19 $io "${RD_FSTRIM:-fstrim}" "$rr" >/dev/null 2>&1; rc=$?
