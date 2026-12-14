@@ -934,15 +934,15 @@ class Tune(unittest.TestCase):
     def trims(self):
         return read(self.trim_log).splitlines() if os.path.exists(self.trim_log) else []
 
-    def test_image_disk_low_trims_rr_at_most_every_10_min_and_evicts_nothing(self):
-        m = self.mirror(0, 3600)
+    def test_image_disk_low_trims_rr_at_most_every_10_min(self):
+        m = self.mirror(0, 60)                                    # used just now: never evicted
         env = self.image_disk()
         r = self.tune(**env)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(self.trims(), [self.rr])
+        self.assertEqual(self.trims(), [self.rr])                 # nothing eligible to evict: no second trim
         self.tune(**env)                                          # within 10 min: not again
         self.assertEqual(self.trims(), [self.rr])
-        self.assertTrue(os.path.exists(m), r.stdout)              # ~/rr is roomy: its own rule never fires
+        self.assertTrue(os.path.exists(m), r.stdout)
 
     def test_unmounted_before_the_trim_neither_trims_nor_uses_up_the_cooldown(self):
         env = self.image_disk()
@@ -982,6 +982,81 @@ class Tune(unittest.TestCase):
         self.tune(**{**env, "RD_UID": "1000"})
         r = self.mac_prune(0, **{**env, "RD_UID": "0"})   # root on a Mac: only the Darwin check stops it
         self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.trims(), [])
+
+    # --- the disk holding the image is low while ~/rr itself is roomy (hp: ~/rr 24 % free, its disk 5 %).
+    # The fake df: ~/rr is 200 GB and each mirror in it takes 10 GB; the image's disk is 200 GB with 130 GB of
+    # other data plus 10 GB per mirror that was there at the last trim (freeing inside the image shows on that
+    # disk only after a trim). 5 mirrors: that disk has 20 GB (10 %) free; its target (25 % = 50 GB) needs 3 gone.
+    def image_disk_following(self, **kw):
+        env = self.image_disk(**kw)
+        img = os.path.join(os.path.realpath(os.path.join(self.tmp, "varlib")), "rr.xfs")
+        self.trimmed = os.path.join(self.tmp, "trimmed")             # mirrors in ~/rr at the last trim
+        with open(self.trimmed, "w") as f:
+            f.write("%d\n" % len(os.listdir(os.path.join(self.rr, "w"))))
+        self.trim_counts = os.path.join(self.tmp, "trim-counts")     # mirrors in ~/rr at each trim
+        stubs = {
+            "fake-df": '#!/bin/sh\necho "Filesystem 1024-blocks Used Available Capacity Mounted on"\n'
+                       'g=1048576; t=$(( 200 * g ))\n'
+                       'if [ "$1" = "%s" ]; then u=$(( (130 + $(cat "%s") * 10) * g ))\n'
+                       'else u=$(( $(/bin/ls "$1/w" | /usr/bin/wc -l) * 10 * g )); fi\n'
+                       'echo "fake $t $u $(( t - u )) 0%% /"\n' % (img, self.trimmed),
+            # FAKE_TRIM_OK=<n>: only the first n trims succeed; FAKE_TRIM_NOOP=1: a trim succeeds but returns nothing
+            "fake-fstrim": '#!/bin/sh\necho "$*" >> "%s"\nn=$(/bin/ls "$1/w" | /usr/bin/wc -l | tr -d " ")\n'
+                           'echo "$n" >> "%s"\nc=$(/usr/bin/wc -l < "%s")\n[ -n "$FAKE_TRIM_RC" ] && exit "$FAKE_TRIM_RC"\n'
+                           '[ -n "$FAKE_TRIM_OK" ] && [ "$c" -gt "$FAKE_TRIM_OK" ] && exit 1\n'
+                           '[ -n "$FAKE_TRIM_NOOP" ] || echo "$n" > "%s"\nexit 0\n'
+                           % (self.trim_log, self.trim_counts, self.trim_counts, self.trimmed),
+        }
+        for name, body in stubs.items():
+            with open(os.path.join(self.bin, name), "w") as f:
+                f.write(body)
+        return env
+
+    def counts_at_trims(self):
+        return read(self.trim_counts).split() if os.path.exists(self.trim_counts) else []
+
+    def five_mirrors(self):
+        return [self.mirror(i, (i + 1) * 3600) for i in range(5)]   # ms[4] = least recently used
+
+    def test_image_disk_low_evicts_lru_mirrors_with_a_trim_before_each_batch(self):
+        ms = self.five_mirrors()
+        r = self.tune(**self.image_disk_following())
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.exists(*ms), (True, True, False, False, False), r.stdout)
+        # a trim first (it may be enough), then one after the batch, which brings that disk to 50 GB = target
+        self.assertEqual(self.counts_at_trims(), ["5", "2"], r.stdout)
+        self.assertIn("rd-tune: prune rm mirror repo-%s (disk under ~/rr low: 10%% / 20 GB free" % self.WT[4], r.stdout)
+
+    def test_image_disk_low_never_evicts_more_than_one_batch_per_successful_trim(self):
+        for extra, gone in (({"FAKE_TRIM_RC": "1"}, 0),         # every trim fails: nothing evicted
+                            ({"FAKE_TRIM_OK": "1"}, 3),         # the trim after the first batch fails
+                            ({"FAKE_TRIM_NOOP": "1"}, 3)):      # trims return nothing: evicting does not help
+            with self.subTest(**extra):
+                shutil.rmtree(os.path.join(self.tmp, "st"), True)
+                for p in (os.path.join(self.tmp, "fstrim.log"), os.path.join(self.tmp, "trim-counts")):
+                    if os.path.exists(p):
+                        os.remove(p)
+                shutil.rmtree(os.path.join(self.rr, "w"))
+                os.makedirs(os.path.join(self.rr, "w"))
+                ms = self.five_mirrors()
+                env = self.image_disk_following()
+                r = self.tune(**extra, **env)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(sum(not e for e in self.exists(*ms)), gone, r.stdout)
+                self.tune(**extra, **env)                        # within 10 min: no new trim, no new batch
+                self.assertEqual(sum(not e for e in self.exists(*ms)), gone, r.stdout)
+
+    def test_image_disk_low_not_root_evicts_nothing_extra(self):
+        ms = self.five_mirrors()
+        r = self.tune(**{**self.image_disk_following(), "RD_UID": "1000"})
+        self.assertEqual(self.exists(*ms), (True,) * 5, r.stdout)
+        self.assertEqual(self.trims(), [])
+
+    def test_no_image_behaves_as_before_whatever_that_disk_says(self):
+        ms = self.five_mirrors()
+        r = self.tune(**self.image_disk_following(mounted=False))   # a plain ~/rr dir (roomy): nothing goes
+        self.assertEqual(self.exists(*ms), (True,) * 5, r.stdout)
         self.assertEqual(self.trims(), [])
 
     # --- a Mac worker: `rd-tune prune` as rd (rd-worker-mac every 10 min, or rd's own prune-loop)
