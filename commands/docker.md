@@ -427,8 +427,8 @@ that one worker, even while others sit idle.
   `TEST_DB_KEEP_CONTAINERS=1` is no longer needed for that. A harness whose cleanup lists every matching
   container (`docker ps -aq --filter name=...`) now gets exit 1 for the others' - scope it with
   `--filter label=$RRUN_DOCKER_LABEL`.
-- **How many at once:** up to **3 runs per laptop worktree** at once (fleet.json top-level `wt_lanes`,
-  1-8; 2026-11-13: before, one, and an agent fanning out subagents queued them while workers sat idle).
+- **How many at once:** up to **6 runs per laptop worktree** at once (fleet.json top-level `wt_lanes`,
+  1-8; 2026-12-13: raised from 3 after half of 506 lane waits in 7 days happened with the pool under 40% busy).
   Each concurrent run of a worktree is a **lane**: its own lock (`rrun-<wt12>[.<k>].lock` in the state
   dir), its own worker mirror and push ref (`<repo>-<12 hex>` / `refs/rrun/<12 hex>`, lane 0 = the
   worktree's own), so runs never share a checkout. A run that writes into the worktree - a build that
@@ -687,7 +687,7 @@ and runs a scenario that emits each one):
 
 | code | class       | meaning |
 |------|-------------|---------|
-| 72   | infra       | this worktree stayed busy past the wait (every lane, fleet.json `wt_lanes` 3, held; or a run writing into it / runs blocking a writer); never ran (`rrun --mine`) |
+| 72   | infra       | this worktree stayed busy past the wait (every lane, fleet.json `wt_lanes` 6, held; or a run writing into it / runs blocking a writer); never ran (`rrun --mine`) |
 | 73   | infra       | every worker stayed busy past `rr_wait_min` (it queued on the best one all that time); never ran |
 | 75   | infra       | never ran: no worker reachable and the job may not run on this machine (`RRUN_STRICT=1`, a heavy / DB job), lost before the start |
 | 76   | infra       | may have run: the link (every reconnect) or the worker's record of the result was lost after the start, the runner ended after the start without the command's exit status, or a build's outputs could not be copied back |
