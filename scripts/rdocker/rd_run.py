@@ -3297,6 +3297,11 @@ def vitest_failures(text):
     if any(tag for tag, _f in fails):
         return None
     counts = VITEST_FILES_RE.findall(s)
+    # any FAIL or `Test Files` line the strict patterns could not read (a path with a space, a summary
+    # cut off mid-line) makes the record unsure: say nothing rather than miss a failing file
+    if (len(re.findall(r"(?m)^[ \t]*FAIL\b", s)) != len(fails)
+            or len(re.findall(r"(?m)^[ \t]*Test Files\b", s)) != len(counts)):
+        return None
     return list(dict.fromkeys(f for _t, f in fails)), (_summary_failed(*counts[-1]) if counts else None)
 
 
@@ -3391,7 +3396,7 @@ def _shell_rerun(argv, files, cwd):
     """`bash -c '[cd <dir> && ]vitest run ...'` (or `npx vitest run`) -> the same shape, the files inside
     the script. Anything else the script runs (an npm script, a comment, a second command): None."""
     m = re.fullmatch(r"\s*(?:cd\s+([\w@.+/-]+)\s*&&\s*)?([^;&|<>`$()#\n]+?)\s*", argv[2]) \
-        if len(argv) == 3 and argv[1] == "-c" and "#" not in argv[2] else None
+        if len(argv) == 3 and argv[1] == "-c" and "#" not in argv[2] and "\n" not in argv[2] else None
     if not m or (m.group(1) and not os.path.isdir(os.path.join(cwd, m.group(1)))):
         return None
     try:

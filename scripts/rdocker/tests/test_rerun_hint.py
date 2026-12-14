@@ -56,7 +56,16 @@ class Parse(unittest.TestCase):
                     " Test Files  3 failed | 10 passed (14)\n",                                  # does not add up
                     " Test Files  3 failed | 10 exploded (13)\n", " Test Files  9" * 5 + " failed (1)\n",
                     " Test Files  %s failed | 1 passed (2)\n" % ("9" * 4301)):
-            self.assertIsNone(rd_run.vitest_failures(cut)[1], cut[:60])
+            r = rd_run.vitest_failures(cut)                                     # unreadable or not adding up:
+            self.assertTrue(r is None or r[1] is None, cut[:60])                # no count, so no hint
+
+    def test_any_line_the_strict_patterns_cannot_read_makes_it_unsure(self):
+        whole = vitest_out(["src/a.test.ts"])
+        # a later cut-off summary must not leave an earlier whole one standing
+        self.assertIsNone(rd_run.vitest_failures(whole + " Test Files  2 failed\n"))
+        # a project-tagged FAIL whose path has a space escapes the strict pattern: still unsure
+        self.assertIsNone(rd_run.vitest_failures(whole + " FAIL  |unit| src/b file.test.ts > x\n"))
+        self.assertIsNone(rd_run.vitest_failures(whole + " FAIL  src/b file.test.ts > x\n"))
 
     def test_passing_summary_counts_zero_and_no_summary_is_none(self):
         self.assertEqual(rd_run.vitest_failures(" Test Files  9 passed (9)\n"), ([], 0))
@@ -112,6 +121,10 @@ class Hint(unittest.TestCase):
         self.assertIsNone(self.hint(["npm", "run", "test:all"]))
         self.assertIsNone(self.hint(["npm", "run", "lint"]))
         self.assertIsNone(self.hint(["npm", "run", "nope"]))
+
+    def test_a_newline_in_a_shell_script_prints_nothing(self):
+        os.makedirs(os.path.join(self.top, "true"), exist_ok=True)
+        self.assertIsNone(self.hint(["bash", "-c", "cd\ntrue && vitest run"]))
 
     def test_cd_server_and_prefix_keep_the_shape(self):
         server = os.path.join(self.top, "server")
@@ -235,8 +248,8 @@ class EndToEnd(test_run.RunBase):
         self.assertTrue(any(x.startswith("rrun: fail (exit 3") for x in err.splitlines()), err)
         self.assertIn(b"\xff\xfe\x00", out)                # relayed byte for byte
         self.assertIn(b"9" * 4301, out)
-        # the last whole summary (1 failed) agrees with the one FAIL file: the junk did not stop the hint either
-        self.assertIn("rrun: next: rerun only the 1 failing file: rrun vitest run src/a.test.ts (", err)
+        # a summary line the strict pattern cannot read (the 4301-digit count) makes the hint unsure: none
+        self.assertNotIn("rrun: next: rerun", err)
 
     def test_passing_and_foreign_runs_get_none(self):
         self.fake_vitest("echo ' Test Files  3 passed (3)'\nexit 0\n")
