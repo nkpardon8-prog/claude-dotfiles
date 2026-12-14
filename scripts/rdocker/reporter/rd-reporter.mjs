@@ -71,7 +71,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const VERSION = '1.8.1'; // 1.8.1: --install-self (self-update from the owner's dotfiles, see self-update below), the lent-Mac owner's version marker; 1.8.0: agents (agent hosts: session tag -> /line window name + folder, refreshed once a minute), runs[].owner (session tag from runs.log owner=) + runs[].waitS; 1.7.0: agentTokens (agent hosts: Claude Code + Codex tokens per local day, incremental background scan); 1.6.0: controlOnly (a share-control helper for a Mac whose stats reporter is another user); 1.5.0: reach (agent hosts: TCP connect time to each pool worker's sshd); 1.4.0: share control (owner opt-in shareControl; lend.ram); 1.3.0: lend (Mac share level, pool jobs here + last job, pool user CPU), route.last; 1.2.0: queued from <rrRoot>/wait (every OS), health wait1h/setup1h/day, route; 1.1.0: jobs[].timeoutS, deadSlots
+export const VERSION = '1.8.2'; // 1.8.2: share level high has no RAM cap (lend.ram null); 1.8.1: --install-self (self-update from the owner's dotfiles, see self-update below), the lent-Mac owner's version marker; 1.8.0: agents (agent hosts: session tag -> /line window name + folder, refreshed once a minute), runs[].owner (session tag from runs.log owner=) + runs[].waitS; 1.7.0: agentTokens (agent hosts: Claude Code + Codex tokens per local day, incremental background scan); 1.6.0: controlOnly (a share-control helper for a Mac whose stats reporter is another user); 1.5.0: reach (agent hosts: TCP connect time to each pool worker's sshd); 1.4.0: share control (owner opt-in shareControl; lend.ram); 1.3.0: lend (Mac share level, pool jobs here + last job, pool user CPU), route.last; 1.2.0: queued from <rrRoot>/wait (every OS), health wait1h/setup1h/day, route; 1.1.0: jobs[].timeoutS, deadSlots
 const INGEST_V = 1;
 const SAMPLE_MS = 5_000;
 const SLOW_MS = 60_000;
@@ -325,9 +325,9 @@ export function parseShareLevel(text) {
 /**
  * The RAM cap (GB) the share text gives a machine with `memBytes` of memory, as rdocker-share shows it
  * (share_caps ram_mb, then int GB): custom ram= as is; a preset its share of the memory; null = no cap
- * (no file, a custom pick without ram=) or off.
+ * (no file, high, a custom pick without ram=) or off.
  */
-const SHARE_RAM_PCT = { low: 25, medium: 50, high: 75 };
+const SHARE_RAM_PCT = { low: 25, medium: 50 };
 export function shareRamGb(text, memBytes) {
   if (text == null) return null;
   let s = String(text).trim();

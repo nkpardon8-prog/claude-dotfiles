@@ -7,14 +7,14 @@ bar or the command line:
 rdocker-share off       # no new jobs (running ones finish); the Docker VM stops once idle
 rdocker-share low       # 25 % of the cores, jobs may use up to 25 % of the memory together
 rdocker-share medium    # 75 % of the cores, up to 50 % of the memory      (old word: some)
-rdocker-share high      # all the cores, up to 75 % of the memory          (old word: max)
+rdocker-share high      # all the cores, no memory cap (same as no switch) (old word: max)
 rdocker-share cpu 75    # custom: 75 % of the cores (keeps the RAM cap you have)
 rdocker-share ram 4     # custom: jobs may use at most 4 GB together (keeps the CPU share)
 rdocker-share stop      # off now AND stop the jobs running here (within about 15 s)
 rdocker-share status    # what it is now, jobs running, paused-for-memory
 ```
 
-On a 16 GB, 10-core Air: low = 2 cores / 4 GB, medium = 5 / 8 GB, high = 10 / 12 GB. On Nick's 64 GB
+On a 16 GB, 10-core Air: low = 2 cores / 4 GB, medium = 7 / 8 GB, high = 10 cores / no RAM cap. On Nick's 64 GB
 MacBook the old `some` / `max` give exactly what they gave before (half / all the job slots, the Docker VM
 6 CPU / 12 GB or 12 / 24).
 

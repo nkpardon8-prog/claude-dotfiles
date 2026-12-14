@@ -308,6 +308,8 @@ test('shareRamGb matches rdocker-share info (presets per machine size, custom, o
   assert.equal(r.shareRamGb('ram=4', 16 * GB), 4);
   assert.equal(r.shareRamGb('ram=999', 16 * GB), null); // invalid = off
   assert.equal(r.shareRamGb('some', 16 * GB), 8);
+  assert.equal(r.shareRamGb('high', 16 * GB), null); // high = no RAM cap, same as max
+  assert.equal(r.shareRamGb('max', 16 * GB), null);
   for (const mem of [8, 16, 24, 64]) {
     const res = spawnSync('/bin/sh', [SHARE_SH, 'info'], {
       env: { PATH: '/usr/bin:/bin', RR_SHARE_FILE: '/nonexistent/share', RR_SYSCTL_hw_memsize: String(mem * GB), RR_SYSCTL_hw_logicalcpu: '8', RR_OS: 'linux' },
@@ -315,7 +317,7 @@ test('shareRamGb matches rdocker-share info (presets per machine size, custom, o
     });
     for (const p of ['low', 'medium', 'high']) {
       const want = new RegExp(`^p_${p}=\\d+ (\\d*)$`, 'm').exec(res.stdout)?.[1];
-      assert.equal(String(r.shareRamGb(p, mem * GB)), want, `${p} on ${mem} GB`);
+      assert.equal(String(r.shareRamGb(p, mem * GB) ?? ''), want, `${p} on ${mem} GB`);
     }
   }
 });
