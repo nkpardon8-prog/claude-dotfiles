@@ -46,9 +46,9 @@ class Static(unittest.TestCase):
 
     def test_mac_hardware_gets_a_temperature_driven_fan(self):
         s = read(PROV)
-        gate = s.index("if [ -d /sys/devices/platform/applesmc.768 ]")
+        gate = s.index("if [ -d /sys/devices/platform/applesmc.768 ] || ls -d /sys/bus/acpi/drivers/applesmc")
         block = s[gate:s.index("\nfi\n", gate)]
-        for needle in ("apt-get install -y -qq mbpfan", "/etc/mbpfan.conf", "low_temp = 55", "max_temp = 78",
+        for needle in ("apt-get install -y -qq mbpfan", "/etc/mbpfan.conf", "low_temp = 50", "max_temp = 72", "is-active --quiet mbpfan",
                        "systemctl enable --now mbpfan"):
             self.assertIn(needle, block)
         self.assertEqual(s.count("mbpfan.conf"), 1)   # only inside the applesmc gate

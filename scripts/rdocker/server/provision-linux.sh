@@ -327,18 +327,20 @@ run systemctl enable chrony >/dev/null 2>&1 || true
 [ "$HEADLESS" = yes ] && run systemctl set-default multi-user.target
 # Mac hardware (applesmc): Linux leaves the fan at its minimum, so a busy Mac mini sits near 80 C and rd-tune
 # halves its slots. mbpfan follows the temperature: minimum fan while cool, ramping from low_temp to full
-# speed at max_temp, back down when it cools.
-if [ -d /sys/devices/platform/applesmc.768 ]; then
+# speed at max_temp, back down when it cools. mbpfan 2.4 ramps only while the temperature is rising and goes
+# to full speed at or above max_temp, so max_temp sits below the 77 C these minis idle at under load.
+if [ -d /sys/devices/platform/applesmc.768 ] || ls -d /sys/bus/acpi/drivers/applesmc/APP* >/dev/null 2>&1; then
   command -v mbpfan >/dev/null 2>&1 || run apt-get install -y -qq mbpfan
   if put_file /etc/mbpfan.conf 644 <<'CONF'
 [general]
-low_temp = 55
-high_temp = 65
-max_temp = 78
+low_temp = 50
+high_temp = 60
+max_temp = 72
 polling_interval = 2
 CONF
   then run systemctl restart mbpfan || true; fi
-  run systemctl enable --now mbpfan >/dev/null 2>&1 || true
+  run systemctl enable --now mbpfan || true
+  [ "$DRY" = 1 ] || systemctl is-active --quiet mbpfan || say "WARNING mbpfan is not running: the fan stays at its minimum (journalctl -u mbpfan)"
 fi
 
 # 7. sudoers: only the verbs the janitor / kick path needs ------------------------------------------------------
