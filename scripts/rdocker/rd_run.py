@@ -243,8 +243,8 @@ def note(msg):
     try:
         sys.stderr.write("rrun: " + msg + "\n")
         sys.stderr.flush()
-    except OSError:
-        pass                             # our stderr is gone (a full disk): a note has nowhere else to go
+    except OSError as e:
+        local_failure(e, sys.stderr)
 
 
 def under_safe_push(ps=None, pid=None):
@@ -969,8 +969,7 @@ class LocalOut:
 
 
 _STD = {}    # name -> its LocalOut
-LOCAL_FAIL = {"err": None, "hosts": []}   # our own output failed: the run's result is lost
-_LOCAL_LOCK = threading.Lock()
+LOCAL_FAIL = {"err": None}   # our own output failed: this invocation's result is lost here (local_rc)
 
 
 def std_stream(name):
@@ -982,45 +981,39 @@ def std_stream(name):
     return g
 
 
-def local_failure(e, stream=None):
-    """The first local output error: every live session is stopped first (before any note, which could
-    block on the same full pipe), the failing fd - and the other std fd when it is the same file (2>&1) -
-    points at /dev/null from then on (so later writes and Python's own flush at exit go nowhere), and
-    the invocation ends at local_rc(): infra, never re-run, never run here instead."""
-    with _LOCAL_LOCK:
-        first, LOCAL_FAIL["err"] = LOCAL_FAIL["err"] is None, LOCAL_FAIL["err"] or e
-    if first:
-        with LIVE_LOCK:
-            live = list(LIVE)
-        for sess in live:
-            if sess.go_sent:
-                LOCAL_FAIL["hosts"].append(sess.where())
-            sess.abort()
+def local_failure(e, stream):
+    """A local output error: the first is kept, and the failing fd - with its twin when 2>&1 made fd 1 and
+    fd 2 one file - points at /dev/null, so later writes and Python's own flush at exit go nowhere. No
+    session is touched: the relays keep draining ssh and the run ends as it would have; only a local
+    exec and a new attempt are refused, and rrun() ends at local_rc()."""
+    LOCAL_FAIL["err"] = LOCAL_FAIL["err"] or e
     try:
-        fd = stream.fileno()
-        st = os.fstat(fd)
+        st = os.fstat(stream.fileno())
         null = os.open(os.devnull, os.O_WRONLY)
         for k in (1, 2):
             try:
-                same = k == fd or os.path.samestat(os.fstat(k), st)
+                if os.path.samestat(os.fstat(k), st):
+                    os.dup2(null, k)
             except OSError:
-                same = False
-            if same:
-                os.dup2(null, k)
+                pass
         os.close(null)
     except (OSError, ValueError, AttributeError):
         pass                             # no real fd (a test's buffer): nothing more to silence
-    if first:
-        note("cannot write the command's output here (%s); stopping the job" % e)
+
+
+def flush_std():
+    for s in (sys.stdout, sys.stderr):
+        try:
+            s.flush()
+        except OSError as e:
+            local_failure(e, s)
 
 
 def local_rc():
-    """The one result of an invocation whose own output failed (main's choke point and every path that
-    would otherwise re-run it or run it here): 76 when a command started anywhere, else 75."""
-    hosts = sorted(set(LOCAL_FAIL["hosts"]))
+    """The result of an invocation whose own output failed: infra, never re-run or run here instead -
+    76 when a command started anywhere (it finished or was stopped there), else 75."""
     if VERSION.get("started"):
-        code, what = EXIT_MAY_HAVE_RUN, ("the job was cancelled on %s" % ", ".join(hosts) if hosts
-                                         else "it had started; rrun stopped it")
+        code, what = EXIT_MAY_HAVE_RUN, "its output was lost here; the job finished or was stopped on the worker"
     else:
         code, what = EXIT_NEVER_RAN, "it was not started"
     return infra(code, "local output write failed (%s); %s" % (LOCAL_FAIL["err"], what), "free space here and rerun")
@@ -1612,8 +1605,7 @@ class Session:
         self.ints = max(self.ints, 2)
         self.wake.set()
         proc = getattr(self, "proc", None)
-        if proc is not None and not getattr(self, "kill_armed", False):
-            self.kill_armed = True
+        if proc is not None:
             t = threading.Timer(ABORT_KILL_S, lambda: proc.poll() is None and proc.kill())
             t.daemon = True
             t.start()
@@ -1622,7 +1614,7 @@ class Session:
         """-> True when GO may be written now (and records that it was), False otherwise."""
         with self.go_lock:
             if self.done.is_set() or not self.ready or self.go_sent or self.ints or self.gave_up \
-                    or self.outdated is not None or LOCAL_FAIL["err"] is not None:
+                    or self.outdated is not None:
                 return False
             self.go_sent = True              # from here on, any loss is ambiguous => 75
             mark_started()
@@ -1800,8 +1792,6 @@ class Session:
             LIVE.add(self)
         if STOP_SIG[0]:
             self.on_signal(STOP_SIG[0], None)    # stopped while this one was still being set up
-        if LOCAL_FAIL["err"] is not None and not self.go_sent:
-            self.abort()                     # our output died while this one was being set up: never GO
         tw = threading.Thread(target=self.writer, daemon=True)
         tr = threading.Thread(target=self.relay, daemon=True)
         to = threading.Thread(target=self.relay_stdout, daemon=True)
@@ -2028,9 +2018,6 @@ def run_local(argv, env_pairs, why=None, pool_down=False):
     """exec the command on the laptop (RDOCKER_MODE=local: its containers stay on the laptop too).
     pool_down: the pool failed (fallback): one loud line, before the exec (nothing of rrun runs after
     it; the exit code is the command's own)."""
-    if LOCAL_FAIL["err"] is not None:
-        return local_rc()                # never run it here after our own output failed
-    mark_started()
     if pool_down:
         note(POOL_DOWN_LINE % why)
     elif why:
@@ -2040,8 +2027,10 @@ def run_local(argv, env_pairs, why=None, pool_down=False):
     share_after()                  # a held pool-cache lease is dropped before exec (nothing to share)
     for line in version_lines():   # exec replaces this process: say it now, not at the end
         note(line[len("rrun: "):] if line.startswith("rrun: ") else line)
-    sys.stdout.flush()
-    sys.stderr.flush()
+    flush_std()
+    if LOCAL_FAIL["err"] is not None:    # after its last note: never run it here once our output failed
+        return local_rc()
+    mark_started()
     for fd in HELD_LOCKS:          # the local run keeps holding the worktree (the gate exclusive + lane 0)
         os.set_inheritable(fd, True)
     try:
@@ -2330,10 +2319,7 @@ def rrun(argv, env_args=()):
     HINT.update(runs={}, expect=1, top=None)
     try:
         rc = _rrun(argv, env_args, environ0)
-        try:
-            sys.stdout.flush()           # the last buffered bytes can fail too
-        except OSError as e:
-            local_failure(e, sys.stdout)
+        flush_std()                      # the last buffered bytes can fail too
         if LOCAL_FAIL["err"] is not None:
             rc = local_rc()              # the one choke point: no verdict (shards, cache, a signal) survives it
         if RESULT["job"]:
@@ -2344,6 +2330,8 @@ def rrun(argv, env_args=()):
                 hint = None
             note("\n".join([result_line(rc)] + RESULT["after"] + ([hint] if hint else [])
                             + version_lines())[len("rrun: "):])
+        if LOCAL_FAIL["err"] is not None:
+            rc = local_rc()              # the result line itself could not be written
     finally:
         share_after()                    # after the result is out: never delays it
     return int(rc)
@@ -3526,8 +3514,6 @@ def run_local_shard(ctx, argv, out, err, why):
     """A shard no worker could take: on this machine (subprocess, output prefixed like the rest) - only
     when this run holds the worktree's gate exclusive (it may write there) or none at all; a run holding
     it shared, RRUN_STRICT=1 and a never-local job in the pool end the shard with exit 75."""
-    if LOCAL_FAIL["err"] is not None:
-        return local_rc()
     if os.environ.get("RRUN_STRICT") == "1" or ctx.job.get("never_local"):
         return infra(EXIT_NEVER_RAN, "%s - not running this shard on this machine" % why)
     if WT["mode"] == "sh":
@@ -3535,10 +3521,12 @@ def run_local_shard(ctx, argv, out, err, why):
         # mid-run (see WT), so a shared run never runs a shard here: it ends like an unreachable shard
         return infra(EXIT_NEVER_RAN, "%s - a shard runs on this machine only in a run that holds the worktree "
                      "alone (a build with --outputs); not running it here" % why, "rerun it when a worker is free")
-    mark_started()
     note("%s - running this shard on this machine (RDOCKER_MODE=local)" % why)
     env = dict(os.environ, RDOCKER_MODE="local", RRUN="0")
     env.update(ctx.env_pairs)
+    if LOCAL_FAIL["err"] is not None:    # after its note
+        return local_rc()
+    mark_started()
     try:
         p = subprocess.Popen(argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE)
@@ -3803,8 +3791,6 @@ def attempt(h, wt, argv, env_pairs, timing, t0, job, pool, outputs=(), deps=None
     # or the runner dying after GO - a full disk while it made the spool) is followed up by a reattach
     if sess.go_sent and sess.exit_rc is None and not sess.timed_out:
         att = reattach(h, sess, lane)
-        if LOCAL_FAIL["err"] is not None:
-            return "done", local_rc()
         if (att is None or att.exit_rc is None) and (getattr(sess, "reattach_stopped", False) or sess.first_sig):
             # the caller signalled (Ctrl-C, a tool's TERM) and no result came back: it wanted the run
             # to end - never re-run it anywhere
@@ -3820,10 +3806,6 @@ def attempt(h, wt, argv, env_pairs, timing, t0, job, pool, outputs=(), deps=None
                       "vfail", "vfail_n"):
                 setattr(sess, k, getattr(att, k))
     secs = time.monotonic() - t0
-    if LOCAL_FAIL["err"] is not None:    # whatever the worker said: its output is not here, never a verdict
-        record(h.name, argv, local_rc(), secs)
-        timing.report()
-        return "done", local_rc()
     if not sess.go_sent:
         # GO was never written, so the runner never started the command: running it here is
         # safe when the connection dropped; any other rc is the runner's own (73, 78, ...).

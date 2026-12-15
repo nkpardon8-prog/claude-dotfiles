@@ -59,23 +59,12 @@ class FullDisk(test_run.RunBase):
                                 env=self.env(FULL_AFTER=str(full_after), **env),
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
-    def gone(self, pid, within):
-        end = time.time() + within
-        while True:
-            try:
-                os.kill(pid, 0)
-            except ProcessLookupError:
-                return True
-            if time.time() > end:
-                return False
-            time.sleep(0.1)
-
-    def test_a_full_disk_ends_the_run_as_infra_and_cancels_the_job(self):
-        pidf = os.path.join(self.d, "pid")
+    def test_a_full_disk_never_hangs_the_run_and_ends_it_as_infra(self):
+        """The relays keep draining ssh with our stdout dead: the job runs to its end on the worker
+        (2000 lines, far past the full disk) and rrun reports infra 76 at once - never its pass."""
         t0 = time.time()
-        # a worker that keeps printing (paced: an unpaced `yes` would fill the worker's spool by gigabytes)
-        p = self.launch("/bin/sh", "-c", "echo $$ > %s; while :; do echo 'a line of the command output %s'; "
-                        "sleep 0.01; done" % (pidf, "x" * 100))
+        p = self.launch("/bin/sh", "-c", "i=0; while [ $i -lt 2000 ]; do echo 'line %s'; i=$((i+1)); done; "
+                        "echo done > %s" % ("x" * 100, os.path.join(self.d, "finished")))
         try:
             out, err = p.communicate(timeout=60)
         except subprocess.TimeoutExpired:
@@ -92,17 +81,14 @@ class FullDisk(test_run.RunBase):
         self.assertLess(time.time() - t0, 45, err[-3000:])
         self.assertEqual(p.returncode, rd_run.EXIT_MAY_HAVE_RUN, err[-3000:])
         self.assertEqual(rd_run.EXIT_CODES[p.returncode][0], "infra")
-        self.assertIn("rrun: infra (exit 76", err)
-        self.assertIn("local output write failed ([Errno 28] No space left on device)", err)
-        self.assertIn("the job was cancelled on the Mac mini", err)
-        self.assertIn("free space here and rerun", err)
+        self.assertIn("rrun: infra (exit 76 on mini", err)
+        self.assertIn("local output write failed ([Errno 28] No space left on device); its output was lost here; "
+                      "the job finished or was stopped on the worker) - free space here and rerun", err)
         self.assertNotIn("Traceback", err)
         self.assertNotIn("Exception ignored", err)
-        self.assertNotIn("no output for", err)
-        self.assertTrue(self.gone(int(self.read(pidf)), 15), "the command still runs on the worker")
+        self.assertTrue(os.path.exists(os.path.join(self.d, "finished")), "the job ran to its end on the worker")
         self.assertEqual(sum("perl" in ln for ln in self.read(self.sshlog).splitlines()), 1,
                          "never re-run: one runner session, no second attempt")
-
 
 
 class AfterTheFailure(unittest.TestCase):
@@ -113,7 +99,7 @@ class AfterTheFailure(unittest.TestCase):
 
     @staticmethod
     def reset():
-        rd_run.LOCAL_FAIL.update(err=None, hosts=[])
+        rd_run.LOCAL_FAIL.update(err=None)
         rd_run.VERSION["started"] = False
         rd_run._STD.clear()
 
@@ -136,7 +122,7 @@ class AfterTheFailure(unittest.TestCase):
         broken.full = False                         # its leftover bytes go nowhere when it is collected
         self.assertEqual(s.exit_rc, 3)
         self.assertEqual(rd_run.LOCAL_FAIL["err"].errno, errno.ENOSPC)
-        self.assertTrue(s.aborted is False)          # not live: local_failure stops only live sessions
+        self.assertFalse(s.aborted)                  # a write failure never stops the run: it drains on
 
     def test_never_run_here_or_again_after_the_failure(self):
         """The fallback and every new attempt end at local_rc(): the command never starts on this Mac."""
@@ -152,16 +138,18 @@ class AfterTheFailure(unittest.TestCase):
         kind, rc = rd_run.attempt(h, {"wt12": "w"}, ["true"], {}, rd_run.Timing(False), 0, {}, None)
         self.assertEqual((kind, int(rc)), ("done", rd_run.EXIT_NEVER_RAN))
 
-    def test_a_running_session_stops_and_never_sends_go(self):
-        s = rd_run.Session({"host": "x"}, [], "ab" * 16, rd_run.Timing(False))
-        s.ready = True
-        with rd_run.LIVE_LOCK:
-            rd_run.LIVE.add(s)
-        self.addCleanup(rd_run.LIVE.discard, s)
-        with mock.patch.object(sys, "stderr", io.StringIO()):
-            self.fail_now()
-        self.assertTrue(s.aborted)                  # a silent sibling shard is stopped too
-        self.assertFalse(s.claim_go())
+    def test_a_note_that_fails_before_the_fallback_exec_stops_it(self):
+        """The fallback's own loud line is the first write to fail (stderr a closed pipe): no exec."""
+        execs = []
+        with mock.patch.object(sys, "stderr", io.TextIOWrapper(io.BufferedWriter(Broken(errno.EPIPE)),
+                                                                 encoding="utf-8", write_through=True)), \
+                mock.patch.object(os, "execvpe", lambda *a: execs.append(a)), \
+                mock.patch.object(rd_run, "share_after", lambda: None):
+            rc = rd_run.run_local(["true"], {}, "every worker unreachable", pool_down=True)
+            sys.stderr.buffer.raw.full = False
+        self.assertEqual(execs, [])
+        self.assertEqual((int(rc), rc.klass), (rd_run.EXIT_NEVER_RAN, "infra"))
+        self.assertEqual(rd_run.LOCAL_FAIL["err"].errno, errno.EPIPE)
 
     def test_the_exit_is_infra_whatever_the_paths_returned(self):
         """main's choke point: a shard verdict, a cached pass or a later signal never survives it -
@@ -179,17 +167,32 @@ class AfterTheFailure(unittest.TestCase):
             self.assertIn("rrun: infra (exit %d" % want, err.getvalue())
             self.assertIn("local output write failed ([Errno 28] No space left on device)", err.getvalue())
 
+    def test_a_result_line_that_cannot_be_written_is_infra(self):
+        """The first failure is the result line itself (a closed stderr pipe): a pass is never reported."""
+        broken = Broken(errno.EPIPE)
+        with mock.patch.object(rd_run, "_rrun", lambda *a: (rd_run.RESULT.update(job=True), 0)[1]), \
+                mock.patch.object(rd_run, "share_after", lambda: None), \
+                mock.patch.object(sys, "stderr", io.TextIOWrapper(io.BufferedWriter(broken), encoding="utf-8",
+                                                                    write_through=True)):
+            rc = rd_run.rrun(["true"])
+            broken.full = False
+        self.assertEqual(rc, rd_run.EXIT_NEVER_RAN)
+
 
 class Broken(io.RawIOBase):
+    """A raw file whose writes fail (a full disk; EPIPE: a closed pipe) until `full` is cleared."""
+    full = True
+
+    def __init__(self, code=errno.ENOSPC):
+        self.code = code
+
     def writable(self):
         return True
-
-    full = True
 
     def write(self, b):
         if not self.full:
             return len(b)
-        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+        raise OSError(self.code, os.strerror(self.code))
 
 
 if __name__ == "__main__":
