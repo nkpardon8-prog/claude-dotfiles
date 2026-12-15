@@ -39,8 +39,7 @@
       "user": "rd",
       "os": "linux",
       "roles": [
-        "home",
-        "worker"
+        "home"
       ],
       "speed": 1.52,
       "max_slots": 8,
