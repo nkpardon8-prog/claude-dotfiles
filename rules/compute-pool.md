@@ -23,7 +23,7 @@ leave mid-run (Ethan's Air, Nick's MacBook) and off overloaded ones.
   retry it: abandoned setups are the pool's biggest waste.
 - Stop only your own runs: interrupt the rrun process you started, by its own pid (it cancels the job on
   the worker). Never `pkill -f` a pattern: it stops every window's matching runs (12-14: one helper's
-  pattern killed other windows' tsc and shard jobs). Shard with `--shard=i/N`, not `-- --shard`.
+  pattern killed other windows' tsc and shard jobs).
 - Workers clean their own caches and disks; never delete files on a worker by hand.
 - Never touch the stats project on any worker (hp `/srv`, `/home/omid`, `route2-*` services; mini-a and
   mini-b run its collectors) without the owner's yes.
