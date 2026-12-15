@@ -719,6 +719,45 @@ class FinishPlacement(unittest.TestCase):
         self.assertEqual(self.names(p)[0], "mini")
         self.assertEqual(p.ineligible, [])
 
+    # A long CPU job measured on the fleet (run-guard-tier.mjs needs-install): ~3400 s on trialvm, ~1800 s on
+    # nickmbp. trialvm is overflow-only (max_cost_s 1); nickmbp is an optional (lent) Mac.
+    GUARD = rd_pool.classify(["node", "scripts/run-guard-tier.mjs", "needs-install"])
+
+    def overflow_pair(self):
+        trial = dict(worker("trialvm", 0.48, max_slots=8, heavy_slots=4, mem_gb=125), max_cost_s=1)
+        nick = dict(worker("nickmbp", 3.0, max_slots=8, heavy_slots=6, mem_gb=64), optional=True,
+                    classes=["light", "normal", "heavy", "build"])
+        return trial, nick
+
+    def test_a_long_cpu_job_goes_to_a_faster_free_worker_not_the_overflow_one(self):
+        trial, nick = self.overflow_pair()
+        ans = {"trialvm": dict(probe(slots_cap=8, heavy_cap=4, mem_mb=100000, ncpu=20), ev=ev(sig=[3400] * 5)),
+               "nickmbp": dict(probe(slots_cap=8, heavy_cap=6, mem_mb=50000, ncpu=18), ev=ev(sig=[1800] * 5))}
+        p, _ = self.plan([trial, nick], ans, job=self.GUARD)
+        self.assertEqual(self.names(p), ["nickmbp", "trialvm"])
+
+    def test_a_long_cpu_job_still_goes_to_the_overflow_worker_when_it_finishes_first(self):
+        """Soft, never an exclusion: nothing better free, or the faster one's wait is longer than the extra run."""
+        trial, nick = self.overflow_pair()
+        tv = dict(probe(slots_cap=8, heavy_cap=4, mem_mb=100000, ncpu=20), ev=ev(sig=[3400] * 5))
+        p, _ = self.plan([trial, nick], {"trialvm": tv}, job=self.GUARD)          # nickmbp away
+        self.assertEqual(self.names(p), ["trialvm"])
+        hour = dict(self.busy(3600, slots=6, cap=6, heavy_cap=6, mem_mb=50000), ev=ev(sig=[1800] * 5))
+        p, _ = self.plan([trial, nick], {"trialvm": tv, "nickmbp": hour}, job=self.GUARD)
+        self.assertEqual(self.names(p), ["trialvm", "nickmbp"])                     # 1 h queue + 30 min > 57 min
+
+    def test_a_db_job_keeps_its_placement_on_the_overflow_worker(self):
+        """nickmbp takes no db jobs; trialvm (DB ~114 s) beats a busy db worker whose queue is long."""
+        trial, _ = self.overflow_pair()
+        eth = dict(worker("ethanair", 4.0, max_slots=7, heavy_slots=4, mem_gb=32), optional=True)
+        tv = dict(probe(slots_cap=8, heavy_cap=4, mem_mb=100000, ncpu=20), ev=ev(sig=[114] * 5))
+        p, _ = self.plan([trial, eth], {"trialvm": tv, "ethanair": dict(self.busy(900, slots=5, cap=5),
+                                                                          ev=ev(sig=[100] * 5))}, job=self.DB)
+        self.assertEqual(self.names(p), ["trialvm", "ethanair"])
+        p, _ = self.plan([trial, eth], {"trialvm": tv, "ethanair": dict(probe(slots_cap=5, ncpu=10),
+                                                                          ev=ev(sig=[100] * 5))}, job=self.DB)
+        self.assertEqual(self.names(p), ["ethanair", "trialvm"])
+
     def test_wild_miss_lifts_the_next_prediction(self):
         """`npm run test` predicted 5.2 s took 1,807 s (route.log 2026-11-13 12:30). A run over 5x its
         pred_s (ev.miss, any outcome) lifts the estimate until the command has OWN_MIN runs there."""
