@@ -950,39 +950,27 @@ class Sink:
 class LocalOut:
     """Our own stdout / stderr as a byte stream that never raises. A local write error (a full disk under
     `rrun ... > log`, a closed pipe, EIO) must not kill the relay thread that drains ssh: ssh would block
-    and the run hang (tests/test_relay_write.py). The first error is kept in `err`, and the fd is pointed
-    at /dev/null, so every later write and flush - ours, a Sink's, Python's own at exit - goes nowhere;
-    the sessions then end the run (Session.check_local)."""
+    and the run hang (tests/test_relay_write.py). The first error anywhere is LOCAL_FAIL (local_failure)."""
 
     def __init__(self, stream):
-        self.stream, self.err = stream, None
+        self.stream = stream
 
     def write(self, data):
-        if self.err is None:
-            try:
-                self.stream.write(data)
-            except OSError as e:
-                self._fail(e)
+        self._do(self.stream.write, data)
 
     def flush(self):
-        if self.err is None:
-            try:
-                self.stream.flush()
-            except OSError as e:
-                self._fail(e)
+        self._do(self.stream.flush)
 
-    def _fail(self, e):
-        self.err = e
+    def _do(self, fn, *a):
         try:
-            fd = self.stream.fileno()
-            null = os.open(os.devnull, os.O_WRONLY)
-            os.dup2(null, fd)
-            os.close(null)
-        except (OSError, ValueError, AttributeError):
-            pass                         # no real fd (a test's buffer): nothing more to silence
+            fn(*a)
+        except OSError as e:
+            local_failure(e, self.stream)
 
 
 _STD = {}    # name -> its LocalOut
+LOCAL_FAIL = {"err": None, "hosts": []}   # our own output failed: the run's result is lost
+_LOCAL_LOCK = threading.Lock()
 
 
 def std_stream(name):
@@ -994,9 +982,48 @@ def std_stream(name):
     return g
 
 
-def local_error():
-    """The first error writing our own stdout / stderr (None: none)."""
-    return next((g.err for g in list(_STD.values()) if g.err is not None), None)
+def local_failure(e, stream=None):
+    """The first local output error: every live session is stopped first (before any note, which could
+    block on the same full pipe), the failing fd - and the other std fd when it is the same file (2>&1) -
+    points at /dev/null from then on (so later writes and Python's own flush at exit go nowhere), and
+    the invocation ends at local_rc(): infra, never re-run, never run here instead."""
+    with _LOCAL_LOCK:
+        first, LOCAL_FAIL["err"] = LOCAL_FAIL["err"] is None, LOCAL_FAIL["err"] or e
+    if first:
+        with LIVE_LOCK:
+            live = list(LIVE)
+        for sess in live:
+            if sess.go_sent:
+                LOCAL_FAIL["hosts"].append(sess.where())
+            sess.abort()
+    try:
+        fd = stream.fileno()
+        st = os.fstat(fd)
+        null = os.open(os.devnull, os.O_WRONLY)
+        for k in (1, 2):
+            try:
+                same = k == fd or os.path.samestat(os.fstat(k), st)
+            except OSError:
+                same = False
+            if same:
+                os.dup2(null, k)
+        os.close(null)
+    except (OSError, ValueError, AttributeError):
+        pass                             # no real fd (a test's buffer): nothing more to silence
+    if first:
+        note("cannot write the command's output here (%s); stopping the job" % e)
+
+
+def local_rc():
+    """The one result of an invocation whose own output failed (main's choke point and every path that
+    would otherwise re-run it or run it here): 76 when a command started anywhere, else 75."""
+    hosts = sorted(set(LOCAL_FAIL["hosts"]))
+    if VERSION.get("started"):
+        code, what = EXIT_MAY_HAVE_RUN, ("the job was cancelled on %s" % ", ".join(hosts) if hosts
+                                         else "it had started; rrun stopped it")
+    else:
+        code, what = EXIT_NEVER_RAN, "it was not started"
+    return infra(code, "local output write failed (%s); %s" % (LOCAL_FAIL["err"], what), "free space here and rerun")
 
 
 class Lane:
@@ -1585,7 +1612,8 @@ class Session:
         self.ints = max(self.ints, 2)
         self.wake.set()
         proc = getattr(self, "proc", None)
-        if proc is not None:
+        if proc is not None and not getattr(self, "kill_armed", False):
+            self.kill_armed = True
             t = threading.Timer(ABORT_KILL_S, lambda: proc.poll() is None and proc.kill())
             t.daemon = True
             t.start()
@@ -1594,7 +1622,7 @@ class Session:
         """-> True when GO may be written now (and records that it was), False otherwise."""
         with self.go_lock:
             if self.done.is_set() or not self.ready or self.go_sent or self.ints or self.gave_up \
-                    or self.outdated is not None:
+                    or self.outdated is not None or LOCAL_FAIL["err"] is not None:
                 return False
             self.go_sent = True              # from here on, any loss is ambiguous => 75
             mark_started()
@@ -1693,26 +1721,11 @@ class Session:
             if not data:
                 break
             self.stdout_out.write(data)
-            self.check_local()
             self.out_off += len(data)        # (the runner writes nothing but the command's on stdout)
             self.saw_output()
             self.scan(data)
         self.scan(b"", "out", final=True)
         self.stdout_out.flush()
-
-    local_stop = None    # check_local: our output failed here; True = the command was still running
-
-    def check_local(self):
-        """After a relayed write: our own output just failed (LocalOut) -> stop the job the normal way
-        (abort: KILL on its stdin; ssh killed after ABORT_KILL_S, then a kill attach). The relays keep
-        draining ssh meanwhile, so it can exit; attempt() makes the result a local infra failure."""
-        e = local_error()
-        if e is None or self.local_stop is not None or self.aborted:
-            return
-        self.local_stop = self.exit_rc is None
-        note("%scannot write the command's output here (%s); stopping it on %s"
-             % (self.tag, e, self.where()))
-        self.abort()
 
     def relay(self):
         filt = StatusFilter(self.nonce, self.stderr_out or std_stream("stderr"),
@@ -1728,7 +1741,6 @@ class Session:
             if not data:
                 break
             filt.feed(data)
-            self.check_local()
         filt.close()
         self.scan(b"", "err", final=True)
 
@@ -1788,8 +1800,8 @@ class Session:
             LIVE.add(self)
         if STOP_SIG[0]:
             self.on_signal(STOP_SIG[0], None)    # stopped while this one was still being set up
-        if local_error() is not None:
-            self.local_stop = False          # a kill attach after it: our output was dead before this one
+        if LOCAL_FAIL["err"] is not None and not self.go_sent:
+            self.abort()                     # our output died while this one was being set up: never GO
         tw = threading.Thread(target=self.writer, daemon=True)
         tr = threading.Thread(target=self.relay, daemon=True)
         to = threading.Thread(target=self.relay_stdout, daemon=True)
@@ -2016,6 +2028,8 @@ def run_local(argv, env_pairs, why=None, pool_down=False):
     """exec the command on the laptop (RDOCKER_MODE=local: its containers stay on the laptop too).
     pool_down: the pool failed (fallback): one loud line, before the exec (nothing of rrun runs after
     it; the exit code is the command's own)."""
+    if LOCAL_FAIL["err"] is not None:
+        return local_rc()                # never run it here after our own output failed
     mark_started()
     if pool_down:
         note(POOL_DOWN_LINE % why)
@@ -2316,16 +2330,20 @@ def rrun(argv, env_args=()):
     HINT.update(runs={}, expect=1, top=None)
     try:
         rc = _rrun(argv, env_args, environ0)
+        try:
+            sys.stdout.flush()           # the last buffered bytes can fail too
+        except OSError as e:
+            local_failure(e, sys.stdout)
+        if LOCAL_FAIL["err"] is not None:
+            rc = local_rc()              # the one choke point: no verdict (shards, cache, a signal) survives it
         if RESULT["job"]:
-            sys.stdout.flush()
             try:                         # advisory: a bug in it must never cost the result line
                 hint = rerun_hint(argv, rc, [v for _k, v in sorted(HINT["runs"].items())], os.getcwd(),
                                   HINT["top"] or os.getcwd(), HINT["expect"])
             except Exception:            # noqa: BLE001
                 hint = None
-            sys.stderr.write("\n".join([result_line(rc)] + RESULT["after"] + ([hint] if hint else [])
-                                       + version_lines()) + "\n")
-            sys.stderr.flush()
+            note("\n".join([result_line(rc)] + RESULT["after"] + ([hint] if hint else [])
+                            + version_lines())[len("rrun: "):])
     finally:
         share_after()                    # after the result is out: never delays it
     return int(rc)
@@ -3508,6 +3526,8 @@ def run_local_shard(ctx, argv, out, err, why):
     """A shard no worker could take: on this machine (subprocess, output prefixed like the rest) - only
     when this run holds the worktree's gate exclusive (it may write there) or none at all; a run holding
     it shared, RRUN_STRICT=1 and a never-local job in the pool end the shard with exit 75."""
+    if LOCAL_FAIL["err"] is not None:
+        return local_rc()
     if os.environ.get("RRUN_STRICT") == "1" or ctx.job.get("never_local"):
         return infra(EXIT_NEVER_RAN, "%s - not running this shard on this machine" % why)
     if WT["mode"] == "sh":
@@ -3720,8 +3740,8 @@ def attempt(h, wt, argv, env_pairs, timing, t0, job, pool, outputs=(), deps=None
     if lane is not None and lane.wt12:
         wt = dict(wt, wt12=lane.wt12)
     timing.attempt(retry)
-    if local_error() is not None:        # our output died in an earlier attempt / another shard
-        return "done", local_failed(h, None)
+    if LOCAL_FAIL["err"] is not None:    # our output died in an earlier attempt / another shard
+        return "done", local_rc()
     try:
         base = push(cfg, wt) or []
     except PolicyRefused as e:
@@ -3783,6 +3803,8 @@ def attempt(h, wt, argv, env_pairs, timing, t0, job, pool, outputs=(), deps=None
     # or the runner dying after GO - a full disk while it made the spool) is followed up by a reattach
     if sess.go_sent and sess.exit_rc is None and not sess.timed_out:
         att = reattach(h, sess, lane)
+        if LOCAL_FAIL["err"] is not None:
+            return "done", local_rc()
         if (att is None or att.exit_rc is None) and (getattr(sess, "reattach_stopped", False) or sess.first_sig):
             # the caller signalled (Ctrl-C, a tool's TERM) and no result came back: it wanted the run
             # to end - never re-run it anywhere
@@ -3798,11 +3820,10 @@ def attempt(h, wt, argv, env_pairs, timing, t0, job, pool, outputs=(), deps=None
                       "vfail", "vfail_n"):
                 setattr(sess, k, getattr(att, k))
     secs = time.monotonic() - t0
-    if local_error() is not None:        # whatever the worker said: its output is not here, never a verdict
-        res = local_failed(h, sess)
-        record(h.name, argv, res, secs)
+    if LOCAL_FAIL["err"] is not None:    # whatever the worker said: its output is not here, never a verdict
+        record(h.name, argv, local_rc(), secs)
         timing.report()
-        return "done", res
+        return "done", local_rc()
     if not sess.go_sent:
         # GO was never written, so the runner never started the command: running it here is
         # safe when the connection dropped; any other rc is the runner's own (73, 78, ...).
@@ -3938,21 +3959,6 @@ def attempt(h, wt, argv, env_pairs, timing, t0, job, pool, outputs=(), deps=None
     record(h.name, argv, rc, secs)
     timing.report()
     return "done", rc
-
-
-def local_failed(h, sess):
-    """The result of an attempt whose output could not be written on this Mac (local_error: a full disk,
-    a closed pipe): infra, never re-run automatically - rerunning before space is freed fails the same
-    way. sess None: it was not started."""
-    if sess is None or not sess.go_sent:
-        code, what = EXIT_NEVER_RAN, "it was not started on %s" % label(h)
-    elif sess.exit_rc is None:
-        code, what = EXIT_MAY_HAVE_RUN, "rrun asked %s to cancel it (the line above says how that went)" % label(h)
-    elif sess.local_stop is False:
-        code, what = EXIT_MAY_HAVE_RUN, "it had already ended on %s (exit %d)" % (label(h), sess.exit_rc)
-    else:
-        code, what = EXIT_MAY_HAVE_RUN, "the job was cancelled on %s" % label(h)
-    return infra(code, "local output write failed (%s); %s" % (local_error(), what), "free space here and rerun")
 
 
 # ---------------------------------------------------------------------------- reattach

@@ -13,7 +13,9 @@ import signal
 import subprocess
 import sys
 import time
+import types
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import rdmods  # noqa: E402
@@ -101,22 +103,92 @@ class FullDisk(test_run.RunBase):
         self.assertEqual(sum("perl" in ln for ln in self.read(self.sshlog).splitlines()), 1,
                          "never re-run: one runner session, no second attempt")
 
+
+
+class AfterTheFailure(unittest.TestCase):
+    """In process: what the one process-wide flag (rd_run.LOCAL_FAIL) does to every later path."""
+
+    def setUp(self):
+        self.addCleanup(self.reset)
+
+    @staticmethod
+    def reset():
+        rd_run.LOCAL_FAIL.update(err=None, hosts=[])
+        rd_run.VERSION["started"] = False
+        rd_run._STD.clear()
+
+    def fail_now(self):
+        rd_run.local_failure(OSError(errno.ENOSPC, os.strerror(errno.ENOSPC)), Broken())
+
     def test_the_worker_status_is_still_read_when_stderr_cannot_be_written(self):
-        """A failing stderr loses the passthrough text, never the nonce STATUS lines in it."""
+        """Through Session.relay with our real stderr broken: the passthrough text is lost, the nonce
+        STATUS lines in it never are, and the relay thread survives to the end of the stream."""
         s = rd_run.Session({"host": "x"}, [], "ab" * 16, rd_run.Timing(False))
-        bad = rd_run.LocalOut(Broken())
-        filt = rd_run.StatusFilter(s.nonce, bad, s.on_status)
-        filt.feed(b"the command says something\n" + s.nonce.encode() + b" EXIT 3\nmore\n")
-        filt.close()
+        r, w = os.pipe()
+        s.proc = types.SimpleNamespace(stderr=os.fdopen(r, "rb"), poll=lambda: 0, kill=lambda: None)
+        self.addCleanup(s.proc.stderr.close)
+        os.write(w, b"the command says something\n" + s.nonce.encode() + b" EXIT 3\nmore\n")
+        os.close(w)
+        broken = Broken()
+        bad = io.TextIOWrapper(io.BufferedWriter(broken), encoding="utf-8")
+        with mock.patch.object(sys, "stderr", bad):
+            s.relay()
+        broken.full = False                         # its leftover bytes go nowhere when it is collected
         self.assertEqual(s.exit_rc, 3)
-        self.assertEqual(bad.err.errno, errno.ENOSPC)
+        self.assertEqual(rd_run.LOCAL_FAIL["err"].errno, errno.ENOSPC)
+        self.assertTrue(s.aborted is False)          # not live: local_failure stops only live sessions
+
+    def test_never_run_here_or_again_after_the_failure(self):
+        """The fallback and every new attempt end at local_rc(): the command never starts on this Mac."""
+        execs = []
+        self.fail_now()
+        with mock.patch.object(sys, "stderr", io.StringIO()), \
+                mock.patch.object(os, "execvpe", lambda *a: execs.append(a)), \
+                mock.patch.object(rd_run, "share_after", lambda: None):
+            rc = rd_run.run_local(["true"], {}, "every worker unreachable", pool_down=True)
+        self.assertEqual(execs, [])
+        self.assertEqual((int(rc), rc.klass), (rd_run.EXIT_NEVER_RAN, "infra"))
+        h = types.SimpleNamespace(name="hp", cfg={})
+        kind, rc = rd_run.attempt(h, {"wt12": "w"}, ["true"], {}, rd_run.Timing(False), 0, {}, None)
+        self.assertEqual((kind, int(rc)), ("done", rd_run.EXIT_NEVER_RAN))
+
+    def test_a_running_session_stops_and_never_sends_go(self):
+        s = rd_run.Session({"host": "x"}, [], "ab" * 16, rd_run.Timing(False))
+        s.ready = True
+        with rd_run.LIVE_LOCK:
+            rd_run.LIVE.add(s)
+        self.addCleanup(rd_run.LIVE.discard, s)
+        with mock.patch.object(sys, "stderr", io.StringIO()):
+            self.fail_now()
+        self.assertTrue(s.aborted)                  # a silent sibling shard is stopped too
+        self.assertFalse(s.claim_go())
+
+    def test_the_exit_is_infra_whatever_the_paths_returned(self):
+        """main's choke point: a shard verdict, a cached pass or a later signal never survives it -
+        76 when a command started anywhere, else 75."""
+        for started, got, want in ((False, 0, rd_run.EXIT_NEVER_RAN), (True, 1, rd_run.EXIT_MAY_HAVE_RUN),
+                                   (True, rd_run.stopped(15), rd_run.EXIT_MAY_HAVE_RUN)):
+            self.reset()
+            self.fail_now()
+            rd_run.VERSION["started"] = started
+            err = io.StringIO()
+            with mock.patch.object(rd_run, "_rrun", lambda *a: (rd_run.RESULT.update(job=True), got)[1]), \
+                    mock.patch.object(rd_run, "share_after", lambda: None), mock.patch.object(sys, "stderr", err):
+                rc = rd_run.rrun(["true"])
+            self.assertEqual(rc, want)
+            self.assertIn("rrun: infra (exit %d" % want, err.getvalue())
+            self.assertIn("local output write failed ([Errno 28] No space left on device)", err.getvalue())
 
 
 class Broken(io.RawIOBase):
     def writable(self):
         return True
 
+    full = True
+
     def write(self, b):
+        if not self.full:
+            return len(b)
         raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
 
 
