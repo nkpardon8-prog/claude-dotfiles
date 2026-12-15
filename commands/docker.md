@@ -690,7 +690,7 @@ and runs a scenario that emits each one):
 | 72   | infra       | this worktree stayed busy past the wait (every lane, fleet.json `wt_lanes` 8, held; or a run writing into it / runs blocking a writer); never ran (`rrun --mine`) |
 | 73   | infra       | every worker stayed busy past `rr_wait_min` (it queued on the best one all that time); never ran |
 | 75   | infra       | never ran: no worker reachable and the job may not run on this machine (`RRUN_STRICT=1`, a heavy / DB job), lost before the start |
-| 76   | infra       | may have run: the link (every reconnect) or the worker's record of the result was lost after the start, the runner ended after the start without the command's exit status, or a build's outputs could not be copied back |
+| 76   | infra       | may have run: the link (every reconnect) or the worker's record of the result was lost after the start, the runner ended after the start without the command's exit status, a build's outputs could not be copied back, or the command's output could not be written on this Mac (`local output write failed`: a full disk under `rrun ... > log`, a closed pipe; the relay keeps draining, the job is cancelled on the worker, never re-run - free space and rerun; 75 when it had not started) |
 | 77   | needs-human | no worker may take this job (fleet.json `classes` / `heavy_slots` 0 / `cold_ok`, or this repo crashed with SIGILL on every candidate; `max_cost_s` never causes it) |
 | 124  | infra       | hit its wall-clock cap (`RRUN_TIMEOUT`) and was killed |
 | 132  | infra       | SIGILL on a worker: its CPU lacks an instruction this repo's code uses (a native package built for a newer x86 level, e.g. x86-64-v3 code on the AVX-only minis). A job safe to repeat (tests, typecheck, lint, build, a DB job's throwaway DB) has already re-run once on a worker whose CPU is not known to be as old; this code means no such rerun was possible. That CPU tier is skipped for this repo for `rr_isa_days` (7) while the pool has a newer one - see the scheduler's eligibility. A SIGILL on the rerun too is `fail` (exit 132, `crashed with SIGILL on every CPU tier tried`): a trap or an explicit exit 132 in the code |
@@ -743,7 +743,8 @@ slot (the queue lines name the holders). Exit 75 → no worker could
 start it (check `rdocker status`, then rerun). A `... mention DATABASE_URL` line → rerun through `npm
 run test:db`, which provisions the DB. Exit 132 → a worker's CPU could not run this repo's code; just
 rerun (`rrun --where` lists the skipped workers as `never this repo crashed there with SIGILL ...`).
-Exit 76 → the link or the result was lost after the start (rerun; a DB job: check its side effects).
+Exit 76 → the link or the result was lost after the start (rerun; a DB job: check its side effects); with
+`local output write failed (... No space left on device)` it is this Mac's disk: free space, then rerun.
 Exit 77 → `rrun: needs-human (exit 77, 0s; no eligible worker for this job (class heavy, predicted ~15m):
 laptop takes only light/normal/db jobs (this is heavy); ...` - every worker's fleet.json eligibility
 rules it out (tell the owner).
