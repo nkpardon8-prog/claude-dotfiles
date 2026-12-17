@@ -601,7 +601,11 @@ class Netcheck(unittest.TestCase):
         self.state = os.path.join(self.tmp, "count")
         self.log = os.path.join(self.tmp, "calls")
         self.stub("logger", "exit 0")
-        self.stub("systemctl", 'echo "systemctl $*" >> "%s"' % self.log)
+        self.stub("systemctl", 'case "$1" in is-active) exit 1;; esac; echo "systemctl $*" >> "%s"' % self.log)
+        self.stub("sleep", "exit 0")
+        self.stub("ip", 'case "$*" in *route*) cat "%s/route" 2>/dev/null;; *link*) echo "ip $*" >> "%s";; esac'
+                  % (self.tmp, self.log))
+        self.lan(route="default via 10.0.0.1 dev enp0s31f6 proto dhcp", answer=("10.0.0.1",))
 
     def stub(self, name, body):
         p = os.path.join(self.bin, name)
@@ -613,7 +617,18 @@ class Netcheck(unittest.TestCase):
         self.stub("tailscale", "exit %d" % (0 if ts_ok else 1))
         self.stub("timeout", 'shift; exec "$@"')
         return subprocess.run(["/bin/bash", NETCHECK], capture_output=True, text=True, timeout=30,
-                              env=rdmods.child_env(self.tmp, self.bin, RD_NETCHECK_STATE=self.state)).returncode
+                              env=rdmods.child_env(self.tmp, self.bin, RD_NETCHECK_STATE=self.state,
+                                                   RD_NETCHECK_WSL="0")).returncode
+
+    def lan(self, route, answer):
+        """route: what `ip -4 route show default` prints; answer: addresses that reply to ping."""
+        with open(os.path.join(self.tmp, "route"), "w") as f:
+            f.write(route + ("\n" if route else ""))
+        cases = "".join('*" %s"*) exit 0;; ' % a for a in answer)
+        self.stub("ping", 'case " $*" in %s esac; exit 1' % cases)
+
+    def calls(self):
+        return read(self.log) if os.path.exists(self.log) else ""
 
     def restarts(self):
         return read(self.log).count("restart tailscaled") if os.path.exists(self.log) else 0
@@ -633,6 +648,49 @@ class Netcheck(unittest.TestCase):
         self.run_check(False)
         self.run_check(False)
         self.assertEqual(self.restarts(), 0)
+
+    def test_healthy_lan_is_never_touched(self):
+        for _ in range(5):
+            self.run_check(True)
+        self.assertNotIn("ip link", self.calls())
+        self.assertNotIn("restart", self.calls())
+
+    def test_lost_dhcp_address_bounces_the_last_known_interface(self):
+        self.run_check(True)                                     # healthy: remembers enp0s31f6
+        self.lan(route="", answer=("10.0.0.1", "1.1.1.1"))      # address and routes gone, link up
+        self.run_check(True)
+        self.assertNotIn("ip link", self.calls())                # one bad check is not enough
+        self.run_check(True)
+        self.assertIn("ip link set dev enp0s31f6 down", self.calls())
+        self.assertIn("ip link set dev enp0s31f6 up", self.calls())
+
+    def test_silent_gateway_and_internet_bounces_the_route_interface(self):
+        self.lan(route="default via 10.0.0.1 dev eno1", answer=())
+        self.run_check(True)
+        self.run_check(True)
+        self.assertIn("ip link set dev eno1 down", self.calls())
+
+    def test_router_ignoring_ping_with_internet_up_is_healthy(self):
+        self.lan(route="default via 10.0.0.1 dev eno1", answer=("1.1.1.1",))
+        for _ in range(4):
+            self.run_check(True)
+        self.assertNotIn("ip link", self.calls())
+
+    def test_bounces_that_do_not_help_escalate_to_a_network_service_restart(self):
+        self.lan(route="default via 10.0.0.1 dev eno1", answer=())
+        for _ in range(8):
+            self.run_check(True)
+        self.assertEqual(self.calls().count("ip link set dev eno1 down"), 3)
+        self.assertIn("systemctl restart systemd-networkd", self.calls())
+
+    def test_wsl_skips_the_lan_check(self):
+        self.lan(route="", answer=())
+        for _ in range(4):
+            subprocess.run(["/bin/bash", NETCHECK], capture_output=True, text=True, timeout=30,
+                           env=rdmods.child_env(self.tmp, self.bin, RD_NETCHECK_STATE=self.state,
+                                                RD_NETCHECK_WSL="1"))
+        self.assertNotIn("ip link", self.calls())
+        self.assertNotIn("networkd", self.calls())
 
     def test_units_run_every_2_min(self):
         t = read(os.path.join(SERVER, "rd-netcheck.timer"))

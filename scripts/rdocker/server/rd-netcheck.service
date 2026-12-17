@@ -1,5 +1,5 @@
 [Unit]
-Description=rdocker network check (restart tailscaled when it stays down)
+Description=rdocker network check (restart tailscaled, or bounce the LAN interface, when it stays down)
 
 [Service]
 Type=oneshot

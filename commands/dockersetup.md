@@ -84,8 +84,10 @@ the fleet (`scripts/rdocker/fleet.json`, the one machine registry). Run from a c
 Self-recovery (every worker/home, automatic): sleep masked, lid/idle ignored, `Restart=always` + no start
 limit on ssh/tailscaled/docker/chrony, hardware watchdog (30 s, reboot 2 min), `kernel.panic=10`, 2011 Mac mini
 AC-loss power-on (`setpci` unit; other hardware: set BIOS "After Power Loss = On" by hand - HP ProDesk: F10 >
-Advanced > Power-On Options), `tailscale set --auto-update`, `rd-netcheck.timer` (restarts tailscaled after 3
-failed 2-min checks), unattended security updates with reboot 04:30, docker `live-restore` on the home box.
+Advanced > Power-On Options), `tailscale set --auto-update`, `rd-netcheck.timer` (every 2 min: restarts tailscaled after 3
+failed checks; when the LAN is gone - no default route, or gateway, 1.1.1.1 and 8.8.8.8 all silent - for 2
+checks it bounces the LAN interface so DHCP runs again, and after 3 bounces restarts the network service; LAN
+half skipped on WSL), unattended security updates with reboot 04:30, docker `live-restore` on the home box.
 add-server ends with a PASS/FAIL/SKIP table from `rd-verify` (re-run anytime: `ssh <alias> rd-verify`) and
 exit 1 on any FAIL; a Tailscale key that expires is a FAIL (disable expiry in the admin console; fleet.json
 records `ts_key_expiry`). Kept containers on a home box should use `--restart unless-stopped`.
