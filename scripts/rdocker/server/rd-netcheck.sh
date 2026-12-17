@@ -46,7 +46,8 @@ ipv4_state() { local out; out=$(ip -4 -o addr show dev "$1" scope global 2>/dev/
                [ -n "$out" ] && echo yes || echo no; }
 carrier_up() { [ "$(cat "$SYS/$1/carrier" 2>/dev/null)" = 1 ]; }
 
-dev=$(ip -4 route show default 2>/dev/null | awk '/^default/{for(i=1;i<NF;i++) if($i=="dev"){print $(i+1); exit}}')
+routes=$(ip -4 route show default 2>/dev/null) || exit 0          # route query failed: unknown, never act
+dev=$(printf '%s\n' "$routes" | awk '/^default/{for(i=1;i<NF;i++) if($i=="dev"){print $(i+1); exit}}')
 if physical "$dev" && [ "$(ipv4_state "$dev")" = yes ]; then
   mkdir -p "$LANDIR" 2>/dev/null
   [ "$(cat "$UPLINK" 2>/dev/null)" = "$dev" ] || put "$UPLINK" "$dev"
@@ -56,10 +57,10 @@ ifc=$(cat "$UPLINK" 2>/dev/null)
 read -r fails last bounced 2>/dev/null < "$LAN" || true
 fails=$(num "${fails:-}"); last=$(num "${last:-}"); bounced="${bounced:-}"
 [ "$last" -le "$NOW" ] || last=0                     # uptime restarted (reboot): old cooldown is void
-# A bounce whose link-up failed leaves that device administratively down: raise it (only the device we
-# bounced, only within 10 min of our bounce, so a device someone took down on purpose stays down).
+# `bounced` is set only when our own link-up failed: retry raising that device for 10 min. After a
+# successful bounce it is empty, so a device someone takes down on purpose stays down.
 if physical "$bounced" && [ "$last" -gt 0 ] && [ $((NOW - last)) -lt 600 ] \
-   && ! ip -o link show dev "$bounced" 2>/dev/null | grep -qE '<([^>]*,)?UP[,>]'; then
+   && link=$(ip -o link show dev "$bounced" 2>/dev/null) && ! printf '%s' "$link" | grep -qE '<([^>]*,)?UP[,>]'; then
   logger -t rd-netcheck "$bounced: still down after our bounce: bringing it up"
   ip link set dev "$bounced" up
 fi
@@ -75,11 +76,13 @@ fi
 fails=$((fails + 1))
 if [ "$fails" -ge 2 ] && [ $((NOW - last)) -ge 600 ]; then
   logger -t rd-netcheck "$ifc: link up but no IPv4 address for $fails checks: bouncing it so DHCP runs again"
-  put "$LAN" "0 $NOW $ifc"                           # recorded BEFORE the link goes down
+  put "$LAN" "0 $NOW $ifc" || exit 0                 # recorded BEFORE the link goes down; no record, no bounce
   ip link set dev "$ifc" down
   sleep 3
-  if ! ip link set dev "$ifc" up; then
-    logger -t rd-netcheck "$ifc: link-up failed after the bounce"
+  if ip link set dev "$ifc" up; then
+    put "$LAN" "0 $NOW"
+  else
+    logger -t rd-netcheck "$ifc: link-up failed after the bounce; retrying on the next checks"
   fi
   exit 0
 fi

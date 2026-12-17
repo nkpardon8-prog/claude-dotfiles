@@ -613,7 +613,7 @@ class Netcheck(unittest.TestCase):
         self.stub("systemctl", 'echo "systemctl $*" >> "%s"' % self.log)
         self.stub("ip", r"""N=%s; L=%s
 case "$*" in
-  "-4 route show default") cat "$N/route" 2>/dev/null ;;
+  "-4 route show default") [ -e "$N/routefail" ] && exit 1; cat "$N/route" 2>/dev/null ;;
   "-4 -o addr show dev "*) [ -e "$N/addrfail" ] && exit 1; d=$6; cat "$N/addr.$d" 2>/dev/null ;;
   "-o link show dev "*) d=$5; if [ -e "$N/down.$d" ]; then echo "2: $d: <BROADCAST,MULTICAST>"; else echo "2: $d: <BROADCAST,MULTICAST,UP,LOWER_UP>"; fi ;;
   "link set dev "*" down") echo "ip $*" >> "$L"; : > "$N/down.$4" ;;
@@ -772,6 +772,24 @@ exit 0""" % (self.net, self.log))
         for _ in range(4):
             self.run_check()
         self.assertEqual(self.bounces(), 0)
+
+    def test_failed_route_query_is_not_a_missing_route(self):
+        self.run_check()
+        self.lose_lease("enp0s31f6")
+        self.put(os.path.join(self.net, "routefail"), "")
+        for _ in range(4):
+            self.run_check()
+        self.assertEqual(self.bounces(), 0)
+
+    def test_device_downed_on_purpose_right_after_a_good_bounce_stays_down(self):
+        self.run_check()
+        self.lose_lease("enp0s31f6")
+        self.run_check(); self.run_check()
+        self.assertEqual(self.bounces(), 1)
+        self.healthy("enp0s31f6")
+        self.put(os.path.join(self.net, "down.enp0s31f6"), "")
+        self.run_check(minutes=1)
+        self.assertTrue(self.is_down())
 
     def test_wsl_skips_the_lan_check(self):
         self.run_check(wsl="1")
