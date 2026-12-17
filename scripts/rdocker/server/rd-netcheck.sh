@@ -51,6 +51,15 @@ if physical "$dev" && has_ipv4 "$dev"; then
 fi
 
 ifc=$(cat "$UPLINK" 2>/dev/null)
+read -r fails last 2>/dev/null < "$LAN" || true
+fails=$(num "${fails:-}"); last=$(num "${last:-}")
+# A bounce whose link-up failed leaves the device administratively down: raise it (only within 10 min of
+# our own bounce, so a device someone took down on purpose stays down).
+if physical "$ifc" && [ "$last" -gt 0 ] && [ $((NOW - last)) -lt 600 ] \
+   && ! ip -o link show dev "$ifc" 2>/dev/null | grep -qE '<([^>]*,)?UP[,>]'; then
+  logger -t rd-netcheck "$ifc: still down after our bounce: bringing it up"
+  ip link set dev "$ifc" up
+fi
 bad=0
 if physical "$ifc" && carrier_up "$ifc" && ! has_ipv4 "$ifc"; then bad=1; fi
 
