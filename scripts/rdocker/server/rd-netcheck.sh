@@ -14,9 +14,9 @@ set -u
 STATE="${RD_NETCHECK_STATE:-/run/rdocker-netcheck.count}"
 LANDIR="${RD_NETCHECK_LANDIR:-/var/lib/rdocker}"
 SYS="${RD_NETCHECK_SYS:-/sys/class/net}"
-NOW="${RD_NETCHECK_NOW:-$(date +%s)}"
+NOW="${RD_NETCHECK_NOW:-$(cut -d. -f1 /proc/uptime 2>/dev/null)}"   # monotonic: a clock jump cannot skip the cooldown
 UPLINK="$LANDIR/netcheck-uplink"     # last physical device that carried the IPv4 default route
-LAN="$STATE.lan"                     # "<consecutive bad checks> <epoch of last bounce>"
+LAN="$STATE.lan"                     # "<consecutive bad checks> <uptime of last bounce> <device bounced>"
 
 num() { case "$1" in ''|*[!0-9]*) echo 0 ;; *) echo $((10#$1)) ;; esac; }
 put() { printf '%s\n' "$2" > "$1.tmp" && mv -f "$1.tmp" "$1"; }
@@ -41,43 +41,46 @@ wsl="${RD_NETCHECK_WSL:-}"
 [ "$wsl" = 1 ] && exit 0
 
 physical() { [ -n "$1" ] && [ -e "$SYS/$1/device" ]; }
-has_ipv4() { [ -n "$(ip -4 -o addr show dev "$1" scope global 2>/dev/null)" ]; }
+# ipv4_state: "yes" / "no" / "unknown" (the query itself failed: never treated as a lost address)
+ipv4_state() { local out; out=$(ip -4 -o addr show dev "$1" scope global 2>/dev/null) || { echo unknown; return; }
+               [ -n "$out" ] && echo yes || echo no; }
 carrier_up() { [ "$(cat "$SYS/$1/carrier" 2>/dev/null)" = 1 ]; }
 
 dev=$(ip -4 route show default 2>/dev/null | awk '/^default/{for(i=1;i<NF;i++) if($i=="dev"){print $(i+1); exit}}')
-if physical "$dev" && has_ipv4 "$dev"; then
+if physical "$dev" && [ "$(ipv4_state "$dev")" = yes ]; then
   mkdir -p "$LANDIR" 2>/dev/null
   [ "$(cat "$UPLINK" 2>/dev/null)" = "$dev" ] || put "$UPLINK" "$dev"
 fi
 
 ifc=$(cat "$UPLINK" 2>/dev/null)
-read -r fails last 2>/dev/null < "$LAN" || true
-fails=$(num "${fails:-}"); last=$(num "${last:-}")
-# A bounce whose link-up failed leaves the device administratively down: raise it (only within 10 min of
-# our own bounce, so a device someone took down on purpose stays down).
-if physical "$ifc" && [ "$last" -gt 0 ] && [ $((NOW - last)) -lt 600 ] \
-   && ! ip -o link show dev "$ifc" 2>/dev/null | grep -qE '<([^>]*,)?UP[,>]'; then
-  logger -t rd-netcheck "$ifc: still down after our bounce: bringing it up"
-  ip link set dev "$ifc" up
+read -r fails last bounced 2>/dev/null < "$LAN" || true
+fails=$(num "${fails:-}"); last=$(num "${last:-}"); bounced="${bounced:-}"
+[ "$last" -le "$NOW" ] || last=0                     # uptime restarted (reboot): old cooldown is void
+# A bounce whose link-up failed leaves that device administratively down: raise it (only the device we
+# bounced, only within 10 min of our bounce, so a device someone took down on purpose stays down).
+if physical "$bounced" && [ "$last" -gt 0 ] && [ $((NOW - last)) -lt 600 ] \
+   && ! ip -o link show dev "$bounced" 2>/dev/null | grep -qE '<([^>]*,)?UP[,>]'; then
+  logger -t rd-netcheck "$bounced: still down after our bounce: bringing it up"
+  ip link set dev "$bounced" up
 fi
+# Bad = no IPv4 default route at all AND the recorded physical uplink has its cable up but no IPv4 address.
+# Any IPv4 default route (bridge, VPN, another NIC) means the host is connected: never act.
 bad=0
-if physical "$ifc" && carrier_up "$ifc" && ! has_ipv4 "$ifc"; then bad=1; fi
+if [ -z "$dev" ] && physical "$ifc" && carrier_up "$ifc" && [ "$(ipv4_state "$ifc")" = no ]; then bad=1; fi
 
-read -r fails last 2>/dev/null < "$LAN" || true
-fails=$(num "${fails:-}"); last=$(num "${last:-}")
 if [ "$bad" = 0 ]; then
-  put "$LAN" "0 $last"
+  put "$LAN" "0 $last $bounced"
   exit 0
 fi
 fails=$((fails + 1))
 if [ "$fails" -ge 2 ] && [ $((NOW - last)) -ge 600 ]; then
   logger -t rd-netcheck "$ifc: link up but no IPv4 address for $fails checks: bouncing it so DHCP runs again"
+  put "$LAN" "0 $NOW $ifc"                           # recorded BEFORE the link goes down
   ip link set dev "$ifc" down
   sleep 3
   if ! ip link set dev "$ifc" up; then
     logger -t rd-netcheck "$ifc: link-up failed after the bounce"
   fi
-  last=$NOW
-  fails=0
+  exit 0
 fi
-put "$LAN" "$fails $last"
+put "$LAN" "$fails $last $bounced"

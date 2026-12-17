@@ -593,104 +593,192 @@ class VerifyLockdown(unittest.TestCase):
 
 
 class Netcheck(unittest.TestCase):
+    """The `ip` stub is a tiny model of one host: a default route, per-device IPv4 addresses and admin state
+    live in files under self.net, and `ip link set` really changes the admin state. /sys/class/net is faked
+    under self.sys (a `device` entry marks a physical NIC, `carrier` its cable)."""
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="rdk-net-", dir="/tmp")
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.bin = os.path.join(self.tmp, "bin")
-        os.makedirs(self.bin)
+        self.net = os.path.join(self.tmp, "net")
+        self.sys = os.path.join(self.tmp, "sys")
+        for d in (self.bin, self.net, self.sys):
+            os.makedirs(d)
         self.state = os.path.join(self.tmp, "count")
         self.log = os.path.join(self.tmp, "calls")
+        self.now = 100000
         self.stub("logger", "exit 0")
-        self.stub("systemctl", 'case "$1" in is-active) exit 1;; esac; echo "systemctl $*" >> "%s"' % self.log)
         self.stub("sleep", "exit 0")
-        self.stub("ip", 'case "$*" in *route*) cat "%s/route" 2>/dev/null;; *link*) echo "ip $*" >> "%s";; esac'
-                  % (self.tmp, self.log))
-        self.lan(route="default via 10.0.0.1 dev enp0s31f6 proto dhcp", answer=("10.0.0.1",))
+        self.stub("timeout", 'shift; exec "$@"')
+        self.stub("systemctl", 'echo "systemctl $*" >> "%s"' % self.log)
+        self.stub("ip", r"""N=%s; L=%s
+case "$*" in
+  "-4 route show default") cat "$N/route" 2>/dev/null ;;
+  "-4 -o addr show dev "*) [ -e "$N/addrfail" ] && exit 1; d=$6; cat "$N/addr.$d" 2>/dev/null ;;
+  "-o link show dev "*) d=$5; if [ -e "$N/down.$d" ]; then echo "2: $d: <BROADCAST,MULTICAST>"; else echo "2: $d: <BROADCAST,MULTICAST,UP,LOWER_UP>"; fi ;;
+  "link set dev "*" down") echo "ip $*" >> "$L"; : > "$N/down.$4" ;;
+  "link set dev "*" up") echo "ip $*" >> "$L"; [ -e "$N/fail-up.$4" ] && exit 2; rm -f "$N/down.$4" ;;
+esac
+exit 0""" % (self.net, self.log))
+        self.nic("enp0s31f6")
+        self.healthy("enp0s31f6")
 
     def stub(self, name, body):
         p = os.path.join(self.bin, name)
         with open(p, "w") as f:
-            f.write("#!/bin/sh\n" + body + "\n")
+            f.write("#!/bin/bash\n" + body + "\n")
         os.chmod(p, 0o755)
 
-    def run_check(self, ts_ok):
+    def put(self, path, text):
+        with open(path, "w") as f:
+            f.write(text)
+
+    def nic(self, dev, physical=True, carrier=True):
+        d = os.path.join(self.sys, dev)
+        os.makedirs(d, exist_ok=True)
+        if physical:
+            os.makedirs(os.path.join(d, "device"), exist_ok=True)
+        self.put(os.path.join(d, "carrier"), "1\n" if carrier else "0\n")
+
+    def healthy(self, dev):
+        self.put(os.path.join(self.net, "route"), "default via 10.0.0.1 dev %s proto dhcp metric 100\n" % dev)
+        self.put(os.path.join(self.net, "addr." + dev), "2: %s    inet 10.0.0.217/24 scope global\n" % dev)
+
+    def lose_lease(self, dev):           # what dell1 did: address and routes vanish, cable stays in
+        for f in ("route", "addr." + dev):
+            p = os.path.join(self.net, f)
+            if os.path.exists(p):
+                os.remove(p)
+
+    def run_check(self, ts_ok=True, wsl="0", minutes=2):
+        self.now += minutes * 60
         self.stub("tailscale", "exit %d" % (0 if ts_ok else 1))
-        self.stub("timeout", 'shift; exec "$@"')
         return subprocess.run(["/bin/bash", NETCHECK], capture_output=True, text=True, timeout=30,
                               env=rdmods.child_env(self.tmp, self.bin, RD_NETCHECK_STATE=self.state,
-                                                   RD_NETCHECK_WSL="0")).returncode
-
-    def lan(self, route, answer):
-        """route: what `ip -4 route show default` prints; answer: addresses that reply to ping."""
-        with open(os.path.join(self.tmp, "route"), "w") as f:
-            f.write(route + ("\n" if route else ""))
-        cases = "".join('*" %s"*) exit 0;; ' % a for a in answer)
-        self.stub("ping", 'case " $*" in %s esac; exit 1' % cases)
+                                                   RD_NETCHECK_LANDIR=self.tmp, RD_NETCHECK_SYS=self.sys,
+                                                   RD_NETCHECK_WSL=wsl, RD_NETCHECK_NOW=str(self.now)))
 
     def calls(self):
         return read(self.log) if os.path.exists(self.log) else ""
 
+    def bounces(self, dev="enp0s31f6"):
+        return self.calls().count("ip link set dev %s down" % dev)
+
+    def is_down(self, dev="enp0s31f6"):
+        return os.path.exists(os.path.join(self.net, "down." + dev))
+
     def restarts(self):
-        return read(self.log).count("restart tailscaled") if os.path.exists(self.log) else 0
+        return self.calls().count("restart tailscaled")
 
     def test_restarts_only_after_three_failures_in_a_row(self):
         for _ in range(2):
-            self.assertEqual(self.run_check(False), 0)
+            self.assertEqual(self.run_check(False).returncode, 0)
         self.assertEqual(self.restarts(), 0)
         self.run_check(False)
         self.assertEqual(self.restarts(), 1)
         self.assertEqual(read(self.state).strip(), "0")          # counter resets after the restart
 
     def test_a_success_resets_the_streak(self):
-        self.run_check(False)
-        self.run_check(False)
-        self.run_check(True)
-        self.run_check(False)
-        self.run_check(False)
+        for ok in (False, False, True, False, False):
+            self.run_check(ok)
         self.assertEqual(self.restarts(), 0)
 
-    def test_healthy_lan_is_never_touched(self):
+    def test_healthy_host_is_never_touched(self):
+        for _ in range(10):
+            r = self.run_check()
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(r.stderr, "")
+        self.assertEqual(self.calls(), "")
+
+    def test_lost_lease_with_cable_in_bounces_the_uplink_once_and_leaves_it_admin_up(self):
+        self.run_check()                                         # healthy: records enp0s31f6
+        self.lose_lease("enp0s31f6")
+        self.run_check()
+        self.assertEqual(self.bounces(), 0)                      # one bad check is not enough
+        self.run_check()
+        self.assertEqual(self.bounces(), 1)
+        self.assertFalse(self.is_down())                         # the bounce ends with the link up
+        self.assertNotIn("systemctl", self.calls())              # never a service restart
+
+    def test_uplink_survives_a_reboot_via_landir(self):
+        self.run_check()
+        os.remove(self.state)                                    # /run is wiped by a reboot
+        if os.path.exists(self.state + ".lan"):
+            os.remove(self.state + ".lan")
+        self.lose_lease("enp0s31f6")
+        self.run_check(); self.run_check()
+        self.assertEqual(self.bounces(), 1)
+
+    def test_a_long_outage_bounces_at_most_once_per_10_minutes(self):
+        self.run_check()
+        self.lose_lease("enp0s31f6")
+        for _ in range(15):                                      # 30 minutes still broken
+            self.run_check()
+        self.assertEqual(self.bounces(), 3)
+
+    def test_unplugged_cable_is_left_alone(self):
+        self.run_check()
+        self.lose_lease("enp0s31f6")
+        self.nic("enp0s31f6", carrier=False)
         for _ in range(5):
-            self.run_check(True)
-        self.assertNotIn("ip link", self.calls())
-        self.assertNotIn("restart", self.calls())
+            self.run_check()
+        self.assertEqual(self.bounces(), 0)
 
-    def test_lost_dhcp_address_bounces_the_last_known_interface(self):
-        self.run_check(True)                                     # healthy: remembers enp0s31f6
-        self.lan(route="", answer=("10.0.0.1", "1.1.1.1"))      # address and routes gone, link up
-        self.run_check(True)
-        self.assertNotIn("ip link", self.calls())                # one bad check is not enough
-        self.run_check(True)
-        self.assertIn("ip link set dev enp0s31f6 down", self.calls())
-        self.assertIn("ip link set dev enp0s31f6 up", self.calls())
+    def test_host_with_no_ipv4_default_ever_is_never_touched(self):
+        self.lose_lease("enp0s31f6")                             # e.g. IPv6-only, or fresh boot without DHCP
+        for _ in range(5):
+            self.run_check()
+        self.assertEqual(self.calls(), "")
 
-    def test_silent_gateway_and_internet_bounces_the_route_interface(self):
-        self.lan(route="default via 10.0.0.1 dev eno1", answer=())
-        self.run_check(True)
-        self.run_check(True)
-        self.assertIn("ip link set dev eno1 down", self.calls())
+    def test_virtual_default_route_device_is_never_recorded_or_bounced(self):
+        self.nic("tailscale0", physical=False)
+        self.healthy("tailscale0")
+        self.lose_lease("tailscale0")
+        self.put(os.path.join(self.net, "route"), "default dev tailscale0\n")
+        for _ in range(5):
+            self.run_check()
+        self.assertEqual(self.calls(), "")
 
-    def test_router_ignoring_ping_with_internet_up_is_healthy(self):
-        self.lan(route="default via 10.0.0.1 dev eno1", answer=("1.1.1.1",))
+    def test_failed_link_up_is_retried_on_the_next_check(self):
+        self.run_check()
+        self.lose_lease("enp0s31f6")
+        self.put(os.path.join(self.net, "fail-up.enp0s31f6"), "")
+        self.run_check(); self.run_check()
+        self.assertTrue(self.is_down())
+        os.remove(os.path.join(self.net, "fail-up.enp0s31f6"))
+        self.run_check()
+        self.assertFalse(self.is_down())
+
+    def test_device_taken_down_on_purpose_stays_down(self):
+        self.run_check()
+        self.put(os.path.join(self.net, "down.enp0s31f6"), "")   # admin downed it; we never bounced
+        for _ in range(3):
+            self.run_check()
+        self.assertTrue(self.is_down())
+
+    def test_host_moved_onto_a_bridge_is_never_touched(self):
+        self.run_check()                                         # eth NIC recorded as the uplink
+        self.nic("br0", physical=False)
+        self.lose_lease("enp0s31f6")                             # the NIC is now a bridge port, no IPv4
+        self.healthy("br0")                                      # the bridge carries address + default route
+        for _ in range(5):
+            self.run_check()
+        self.assertEqual(self.calls(), "")
+
+    def test_failed_address_query_is_not_a_lost_address(self):
+        self.run_check()
+        os.remove(os.path.join(self.net, "route"))
+        self.put(os.path.join(self.net, "addrfail"), "")         # `ip addr` itself errors
         for _ in range(4):
-            self.run_check(True)
-        self.assertNotIn("ip link", self.calls())
-
-    def test_bounces_that_do_not_help_escalate_to_a_network_service_restart(self):
-        self.lan(route="default via 10.0.0.1 dev eno1", answer=())
-        for _ in range(8):
-            self.run_check(True)
-        self.assertEqual(self.calls().count("ip link set dev eno1 down"), 3)
-        self.assertIn("systemctl restart systemd-networkd", self.calls())
+            self.run_check()
+        self.assertEqual(self.bounces(), 0)
 
     def test_wsl_skips_the_lan_check(self):
-        self.lan(route="", answer=())
+        self.run_check(wsl="1")
+        self.lose_lease("enp0s31f6")
         for _ in range(4):
-            subprocess.run(["/bin/bash", NETCHECK], capture_output=True, text=True, timeout=30,
-                           env=rdmods.child_env(self.tmp, self.bin, RD_NETCHECK_STATE=self.state,
-                                                RD_NETCHECK_WSL="1"))
-        self.assertNotIn("ip link", self.calls())
-        self.assertNotIn("networkd", self.calls())
+            self.run_check(wsl="1")
+        self.assertEqual(self.calls(), "")
 
     def test_units_run_every_2_min(self):
         t = read(os.path.join(SERVER, "rd-netcheck.timer"))
