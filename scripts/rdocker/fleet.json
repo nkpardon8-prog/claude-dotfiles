@@ -224,9 +224,9 @@
       "os": "linux",
       "wsl": false,
       "speed": 1.36,
-      "max_slots": 4,
-      "heavy_slots": 2,
-      "mem_gb": 15,
+      "max_slots": 6,
+      "heavy_slots": 3,
+      "mem_gb": 31,
       "name": "dell1",
       "roles": [
         "worker"
