@@ -2,6 +2,17 @@
 
 All notable changes to this Claude Code dotfiles repo. Most recent first.
 
+## 2026-12-18 - revert guard: a forward edit of another host's changed line is no longer a revert
+
+- False positive: the other Mac's 395764d4 changed one line of CLAUDE.md (`Rules version`); this Mac
+  moved that same line to a newer date, and check (b) saw "1 of 1 foreign lines deleted", quarantined
+  the file, restored it from HEAD (dropping an unrelated edit in it) and paused all sync.
+- Check (b) now exempts a forward edit, judged against the file before the foreign commit: the commit
+  replaced lines, the working copy deletes no more of its lines than it replaced, restores none of the
+  removed lines, and writes at least as many lines that never existed. Anything else is still refused.
+- REASONS.txt now says the WHOLE file was reset to HEAD, so other edits in it live only in the saved copy.
+- Proof: `scripts/hooks/test-sync-revert-guard.sh` T17-T20 (T17 failed on the old guard; 95/95 pass now).
+
 ## 2026-11-29 - dotfiles-sync: a lint refusing a half-finished edit no longer halts sync
 
 - Sync paused twice this week (11-25 and 11-28) because auto-sync staged a file mid-edit
