@@ -70,7 +70,9 @@ die() { echo "sync-revert-guard: $*" >&2; exit 2; }
 git rev-parse --verify --quiet HEAD >/dev/null; head_rc=$?
 case "$head_rc" in
   0) ;;
-  1) git symbolic-ref -q HEAD >/dev/null || die "cannot read HEAD"; exit 0 ;;   # unborn branch: nothing to revert
+  1) head_ref=$(git symbolic-ref -q HEAD) || die "cannot read HEAD"
+     git show-ref --verify --quiet "$head_ref" && die "HEAD did not resolve although $head_ref exists"
+     exit 0 ;;   # confirmed unborn branch: nothing to revert
   *) die "git rev-parse HEAD failed ($head_rc)" ;;
 esac
 
