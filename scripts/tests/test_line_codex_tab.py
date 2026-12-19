@@ -101,8 +101,25 @@ class Sanitizing(Base):
     def test_control_chars_stripped_newline_tab_kept_by_clean(self):
         self.assertEqual(self.m.clean("a\x1b[31mb\x00c\x07\nd\te\x7f"), "a[31mbc\nd\te")
 
-    def test_cap(self):
-        self.assertEqual(len(self.m.clean("x" * 9000)), 4000)
+    def text_for_typed_length(self, n, sender="orch"):
+        return "x" * (n - len(self.m.build_body("", sender, single_line=True)))
+
+    def test_message_at_the_typed_limit_is_delivered(self):
+        t = self.codex_target()
+        text = self.text_for_typed_length(self.m.TYPED_LIMIT)
+        self.assertEqual(self.m.deliver(t, text, "orch"), 0)
+        self.assertEqual(self.last(), "delivered")
+        self.assertEqual(len(self.tab.submitted[0].replace("\n", " / ", 1)), self.m.TYPED_LIMIT)
+
+    def test_message_one_over_the_typed_limit_is_refused_before_anything_is_typed(self):
+        for target in (self.codex_target(), self.claude_target()):
+            text = self.text_for_typed_length(self.m.TYPED_LIMIT + 1)
+            self.assertEqual(self.m.deliver(target, text, "orch"), 1)
+            self.assertEqual(self.last(), "failed")
+            self.assertEqual(self.typed, [])
+        said = " ".join(self.out)
+        self.assertIn("nothing was typed", said)
+        self.assertIn(str(len(text) - 1), said)          # the longest text this sender may send
 
     def test_header_says_data_not_approval(self):
         body = self.m.build_body("hello", "orchestrator", single_line=False)
@@ -371,12 +388,12 @@ class TerminalDelivery(Base):
     def test_long_wrapped_message_is_delivered(self):
         t = self.codex_target()
         self.tab.wrap = 60
-        self.m.deliver(t, "word " * 700, "orch")
+        self.m.deliver(t, "word " * 125, "orch")
         self.assertEqual(self.last(), "delivered")
         self.assertEqual(len(self.tab.submitted), 1)
         t = self.claude_target()
         self.tab.wrap = 60
-        self.m.deliver(t, "word " * 700, "orch")
+        self.m.deliver(t, "word " * 125, "orch")
         self.assertEqual(self.last(), "delivered")
 
     def test_working_target_with_no_id_on_screen_is_not_delivered(self):
@@ -828,6 +845,13 @@ class NameResolutionAndRemote(Base):
     def claude_window(self, name, pid=200, **kw):
         self.procs[pid] = (1, "ttys004", "Tue Dec  1 16:45:13 2026", "claude")
         self.dir.rows.append(row(name, pid, **kw))
+
+    def test_a_too_long_message_is_refused_before_any_other_mac_is_asked(self):
+        os.environ["FAKE_SSH_HAS"] = "first-mac"
+        self.assertEqual(self.m.cmd_send("far-window", "x" * self.m.TYPED_LIMIT, "o", False), 1)
+        self.assertEqual(self.last(), "failed")
+        self.assertEqual(self.fake.calls(), [])
+        self.assertEqual(self.delivered_to, [])
 
     def test_an_alias_this_mac_cannot_resolve_is_skipped_silently_after_the_first_failure(self):
         os.environ["FAKE_SSH_NORESOLVE"] = "second-mac"
