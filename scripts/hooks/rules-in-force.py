@@ -72,6 +72,8 @@ FETCH_EVERY_PROMPT = 600   # seconds between background fetches on prompts, per 
 FETCH_SYNC_MAX = 8         # a blocking fetch never takes longer than this
 FETCH_BG_MAX = 60          # a background fetch is killed after this
 STATE_TTL_DAYS = 14
+QUIET_SECS = 600           # a reply after this much quiet opens with the local time
+TRANSCRIPT_TAIL = 2_000_000   # bytes of the transcript's end searched for the last reply
 NO_CLAUDE_MD_AGENTS = {"Explore", "Plan"}
 _DEADLINE = time.monotonic() + 4.0
 
@@ -597,6 +599,8 @@ def main() -> int:
             drift = settings_drift()
             if drift:
                 tail = f"{drift}\n{tail}"
+        elif data.get("transcript_path"):
+            tail = time_note(str(data["transcript_path"]))
         out = render(notes, tail, sid)       # spills happen BEFORE the baseline is saved
         save_state(sid, state)
         refresh_codex(g)
