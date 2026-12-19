@@ -15,8 +15,8 @@ WIDTH_FILE="$HOME/.claude/desk-$HOST.width"
 SHOT_W="${DESK_WIDTH:-1600}"
 
 enc() { python3 -c 'import sys,urllib.parse;print(urllib.parse.quote(sys.argv[1],safe=""))' "$1"; }
-get() {  # get <path?query> -> body on stdout; fails loudly when the desktop helper is not running
-  ssh -T -o BatchMode=yes -o ConnectTimeout=10 "$ALIAS" "curl.exe -sS -f --max-time 30 \"http://127.0.0.1:8765$1\"" \
+get() {  # get <path?query> [max seconds] -> body on stdout; fails loudly when the desktop helper is not running
+  ssh -T -o BatchMode=yes -o ConnectTimeout=10 "$ALIAS" "curl.exe -sS -f --max-time ${2:-30} \"http://127.0.0.1:8765$1\"" \
     || { echo "desk: desktop helper on $HOST did not answer (is the user signed in? schtasks /run /tn devtools-desktop)" >&2; exit 1; }
 }
 sw() { [ -f "$WIDTH_FILE" ] || { echo "desk: take a 'desk shot' first (coordinates come from it)" >&2; exit 2; }; cat "$WIDTH_FILE"; }
@@ -30,7 +30,7 @@ case "${1:-}" in
   click)  get "/click?x=$2&y=$3&sw=$(sw)&button=$([ "${4:-}" = right ] && echo right || echo left)&double=$([ "${4:-}" = double ] && echo 1 || echo 0)" ;;
   move)   get "/move?x=$2&y=$3&sw=$(sw)" ;;
   scroll) get "/scroll?x=$2&y=$3&sw=$(sw)&delta=$4" ;;
-  type)   get "/type?text=$(enc "$2")" ;;
+  type)   get "/type?text=$(enc "$2")" $((30 + ${#2} / 20)) ;;  # Windows types about 35 characters a second (measured in Notepad)
   key)    get "/key?keys=$(enc "$2")" ;;
   ping)   get "/ping" ;;
   install)

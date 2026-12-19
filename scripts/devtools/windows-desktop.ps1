@@ -67,7 +67,8 @@ while ($true) {
       '/click'  { Send-Mouse $X $Y $q['button'] ($q['double'] -eq '1') }
       '/move'   { [DeskNative]::SetCursorPos($X, $Y) | Out-Null }
       '/scroll' { [DeskNative]::SetCursorPos($X, $Y) | Out-Null
-                  [DeskNative]::mouse_event(0x0800, 0, 0, 120 * [int]$q['delta'], [UIntPtr]::Zero) }
+                  $n = [int]$q['delta']  # one wheel event per notch: Notepad turns one big delta into a single step
+                  if ($n -ne 0) { foreach ($i in 1..[math]::Abs($n)) { [DeskNative]::mouse_event(0x0800, 0, 0, 120 * [math]::Sign($n), [UIntPtr]::Zero); Start-Sleep -Milliseconds 15 } } }
       '/type'   { [System.Windows.Forms.SendKeys]::SendWait(($q['text'] -replace '([+^%~(){}\[\]])', '{$1}')) }
       '/key'    { [System.Windows.Forms.SendKeys]::SendWait($q['keys']) }
       default   { $text = 'unknown path' }
