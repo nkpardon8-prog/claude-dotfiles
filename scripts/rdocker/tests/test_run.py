@@ -337,6 +337,20 @@ class RunTest(RunBase):
         self.assertEqual(rd_run.deps_dirs(top, "server", ["npm", "--prefix=../client", "--prefix", "/etc"]),
                          ["server", "client"])
 
+    def test_root_command_installs_git_tracked_subprojects(self):
+        # a repo-root command can load a subproject the laptop never installed (dentall
+        # run-guard-tier needs-install runs client/ guards): tracked lockfile dirs are kept too
+        top = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, top, True)
+        for d in ("client", "server", "admin-client", "ref-copy"):
+            os.makedirs(os.path.join(top, d))
+            wfile(os.path.join(top, d, "package-lock.json"), "{}")
+        os.makedirs(os.path.join(top, "server", "node_modules"))
+        subprocess.run(["git", "init", "-q", top], check=True)
+        subprocess.run(["git", "-C", top, "add", "client", "server", "admin-client"], check=True)
+        self.assertEqual(rd_run.deps_dirs(top, "", ["node", "scripts/x.mjs"]),
+                         ["admin-client", "client", "server"])
+
     def test_overlay_and_deleted(self):
         self.dirty()
         cfg = dict(rd_common.DEFAULTS)

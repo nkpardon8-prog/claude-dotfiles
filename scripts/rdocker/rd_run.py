@@ -856,23 +856,35 @@ def has_lock(d):
     return any(os.path.isfile(os.path.join(d, n)) for n in ("package-lock.json", "npm-shrinkwrap.json", rd_pnpm.LOCK))
 
 
+def tracked_lock_dirs(top):
+    """First-level dirs whose lockfile git tracks (empty when top is not a git checkout)."""
+    names = ("package-lock.json", "npm-shrinkwrap.json", rd_pnpm.LOCK)
+    r = subprocess.run(["git", "-C", top, "ls-files", "--"] + ["*/" + n for n in names],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        return set()
+    return {f.split("/")[0] for f in r.stdout.splitlines() if f.count("/") == 1}
+
+
 def deps_dirs(top, relcwd, argv):
     """Lockfile dirs the runner keeps installed: the nearest lockfile dir at or above relcwd and any
     `--prefix X` in argv (relative to cwd). Not the repo root by default: a monorepo root's lockfile
     can be out of sync (npm ci refuses) and the command never loads its packages (2026-10-15)."""
     out = []
     if not relcwd:
-        # a repo-root command (`release:rehearse:migrations` -> a node script) can load a subproject's
-        # packages without naming it: keep every first-level subdir that has a lockfile AND is
-        # installed on the laptop (node_modules there = this checkout uses it) - dso-ui-ref, 2026-10-15
+        # a repo-root command (`release:rehearse:migrations`, `run-guard-tier.mjs`) can load a
+        # subproject's packages without naming it: keep every first-level subdir with a lockfile that
+        # git tracks, or that is installed on the laptop. An untracked lockfile dir with no node_modules
+        # (a reference copy like dso-ui-ref, 2026-10-15) is skipped: npm ci there can fail the run.
+        tracked = tracked_lock_dirs(top)
         try:
             subs = sorted(os.listdir(top))
         except OSError:
             subs = []
         for d in subs:
             p = os.path.join(top, d)
-            if not d.startswith(".") and d != "node_modules" and not os.path.islink(p) \
-                    and has_lock(p) and os.path.isdir(os.path.join(p, "node_modules")):
+            if not d.startswith(".") and d != "node_modules" and not os.path.islink(p) and has_lock(p) \
+                    and (d in tracked or os.path.isdir(os.path.join(p, "node_modules"))):
                 out.append(d)
     parts = relcwd.split("/") if relcwd else []
     for i in range(len(parts), -1, -1):
