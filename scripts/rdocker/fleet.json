@@ -21,7 +21,7 @@
       "max_slots": 3,
       "heavy_slots": 1,
       "mem_gb": 8.5,
-      "enabled": true,
+      "enabled": false,
       "classes": [
         "light",
         "normal",
