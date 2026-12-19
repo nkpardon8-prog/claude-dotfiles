@@ -18,6 +18,7 @@
 #                        commit (last 14 days, max 20 commits) added and HEAD still has. Text files
 #                        under 2 MB only; lines are compared trimmed, and trivial ones (`fi`, `}`,
 #                        under 6 characters or no letter/digit) are ignored.
+#                        Exempt: a forward edit of lines that commit REPLACED (is_forward_edit).
 # MEASURED (2026-11-17, replaying all 109 commits the Air made in the 12 days to 11-16 through this
 # guard with the Air's own reflog): "refuse if ANY such line is deleted" also refused 4 ordinary doc
 # rewrites (commands/docker.md x3, commands/load-creds.md) - a halt every ~3 days. They removed 8-18%
@@ -166,6 +167,7 @@ refuse() {
         printf '%s\n' "REVERTED: $sha  ($(git log -1 --format='%ad %s' --date=iso "$sha" 2>/dev/null | cut -c1-140))"
         printf '%s\n' "HOST:     $SRG_HOST   at $(date '+%Y-%m-%d %H:%M:%S')"
         printf '%s\n' "SAVED:    $QDIR/$f   (this is the working copy that was refused)"
+        printf '%s\n' "RESTORED: the WHOLE file was reset to HEAD, so any other edit you made in it is only in SAVED"
         printf '%s\n' "If this revert was INTENDED, put it back and allow it once:"
         printf '%s\n' "  echo '$f' >> ${SRG_ALLOW_FILE:-~/.claude/.dotfiles-sync-allow-revert}"
         printf '%s\n' "  cp '$QDIR/$f' '$PWD/$f'"

@@ -260,6 +260,8 @@ perl -pi -e 's/^Rules version: 2026-12-11\./Rules version: 2026-12-04./' "$A/r2.
 echo "A new rule added on host-a in the same file." >> "$A/r2.md"
 chk "sync succeeds" "$(sync host-a)" "0"
 chk "r2.md refused (not committed, restored)" "$(committed r2.md):$(clean_vs_head r2.md):$(kind)" "0:yes:revert"
+chk "REASONS.txt says the whole file was restored" \
+    "$(grep -c 'RESTORED: the WHOLE file' "$(find "$QA" -path '*/r2.md' -exec dirname {} \; | head -1)/REASONS.txt")" "1"
 
 echo "== T19 multi-line change from B fully reverted is still refused =="
 reset_a; pull host-b
