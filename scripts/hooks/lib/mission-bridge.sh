@@ -2923,6 +2923,20 @@ _mission_timing_stream() {
   }
 }
 
+# mission_is_mission_run <sid> <root> -> rc 0 if the MISSION file belongs to a real /mission run, rc 1 if it is
+# only a /pre-compact continuity seed (prose PLAN, `[c#N]` log lines) that mission_create wrote for a window
+# that never ran /mission. Evidence lives in the file, never the transcript: (a) PLAN line 1 is the
+# `MISSION MODE:` token only the /mission skill writes (every mission since the token existed), or (b) the
+# log holds a `[mission]` record other than the MISSION-START / WORK-START that mission_create itself writes
+# (older missions whose PLAN predates the token). Errs toward "real": a seed with a stray record is policed.
+mission_is_mission_run() {
+  _mir_sid=$(_mission_sanitize_sid "$1"); _mir_root="$2"
+  _mir_f="$_mir_root/MISSION.$_mir_sid.md"
+  mission_read_zone "$_mir_f" PLAN 2>/dev/null | grep -vE '^[[:space:]]*$' | head -1 | grep -q '^MISSION MODE:' && return 0
+  _mission_timing_stream "$_mir_sid" "$_mir_root" \
+    | awk -F'\t' '$2 ~ /^\[mission\] / && $2 !~ /^\[mission\] (MISSION-START|WORK-START)( |$)/ {found=1; exit} END {exit !found}'
+}
+
 # mission_timing_compute <sid> <root> -> prints "stretch active wall idle" (numbers OR literal ?).
 # ALL internals _mtc_-prefixed: this lib shares the global namespace with mission_log_append /
 # mission_render_banner / mission_create (bare f/sid/root) — bare names here would clobber them.

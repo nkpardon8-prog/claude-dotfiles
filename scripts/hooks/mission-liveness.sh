@@ -137,6 +137,10 @@ fi
 MPATH=$(mission_resolve_path "$SID" "$ROOT" 2>/dev/null)
 [ -n "$MPATH" ] && [ -f "$MPATH" ] || { ml_log "sid=$SID no-mission action=silent"; exit 0; }
 
+# mission-write.sh arms on ANY bridge write, including the notes-only file /pre-compact seeds at chain link 2+
+# for a window that never ran /mission. Only a real /mission run is policed.
+mission_is_mission_run "$SID" "$ROOT" || { ml_log "sid=$SID not-a-mission action=silent"; exit 0; }
+
 # ── 5. WAS A WAKE BOOKED? (observe the act in the transcript) ────────────────────────────────────
 # The docs warn transcript_path MAY LAG. If we cannot positively establish that the just-ended turn
 # is present and complete, we exit silent - never block on absent evidence. Measured lag on this

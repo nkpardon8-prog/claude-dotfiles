@@ -108,12 +108,12 @@ run_hook() {  # run_hook <sid> <prompt_id> <transcript> -> sets RC / OUT
 # The PART-START is the proto=2 shape (rework plan 5.6): the root is a real git repo and the part
 # builds in its own linked worktree. A legacy `PART-START part=1 name=x` is REFUSED after the rework,
 # so the old fixture silently banked nothing; assert the line landed so that can never recur.
-mk_live_mission() {  # mk_live_mission <sid> <root>
+mk_live_mission() {  # mk_live_mission <sid> <root> [plan]
   ( cd "$2" && git init -q && git config user.email t@t && git config user.name t \
     && printf 'v1\n' > code.txt && git add code.txt && git commit -qm init ) >/dev/null 2>&1
   _lw="$2-wt"; git -C "$2" worktree add -q -b "p1-$(basename "$2")" "$_lw" >/dev/null 2>&1
   _lb=$(git -C "$_lw" rev-parse HEAD 2>/dev/null | cut -c1-12)
-  bash "$MWSH" create "$1" "$2" "MISSION MODE: build — liveness harness" >/dev/null 2>&1
+  bash "$MWSH" create "$1" "$2" "${3:-MISSION MODE: build — liveness harness}" >/dev/null 2>&1
   _lo=$(bash "$MWSH" log "$1" "$2" "[mission] PART-START part=1 name=x proto=2 worktree=$_lw base=$_lb needs=none" "m1-part-start" 2>&1)
   case "$_lo" in *"log ok"*) : ;; *) fail "fixture: proto=2 PART-START banks" "$_lo" ;; esac
 }
@@ -400,6 +400,34 @@ if [ -f "$ROOT/uninstall-auto-compact.sh" ]; then
   fi
 else
   pass "uninstall-auto-compact.sh absent — nothing to coexist with"
+fi
+
+# === 20 — A /pre-compact-seeded MISSION file is NOT a mission. /pre-compact creates one at chain link 2+
+# for a window that never ran /mission (prose seed, `[c#N]` log lines), and mission-write.sh arms on
+# that write. Measured: such windows got naked-yield pushback on every turn end.
+SID="$UNIQ-seeded"; R=$(fresh_root seeded)
+bash "$MWSH" create "$SID" "$R" "Fold the practices into the files agents already read." >/dev/null 2>&1
+bash "$MWSH" log "$SID" "$R" "[c#2] /plan from the brief, then /implement" "seq-2" >/dev/null 2>&1
+arm "$SID" "$R"
+T="$R/t.jsonl"; mk_transcript "$T" without "$SID"
+run_hook "$SID" "p1" "$T"
+if [ "$RC" = "0" ] && [ -z "$OUT" ] && grep -q "sid=$SID not-a-mission action=silent" "$ML_LOG_UNDER_TEST"; then
+  pass "pre-compact-seeded MISSION file (no MISSION MODE plan, no mission log lines) => silent, logged not-a-mission"
+else
+  fail "seeded file must not be policed" "rc=$RC out=$(printf '%s' "$OUT" | head -c 200)"
+fi
+
+# === 21 — NEGATIVE CONTROL for #20, and the older-mission guarantee: a mission whose PLAN predates the
+# `MISSION MODE:` line but whose log carries /mission's own records is still a real mission and blocks.
+SID="$UNIQ-oldreal"; R=$(fresh_root oldreal)
+mk_live_mission "$SID" "$R" "Patient forms redesign, phases P0 to P6 (written before the MISSION MODE line existed)."
+arm "$SID" "$R"
+T="$R/t.jsonl"; mk_transcript "$T" without "$SID"
+run_hook "$SID" "p1" "$T"
+if [ "$RC" = "2" ] && printf '%s' "$OUT" | grep -q 'NAKED YIELD BLOCKED'; then
+  pass "tokenless PLAN but /mission log records present (older real mission) => still blocks"
+else
+  fail "older real mission must still be policed" "rc=$RC out=$(printf '%s' "$OUT" | head -c 200)"
 fi
 
 printf '\nPASS: %d  FAIL: %d\n' "$PASS" "$FAIL"
