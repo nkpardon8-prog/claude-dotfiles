@@ -1,5 +1,5 @@
 ---
-description: Self-healing chrome-devtools connector. Ensures a debug Chrome (with the user's real profile + tabs) is running on port 9222, kills stale MCP processes, scrubs corrupt npx installs, and prompts /mcp reconnect. Use when chrome-devtools tool calls hang, error, stop responding, or when you just want devtools to connect to the user's existing tabs.
+description: Self-healing chrome-devtools connector. Ensures a debug Chrome (with the user's real profile + tabs) is running on port 9222, kills stale MCP processes, scrubs corrupt npx installs, and prompts /mcp reconnect. Also switches which machine runs the browser (this Mac, Windows, Mac or Linux host) via scripts/devtools/devtools-host. Use when chrome-devtools tool calls hang, error, stop responding, or when you just want devtools to connect to the user's existing tabs.
 ---
 
 # DevTools Connect (self-healing, real-profile)
