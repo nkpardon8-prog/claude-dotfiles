@@ -226,5 +226,21 @@ o3=$(run session-start k7m "$c" ',"source":"compact"')
 [ "$(git -C "$c" rev-parse HEAD)" = "$h" ] && ok "14 subagent, worker compact, main compact: not touched" || bad "14 subagent/compact not touched" "$o$o2$o3"
 hasnt "14 subagent: no main-folder line" "$o$o2$o3" "Main folder"
 
+# 15. time note: a prompt after more than 10 quiet minutes (or before any reply) is told the local time
+iso() { python3 -c "import datetime,sys; print((datetime.datetime.now(datetime.timezone.utc)-datetime.timedelta(seconds=int(sys.argv[1]))).strftime('%Y-%m-%dT%H:%M:%S.000Z'))" "$1"; }
+tr_file() { printf '{"type":"user","timestamp":"%s"}\n{"type":"assistant","timestamp":"%s"}\n{"type":"user","timestamp":"%s"}\n' "$(iso $(($2+60)))" "$(iso "$2")" "$(iso 0)" > "$1"; }
+run session-start t1 "$T/clone" >/dev/null
+tr_file "$T/tr-old.jsonl" 1500; o=$(run prompt t1 "$T/clone" ",\"transcript_path\":\"$T/tr-old.jsonl\"")
+has   "15 quiet 25 min: time note" "$o" "Local time is "
+has   "15 quiet 25 min: says to start the reply with it" "$o" "start your reply with it"
+tr_file "$T/tr-new.jsonl" 120; o=$(run prompt t1 "$T/clone" ",\"transcript_path\":\"$T/tr-new.jsonl\"")
+[ -z "$o" ] && ok "15 quiet 2 min: silent" || bad "15 quiet 2 min: silent" "$o"
+printf '{"type":"user","timestamp":"%s"}\n' "$(iso 0)" > "$T/tr-first.jsonl"; o=$(run prompt t1 "$T/clone" ",\"transcript_path\":\"$T/tr-first.jsonl\"")
+has   "15 no reply yet: time note" "$o" "Local time is "
+o=$(run prompt t1 "$T/clone" ",\"transcript_path\":\"$T/missing.jsonl\"")
+[ -z "$o" ] && ok "15 unreadable transcript: silent" || bad "15 unreadable transcript: silent" "$o"
+o=$(run prompt t1 "$T/clone")
+[ -z "$o" ] && ok "15 no transcript path: silent" || bad "15 no transcript path: silent" "$o"
+
 echo "pass=$PASS fail=$FAIL"
 [ "$FAIL" -eq 0 ]
