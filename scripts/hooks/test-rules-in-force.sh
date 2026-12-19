@@ -242,5 +242,15 @@ o=$(run prompt t1 "$T/clone" ",\"transcript_path\":\"$T/missing.jsonl\"")
 o=$(run prompt t1 "$T/clone")
 [ -z "$o" ] && ok "15 no transcript path: silent" || bad "15 no transcript path: silent" "$o"
 
+# 16. a local branch named origin/dev must not shadow the real base branch
+for headref in set unset; do
+  c=$(kc "shadow-$headref"); git -C "$c" branch origin/dev HEAD 2>/dev/null
+  [ "$headref" = unset ] && git -C "$c" remote set-head origin -d >/dev/null
+  o=$(run session-start "sh-$headref" "$c")
+  has "16 shadow branch, origin/HEAD $headref: base rules still come from the remote" "$o" "kc v2"
+  has "16 shadow branch, origin/HEAD $headref: named origin/dev" "$o" "origin/dev"
+  hasnt "16 shadow branch, origin/HEAD $headref: no odd remote name" "$o" "remotes/origin"
+done
+
 echo "pass=$PASS fail=$FAIL"
 [ "$FAIL" -eq 0 ]
