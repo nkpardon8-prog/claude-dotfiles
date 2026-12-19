@@ -1,0 +1,11 @@
+{
+  "local": {
+    "os": "mac",
+    "note": "Chrome on this Mac, real profile on port 9222 (the /devtools Step 1 Chrome)"
+  },
+  "odlaptop": {
+    "os": "windows",
+    "ssh": "devtools-odlaptop",
+    "note": "OpenDentalDev1 Windows laptop, Windows-side Chrome with a clean agent profile"
+  }
+}
