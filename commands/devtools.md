@@ -17,7 +17,21 @@ The user's everyday Chrome runs from a **migrated profile** at `~/.chrome-debug-
 
 **Never steal the user's screen.** The user keeps working in other apps while an agent drives Chrome, so agents work in background tabs: `new_page` with `background: true`, and `select_page` without `bringToFront`. Clicks, typing, snapshots and screenshots all work on a background tab (the MCP emulates focus on every page). This is enforced, not just advised: the `PreToolUse` hook `scripts/hooks/devtools-no-focus-steal.py` rewrites those two params on every call, except in sessions that loaded `/macmini` or `/windows` (remote-desktop driving is out of its scope). One exception it can't catch: clicking a link that opens a new tab/popup — prefer `navigate_page` or `new_page {background:true}` with the link's URL.
 
-If you ever see `--autoConnect` or `127.0.0.1:9333` back in the MCP config (`~/.claude.json` `mcpServers.chrome-devtools` + `~/.claude/chrome-devtools-mcp-entry.json`), that's a regression — it must be `--browserUrl http://127.0.0.1:9222`.
+The MCP config (`~/.claude.json` `mcpServers.chrome-devtools` + `~/.claude/chrome-devtools-mcp-entry.json`) runs `/bin/bash ~/.claude-dotfiles/scripts/devtools/devtools-host mcp`; the launcher passes `--browserUrl http://127.0.0.1:9222`. If you ever see `--autoConnect` or `127.0.0.1:9333` back in it, that's a regression.
+
+## Devtools host: which machine runs the browser (switchable)
+
+The browser can run on this Mac or on another machine (Windows, Mac or Linux). The MCP config always starts `scripts/devtools/devtools-host mcp`, which reads the active host from `~/.claude/devtools-host` (per Mac; default `local`) and the machine list from `scripts/devtools/hosts.json`:
+- `local`: today's behaviour, the real-profile Chrome on this Mac (Steps 1-2 below).
+- a remote host: `ssh <alias>` runs the MCP **on that machine, beside its Chrome**, over stdio. Only short commands cross the network, so it is about 2x faster than pointing a local MCP at a remote Chrome (measured, `online docker/tmp/devtools-research/measured.md`). The remote Chrome uses a clean agent profile, debug port bound to its own 127.0.0.1, never exposed.
+
+Commands: `devtools-host list` | `devtools-host use <name>` (then `/mcp` -> chrome-devtools -> Reconnect; new chats pick it up on their own) | `devtools-host status`. A one-off override: `DEVTOOLS_HOST=<name>`.
+
+When the active host is remote, Steps 1, 1.5 and 2 of this skill apply to that host, not this Mac: `devtools-host status` starts its Chrome if needed, and a hung MCP is fixed by Reconnect. Two known gaps on a remote host: a screenshot `filePath` saves on the host (use inline screenshots), and `localhost` means the host, so hand it a URL it can reach.
+
+Adding a host:
+- **Windows:** in an admin PowerShell on it (Chrome Remote Desktop, user signed in), run `scripts/devtools/windows-setup.ps1 -PublicKey "<~/.ssh/devtools_host_ed25519.pub>"`. It installs Chrome and Node, adds the key, limits Windows OpenSSH to Tailscale (`100.64.0.0/10`), and registers the `devtools-chrome` logon task, so Chrome runs in the user's desktop session (a Chrome started straight from ssh would land in the hidden service session). Then add an ssh alias (`User` = the name the script prints, `IdentityFile ~/.ssh/devtools_host_ed25519`) and a `hosts.json` entry with `"os": "windows"`.
+- **Mac or Linux:** needs the dotfiles, Chrome and Node on it. `host-mcp.sh` starts Chrome with `~/.devtools-agent-profile` (headless on Linux without a display). Add an ssh alias and a `hosts.json` entry with `"os": "mac"` or `"linux"`.
 
 ## Step 1: Ensure the real-profile debug Chrome is up on 9222
 

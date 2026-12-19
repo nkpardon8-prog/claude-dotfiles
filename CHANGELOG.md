@@ -7,11 +7,17 @@ All notable changes to this Claude Code dotfiles repo. Most recent first.
 - False positive: the other Mac's 395764d4 changed one line of CLAUDE.md (`Rules version`); this Mac
   moved that same line to a newer date, and check (b) saw "1 of 1 foreign lines deleted", quarantined
   the file, restored it from HEAD (dropping an unrelated edit in it) and paused all sync.
-- Check (b) now exempts a forward edit, judged against the file before the foreign commit: the commit
-  replaced lines, the working copy deletes no more of its lines than it replaced, restores none of the
-  removed lines, and writes at least as many lines that never existed. Anything else is still refused.
-- REASONS.txt now says the WHOLE file was reset to HEAD, so other edits in it live only in the saved copy.
-- Proof: `scripts/hooks/test-sync-revert-guard.sh` T17-T20 (T17 failed on the old guard; 95/95 pass now).
+- Check (b) now has one narrow exemption: the other host's commit changed exactly one line of the
+  file, from one `Rules version: YYYY-MM-DD.` line to another; the working copy changes only that line
+  (rest byte-identical to HEAD); and the new date is a real date strictly later than HEAD's. Anything
+  else is refused as before. (A general "forward edit" rule was tried first; Codex Sol review bypassed
+  it with a restored duplicate line and a near-copy of the stale line, so it was dropped.)
+- The working-tree diff in check (b) now fails closed: a failing `git diff` stops the commit
+  instead of reading as "nothing deleted".
+- REASONS.txt now says, once the restore has succeeded, that the WHOLE file was reset to HEAD, so
+  other edits in it live only in the saved copy.
+- Proof: `scripts/hooks/test-sync-revert-guard.sh` T17-T25 (T17 failed on the original guard; T21-T25
+  failed on the general rule; 108/108 pass now).
 
 ## 2026-11-29 - dotfiles-sync: a lint refusing a half-finished edit no longer halts sync
 

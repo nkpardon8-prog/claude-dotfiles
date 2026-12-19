@@ -149,7 +149,7 @@ valid_date() { # valid_date YYYY-MM-DD: true only for a real calendar date (BSD 
     [ "$out" = "$d" ]
 }
 is_rules_version_bump() {
-    local sha="$1" path="$2" b_old b_new w_old w_new head_date new_date
+    local sha="$1" path="$2" b_old b_new w_old w_new head_date new_date l
     git show --format= --no-color --no-ext-diff --no-renames -U0 "$sha" -- "$path" > "$T/vb.commit" || return 1
     git diff --no-color --no-ext-diff -U0 HEAD -- "$path" > "$T/vb.work" || return 1
     one_line_change "$T/vb.commit" > "$T/vb.c" && one_line_change "$T/vb.work" > "$T/vb.w" || return 1
