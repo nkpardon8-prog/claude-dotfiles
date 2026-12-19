@@ -234,6 +234,47 @@ _cmt_ln=$(grep -n 'git commit -m "auto-sync:' "$REPO/scripts/dotfiles-sync.sh" |
 chk "unstage sits between git add -A and git commit" \
     "$([ "$_add_ln" -lt "$_rst_ln" ] && [ "$_rst_ln" -lt "$_cmt_ln" ] && echo yes)" "yes"
 
+echo "== T17 forward edit of B's one-line change (the 2026-12-18 CLAUDE.md false positive) =="
+# B's 395764d4 changed only the "Rules version" line; A then moved that same line to a newer date.
+# The working copy replaces B's line with content that never existed, so it is not a revert.
+reset_a; pull host-b
+perl -pi -e 's/^Rules version: 2026-12-04\./Rules version: 2026-12-11./' "$B/r1.md"
+chk "B's one-line commit pushed" "$(commit_push host-b "r1: rules version from host-b")" "ok"
+pull host-a
+perl -pi -e 's/^Rules version: 2026-12-11\./Rules version: 2026-12-18./' "$A/r1.md"
+echo "A new rule added on host-a in the same file." >> "$A/r1.md"
+chk "A's forward edit commits" "$(sync host-a):$(committed r1.md)" "0:1"
+chk "no pause marker" "$([ -f "$MA" ] && echo present || echo absent)" "absent"
+
+echo "== T18 real revert of B's one-line change (old line put back) is still refused =="
+reset_a; pull host-b
+perl -pi -e 's/^Rules version: 2026-12-04\./Rules version: 2026-12-11./' "$B/r2.md"
+chk "B's one-line commit pushed" "$(commit_push host-b "r2: rules version from host-b")" "ok"
+pull host-a
+perl -pi -e 's/^Rules version: 2026-12-11\./Rules version: 2026-12-04./' "$A/r2.md"
+echo "A new rule added on host-a in the same file." >> "$A/r2.md"
+chk "sync succeeds" "$(sync host-a)" "0"
+chk "r2.md refused (not committed, restored)" "$(committed r2.md):$(clean_vs_head r2.md):$(kind)" "0:yes:revert"
+
+echo "== T19 multi-line change from B fully reverted is still refused =="
+reset_a; pull host-b
+perl -pi -e 's/^Push only through the safe gate\./Push only through npm run safe-push on the pool./; s/^Never echo a secret value\./Never echo a secret value; name its env var./; s/^Review every change with Sol\./Review every change with Codex Sol at medium./' "$B/r3.md"
+chk "B's three-line commit pushed" "$(commit_push host-b "r3: three rules from host-b")" "ok"
+pull host-a
+base_rules > "$A/r3.md"; echo "A new rule added on host-a in the same file." >> "$A/r3.md"
+chk "sync succeeds" "$(sync host-a)" "0"
+chk "r3.md refused (not committed, restored)" "$(committed r3.md):$(clean_vs_head r3.md):$(kind)" "0:yes:revert"
+
+echo "== T20 forward edit of B's changed line that also drops B's ADDED lines is still refused =="
+reset_a; pull host-b
+perl -pi -e 's/^Rules version: 2026-12-04\./Rules version: 2026-12-11./; s/^(Review every change with Sol\.)/$1\nRun the update harness before every release.\nRecord each dev push in the push queue file./' "$B/r4.md"
+chk "B's commit pushed" "$(commit_push host-b "r4: version and two new rules from host-b")" "ok"
+pull host-a
+base_rules | sed 's/^Rules version: 2026-12-04\./Rules version: 2026-12-18./' > "$A/r4.md"
+chk "sync succeeds" "$(sync host-a)" "0"
+chk "r4.md refused (not committed, restored)" "$(committed r4.md):$(clean_vs_head r4.md):$(kind)" "0:yes:revert"
+reset_a
+
 echo "== T12 a pre-commit lint refuses a half-finished edit: hold and retry, pause only if it persists =="
 # Incident shape: auto-sync staged commands/plan.md mid-edit, lint-skill-contract refused it,
 # the author fixed it a minute later, and sync stayed paused until a human removed the marker.
