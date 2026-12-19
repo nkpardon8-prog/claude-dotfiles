@@ -11,6 +11,7 @@ HOSTS="$HERE/hosts.json"
 ACTIVE_FILE="$HOME/.claude/devtools-host"
 SSH_OPTS=(-T -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=4)
 MCP_ARGS="--browserUrl http://127.0.0.1:9222 --experimentalVision"
+WIN_ENSURE="powershell -NoProfile -ExecutionPolicy Bypass -File C:\\devtools\\ensure-chrome.ps1"
 
 active_host() { printf '%s' "${DEVTOOLS_HOST:-$(cat "$ACTIVE_FILE" 2>/dev/null || echo local)}"; }
 
@@ -26,7 +27,7 @@ PY
 
 remote_command() {  # the command run on the host; ends by exec'ing the MCP on stdio
   case "$1" in
-    windows) echo "powershell -NoProfile -ExecutionPolicy Bypass -File C:\\devtools\\ensure-chrome.ps1 && npx.cmd -y chrome-devtools-mcp@latest $MCP_ARGS" ;;
+    windows) echo "cmd /c \"$WIN_ENSURE && npx.cmd -y chrome-devtools-mcp@latest $MCP_ARGS\"" ;;  # cmd /c: works under either OpenSSH default shell
     mac|linux) echo "bash -lc 'exec ~/.claude-dotfiles/scripts/devtools/host-mcp.sh'" ;;
     *) echo "devtools-host: unsupported os '$1'" >&2; return 1 ;;
   esac
@@ -50,7 +51,7 @@ status() {
   if [ -z "$ssh_alias" ]; then
     curl -s --max-time 4 http://127.0.0.1:9222/json/version | grep -q webSocketDebuggerUrl && echo "chrome: up" || echo "chrome: DOWN (run /devtools)"
   elif [ "$(host_field "$host" os)" = windows ]; then
-    ssh "${SSH_OPTS[@]}" "$ssh_alias" "powershell -NoProfile -ExecutionPolicy Bypass -File C:\\devtools\\ensure-chrome.ps1 && echo chrome: up" || echo "chrome: DOWN or host unreachable"
+    ssh "${SSH_OPTS[@]}" "$ssh_alias" "cmd /c \"$WIN_ENSURE && echo chrome: up\"" || echo "chrome: DOWN or host unreachable"
   else
     ssh "${SSH_OPTS[@]}" "$ssh_alias" "bash -lc '~/.claude-dotfiles/scripts/devtools/host-mcp.sh --check'" || echo "chrome: DOWN or host unreachable"
   fi

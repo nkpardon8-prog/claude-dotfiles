@@ -27,10 +27,12 @@ The browser can run on this Mac or on another machine (Windows, Mac or Linux). T
 
 Commands: `devtools-host list` | `devtools-host use <name>` (then `/mcp` -> chrome-devtools -> Reconnect; new chats pick it up on their own) | `devtools-host status`. A one-off override: `DEVTOOLS_HOST=<name>`.
 
+Keep `local` for `/windows`, `/macmini` (they drive Chrome Remote Desktop tabs in this Mac's Chrome) and for jobs that need the owner's signed-in accounts. A remote host runs the newest chrome-devtools-mcp, whose tools take a `pageId` on every call: open your own tab with `new_page` and pass its id. A host that is also an rrun pool worker is slow while it runs jobs (measured 2026-12-18: odlaptop 28.5 s vs local 4.6 s for the same six steps, laptop CPU 93%).
+
 When the active host is remote, Steps 1, 1.5 and 2 of this skill apply to that host, not this Mac: `devtools-host status` starts its Chrome if needed, and a hung MCP is fixed by Reconnect. Two known gaps on a remote host: a screenshot `filePath` saves on the host (use inline screenshots), and `localhost` means the host, so hand it a URL it can reach.
 
 Adding a host:
-- **Windows:** in an admin PowerShell on it (Chrome Remote Desktop, user signed in), run `scripts/devtools/windows-setup.ps1 -PublicKey "<~/.ssh/devtools_host_ed25519.pub>"`. It installs Chrome and Node, adds the key, limits Windows OpenSSH to Tailscale (`100.64.0.0/10`), and registers the `devtools-chrome` logon task, so Chrome runs in the user's desktop session (a Chrome started straight from ssh would land in the hidden service session). Then add an ssh alias (`User` = the name the script prints, `IdentityFile ~/.ssh/devtools_host_ed25519`) and a `hosts.json` entry with `"os": "windows"`.
+- **Windows:** in an admin PowerShell on it (Chrome Remote Desktop, user signed in), run `scripts/devtools/windows-setup.ps1 -PublicKey "<~/.ssh/devtools_host_ed25519.pub>"`. It installs Chrome and Node, adds the key, limits Windows OpenSSH to Tailscale (`100.64.0.0/10`), and registers the `devtools-chrome` logon task, so Chrome runs in the user's desktop session (a Chrome started straight from ssh would land in the hidden service session). Then add an ssh alias in `~/.ssh/config.d/devtools` (`User` = the name the script prints, `IdentityFile ~/.ssh/devtools_host_ed25519`) and a `hosts.json` entry with `"os": "windows"`.
 - **Mac or Linux:** needs the dotfiles, Chrome and Node on it. `host-mcp.sh` starts Chrome with `~/.devtools-agent-profile` (headless on Linux without a display). Add an ssh alias and a `hosts.json` entry with `"os": "mac"` or `"linux"`.
 
 ## Step 1: Ensure the real-profile debug Chrome is up on 9222
