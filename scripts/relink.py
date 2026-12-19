@@ -247,11 +247,17 @@ def screen_text(w):
         return ""
 
 
+def disconnect_menu_showing(screen):
+    """True when the Remote Control menu is on screen. Claude Code has printed its footer hint both as
+    "Enter to select" and "enter to select", so the footer is matched without case."""
+    return "Disconnect this session" in screen and "enter to select" in screen.lower()
+
+
 def pick_disconnect(w):
     """`/remote-control` on a connected window sometimes opens a menu (Disconnect this session / Show QR
     code / Continue, cursor on Continue) instead of disconnecting. Choose Disconnect - but ONLY when the
     menu is verifiably on screen: Up arrows at a normal prompt would recall and resend an old message."""
-    if "Disconnect this session" not in screen_text(w) or "Enter to select" not in screen_text(w):
+    if not disconnect_menu_showing(screen_text(w)):
         return False
     if w["panel"]:
         p = subprocess.run([runpane_bin(), "panels", "input", "--panel", w["panel"], "--keys", "up,up,enter", "--yes"],

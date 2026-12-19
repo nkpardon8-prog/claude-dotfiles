@@ -103,5 +103,11 @@ with tempfile.TemporaryDirectory() as t:
     check("a record with trailing junk still lists its window", names == ["teams-tab"])
     check("a record that cannot be read at all is reported, not dropped silently", "2.json" in err.getvalue())
 
+    menu = "  Disconnect this session\n  Show QR code\n> Continue\n\n ↑/↓ to navigate · enter to select · esc to close"
+    check("the Remote Control menu is recognized with its real footer", m.disconnect_menu_showing(menu))
+    check("a capitalized footer still counts", m.disconnect_menu_showing(menu.replace("enter to", "Enter to")))
+    check("a normal prompt is not the menu", not m.disconnect_menu_showing("> \n  ? for shortcuts"))
+    check("the option quoted in chat is not the menu", not m.disconnect_menu_showing("it said Disconnect this session"))
+
 print(f"\n{'all passed' if not fails else f'{fails} FAILED'}")
 sys.exit(1 if fails else 0)

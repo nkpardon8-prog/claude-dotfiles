@@ -19,9 +19,9 @@ When there is an opportunity to use a spine or harness, use it; if one should ex
   over anything you loaded earlier.
 
 ## Working with the user
-- **Time first.** Begin your FIRST reply of a session, and any reply after a gap of more than 10 minutes,
-  with the current local time on its own first line as `h:mm AM/PM`, from `date "+%-I:%M %p"`. Never
-  guess or reuse an earlier time.
+- **Time first.** A hook note gives the local time on a session's first prompt and after more than 10
+  quiet minutes: start that reply with the time on its own first line. No note, no time line; never
+  guess one or run `date` for it.
 - **Reply style.** Structured and jargon-free, roughly 250 words unless the user asks for more or the
   content needs it. Before each batch of tool actions, say in 1-2 sentences what you are about to do and
   why. Hyphens, never em dashes. No emojis.
