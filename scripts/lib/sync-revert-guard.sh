@@ -123,6 +123,30 @@ diff_lines() {
         }'
 }
 
+# is_forward_edit <sha> <path> <n>: true only when the working copy moved a foreign commit's
+# REPLACED lines forward instead of back. INCIDENT (2026-12-18): another Mac's 395764d4 changed one
+# line of CLAUDE.md ("Rules version: ..."); this Mac moved that line to a newer date, and (b) saw
+# 1 of 1 foreign lines deleted. A stale copy restores the lines from BEFORE the commit; a forward
+# edit writes lines that never existed. All must hold, else it is treated as a revert:
+#   - the commit replaced lines (removed >= 1 significant line) and the working copy deletes no
+#     more of its lines than it replaced, so dropping lines it purely ADDED is still refused;
+#   - the working copy adds back none of the lines the commit removed;
+#   - the working copy adds at least <n> lines absent from the file before that commit.
+# Reads $T/wadded (the working copy's net-added lines vs HEAD). Any git failure -> not exempt.
+is_forward_edit() {
+    local sha="$1" path="$2" n="$3" r back novel
+    git show --format= --no-color --no-ext-diff --no-renames -U0 "$sha" -- "$path" \
+        | diff_lines | awk -F'\t' '$1 == "-" { print substr($0, 3) }' | sort -u > "$T/removed" || return 1
+    r=$(wc -l < "$T/removed" | tr -d ' ')
+    [ "${r:-0}" -gt 0 ] && [ "$n" -le "$r" ] && [ -s "$T/wadded" ] || return 1
+    back=$(grep -cxF -f "$T/removed" "$T/wadded")
+    [ "${back:-1}" -eq 0 ] || return 1
+    git cat-file -p "$sha^:$path" 2>/dev/null | awk '{ k = $0; gsub(/^[ \t]+|[ \t\r]+$/, "", k)
+        if (length(k) >= 6 && k ~ /[[:alnum:]]/) print k }' | sort -u > "$T/before" || return 1
+    novel=$(grep -cvxF -f "$T/before" "$T/wadded")
+    [ "${novel:-0}" -ge "$n" ]
+}
+
 QDIR=""
 now=$(date +%s)
 
@@ -220,6 +244,7 @@ while IFS= read -r -d '' f <&3; do
                     live=$(grep -cxF -f "$T/added" "$T/head")
                     n=$(grep -cxF -f "$T/added" "$T/deleted")
                     if [ "${live:-0}" -gt 0 ] && [ "${n:-0}" -gt 0 ] && [ $((n * 100)) -ge $((live * PARTIAL_MIN_PCT)) ]; then
+                        is_forward_edit "$sha" "$f" "$n" && continue
                         hit_check=b; hit_sha="$sha"
                         ex=$(grep -xF -f "$T/added" "$T/deleted" | head -1 | cut -c1-80)
                         hit_detail="working copy deletes $n of the $live surviving line(s) added by ${sha:0:8} ($(who "$subj")), e.g. \"$ex\""
