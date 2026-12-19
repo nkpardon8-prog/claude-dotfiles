@@ -221,10 +221,10 @@ while IFS= read -r -d '' f <&3; do
         if [ "${size:-0}" -lt "$MAX_BYTES" ] && [ "${numstat%%$'\t'*}" != "-" ]; then
             # Net deletion: a line removed AND re-added (a move, a reindent) is not a deletion.
             # Net addition: the counterpart, used by the forward-edit test below.
+            : > "$T/wadded"
             git diff --no-color --no-ext-diff -U0 HEAD -- "$f" | diff_lines | awk -F'\t' -v added="$T/wadded" '
                 { k = substr($0, 3); if ($1 == "-") n[k]++; else n[k]-- }
                 END { for (k in n) if (n[k] > 0) print k; else if (n[k] < 0) print k > added }' > "$T/deleted"
-            [ -f "$T/wadded" ] || : > "$T/wadded"
             if [ -s "$T/deleted" ]; then
                 # Lines of the HEAD version, same normalisation: the denominator below.
                 git cat-file -p "HEAD:$f" | awk '{ k = $0; gsub(/^[ \t]+|[ \t\r]+$/, "", k)
