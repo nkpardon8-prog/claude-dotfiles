@@ -247,6 +247,16 @@ def kc_blocker(top: str, head: str) -> str:
     return ""
 
 
+def files_in_the_way(top: str, head: str, target: str) -> str:
+    """"yes" when the update adds a path that already exists here, "" when none does, "error" if git
+    cannot say. Tracked files are clean by now, so such a file is untracked or ignored, and Apple Git
+    2.39.5 overwrites an ignored one despite --no-overwrite-ignore."""
+    rc, added = git(["diff", "--name-only", "--no-renames", "--diff-filter=A", "-z", head, target], top, limit=8.0)
+    if rc != 0:
+        return "error"
+    return "yes" if any(p and os.path.lexists(os.path.join(top, p)) for p in added.split("\0")) else ""
+
+
 def keep_current(repo: Repo) -> tuple[str, bool]:
     """Main folder only: move a clean, behind main worktree to the base branch, so windows that start
     there load current rules and project hooks. Returns (one line for the user or "", updated).
@@ -324,7 +334,7 @@ def keep_current(repo: Repo) -> tuple[str, bool]:
             return "", True
         err = str(res.get("err") or "")
         log(f"keep-current: not updated {repo.top}: {err.strip()[:300]}")
-        if "would be overwritten by checkout" in err or "would be removed by checkout" in err:
+        if res.get("in_the_way") or "would be overwritten by checkout" in err or "would be removed by checkout" in err:
             return (f"Main folder {repo.top} could not update to {repo.base}: untracked files in the way "
                     f"(git status). Not changed."), False
         return "", False
@@ -340,8 +350,12 @@ def bg_checkout(top: str, head: str, target: str) -> None:
     global _DEADLINE
     _DEADLINE = time.monotonic() + 30
     why = kc_blocker(top, head)
+    blocked = "" if why else files_in_the_way(top, head, target)
     if why:
         res = {"rc": 1, "err": f"changed before checkout: {why}"}
+    elif blocked:
+        res = {"rc": 1, "err": "the update adds a path that exists here" if blocked == "yes"
+               else "could not list the paths the update adds", "in_the_way": blocked == "yes"}
     else:
         import tempfile
         with tempfile.TemporaryFile("w+") as errf:   # a file, not a pipe: nothing can hold it open
