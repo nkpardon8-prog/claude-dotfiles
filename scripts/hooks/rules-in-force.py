@@ -163,14 +163,17 @@ class Repo:
         if rc != 0 or not top.strip():
             return
         self.top = top.strip()
-        rc, ref = git(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], self.top)
-        self.base = ref.strip() if rc == 0 and ref.strip() else ""
-        if not self.base:
+        # Every lookup uses the full ref: a local branch named "origin/dev" shadows the short name.
+        prefix = "refs/remotes/"
+        rc, ref = git(["symbolic-ref", "refs/remotes/origin/HEAD"], self.top)
+        self.ref = ref.strip() if rc == 0 and ref.strip().startswith(prefix) else ""
+        if not self.ref:
             for cand in ("origin/dev", "origin/main", "origin/master"):
-                if git(["rev-parse", "--verify", "-q", cand], self.top)[0] == 0:
-                    self.base = cand
+                if git(["rev-parse", "--verify", "-q", prefix + cand], self.top)[0] == 0:
+                    self.ref = prefix + cand
                     break
-        if not self.base or "/" not in self.base:
+        self.base = self.ref[len(prefix):]
+        if "/" not in self.base:
             return
         self.remote, self.branch = self.base.split("/", 1)
         rc, common = git(["rev-parse", "--git-common-dir"], self.top)
@@ -207,11 +210,11 @@ class Repo:
             log(f"background fetch failed to start: {e}")
 
     def base_rules(self) -> str | None:
-        rc, out = git(["show", f"{self.base}:CLAUDE.md"], self.top)
+        rc, out = git(["show", f"{self.ref}:CLAUDE.md"], self.top)
         return out if rc == 0 else None
 
     def base_sha(self) -> str:
-        return git(["rev-parse", "--short", self.base], self.top)[1].strip()
+        return git(["rev-parse", "--short", self.ref], self.top)[1].strip()
 
     def local_rules(self) -> str | None:
         try:
@@ -220,7 +223,7 @@ class Repo:
             return None
 
     def behind(self) -> str:
-        rc, n = git(["rev-list", "--count", f"HEAD..{self.base}"], self.top, limit=2.0)
+        rc, n = git(["rev-list", "--count", f"HEAD..{self.ref}"], self.top, limit=2.0)
         return n.strip() if rc == 0 and n.strip() else "some"
 
 
@@ -269,7 +272,7 @@ def keep_current(repo: Repo) -> tuple[str, bool]:
     git_dir, common_dir = (Path(os.path.realpath(d.strip())) for d in parts[:2])
     if git_dir != common_dir:
         return "", False                                   # a linked worktree
-    rc, n = git(["rev-list", "--count", f"HEAD..{repo.base}"], repo.top, limit=2.0)
+    rc, n = git(["rev-list", "--count", f"HEAD..{repo.ref}"], repo.top, limit=2.0)
     behind = int(n.strip()) if rc == 0 and n.strip().isdigit() else 0
     if behind <= 0:
         return "", False
@@ -287,7 +290,7 @@ def keep_current(repo: Repo) -> tuple[str, bool]:
             return "", False
         branch = br.strip() if rc == 0 else ""
         head = git(["rev-parse", "-q", "--verify", "HEAD"], repo.top, limit=2.0)[1].strip()
-        target = git(["rev-parse", "-q", "--verify", f"{repo.base}^{{commit}}"], repo.top, limit=2.0)[1].strip()
+        target = git(["rev-parse", "-q", "--verify", f"{repo.ref}^{{commit}}"], repo.top, limit=2.0)[1].strip()
         if not head or not target:
             return "", False
         reason = f"is on branch {branch}" if branch and branch != repo.branch else kc_blocker(repo.top, head)
