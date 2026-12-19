@@ -4,6 +4,7 @@
 #   desk click X Y [right|double]     X,Y read off the LAST screenshot
 #   desk move X Y | desk scroll X Y <notches, + up / - down>
 #   desk type "text"                  literal text      desk key "<SendKeys>"  e.g. {ENTER} ^a %{F4} {TAB}
+#   desk install                      copy windows-desktop.ps1 to the host and (re)start its logon task
 # Host: $DEVTOOLS_HOST or ~/.claude/devtools-host. Detail: commands/devtools.md "Desktop control".
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -32,6 +33,12 @@ case "${1:-}" in
   type)   get "/type?text=$(enc "$2")" ;;
   key)    get "/key?keys=$(enc "$2")" ;;
   ping)   get "/ping" ;;
+  install)
+    scp -q -o BatchMode=yes "$HERE/windows-desktop.ps1" "$ALIAS:C:/devtools/windows-desktop.ps1"
+    # elevated: input from a normal-integrity process cannot reach an admin window (UIPI, measured 2026-12-19);
+    # conhost --headless: powershell.exe under a task opens a visible Windows Terminal window otherwise
+    ssh -T -o BatchMode=yes "$ALIAS" 'Stop-ScheduledTask devtools-desktop -ErrorAction SilentlyContinue; $u=[Security.Principal.WindowsIdentity]::GetCurrent().Name; $a=New-ScheduledTaskAction -Execute conhost.exe -Argument "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\devtools\windows-desktop.ps1"; $t=New-ScheduledTaskTrigger -AtLogOn -User $u; $p=New-ScheduledTaskPrincipal -UserId $u -LogonType Interactive -RunLevel Highest; $s=New-ScheduledTaskSettingsSet -ExecutionTimeLimit 0 -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 99 -RestartInterval (New-TimeSpan -Minutes 1); Register-ScheduledTask -TaskName devtools-desktop -Action $a -Trigger $t -Principal $p -Settings $s -Force | Out-Null; schtasks /run /tn devtools-desktop | Out-Null; Start-Sleep 4'
+    get "/ping" ;;
   *) sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac
 echo
