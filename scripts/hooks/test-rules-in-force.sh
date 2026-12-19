@@ -6,7 +6,7 @@ HOOK="${1:-$(cd "$(dirname "$0")" && pwd)/rules-in-force.py}"
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 export RIF_STATE_DIR="$T/state" RIF_GLOBAL_FILE="$T/global/CLAUDE.md" RIF_RULES_DIR="$T/global/rules"
-export RIF_LOG="$T/log" RIF_NO_CODEX=1 RIF_NO_KEEP_CURRENT=1 GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+export GIT_CONFIG_GLOBAL=/dev/null RIF_LOG="$T/log" RIF_NO_CODEX=1 RIF_NO_KEEP_CURRENT=1 GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 mkdir -p "$T/global/rules"
 printf '# Global\nRules version: 2026-11-17.\nline g1\n' > "$RIF_GLOBAL_FILE"
 printf 'rule r1\n' > "$RIF_RULES_DIR/a.md"
