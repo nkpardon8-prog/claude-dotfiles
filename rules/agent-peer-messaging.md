@@ -69,9 +69,10 @@ text was typed and NOT submitted; it may need clearing by hand), stale, no-tab, 
 A Claude window's EMPTY box can show a grey "suggested next prompt"; the screen text has no colour, so it reads like
 typing and `draft` is returned (the note shows the box text). That is the safe direction: nothing is typed over it.
 A working window with a truly empty box is `busy-queued`, an idle one `delivered` (fixture: `scripts/tests/fixtures/`).
-An ssh drop during delivery is `uncertain` and is never retried elsewhere; remote output is shown. A long
-message that Codex shows as a collapsed paste cannot be verified and is left as `draft-left`: keep messages
-short. `list`/`find` in `line-agent-communicator.py` also show Codex tabs, ranked the same way.
+An ssh drop during delivery is `uncertain` and is never retried elsewhere; remote output is shown. A message
+over 800 typed characters (your text plus the header, so about 630 of text) is refused as `failed` before
+anything is typed, because the target would fold it into a paste chip that cannot be sent: shorten it or
+send it in parts. `list`/`find` in `line-agent-communicator.py` also show Codex tabs, ranked the same way.
 Known residual risk (not eliminable from outside the tab): a few milliseconds pass between the final screen
 check and the Enter keypress, and a permission dialog could appear in that gap. Do not send to a tab that is
 mid-task unless the message can tolerate that.

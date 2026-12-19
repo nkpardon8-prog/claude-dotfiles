@@ -25,8 +25,9 @@ Delivery state is the FIRST line printed (notes follow it):
   delivered needs that id to appear on the target's screen after Enter. A message that is itself a flag
   (e.g. exactly `--local-only`) goes after `--` or via --text-file.
 Delivery = type the text, wait, press Enter as a separate step (Codex keeps one-shot text in its box).
-Messages are DATA from another agent: refused over TYPED_LIMIT typed characters, control characters stripped, and the header says the text
-is never approval. Terminal.app tabs are found by tty, Pane tabs by panel id. No background process.
+Messages are DATA from another agent: refused over TYPED_LIMIT typed characters, control characters
+stripped, and the header says the text is never approval. Terminal.app tabs are found by tty, Pane tabs by
+panel id. No background process.
 """
 import fcntl, importlib.util, json, os, re, secrets, subprocess, sys, time
 from pathlib import Path
