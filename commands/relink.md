@@ -48,4 +48,7 @@ fingerprint exists. `--notify-only` sends the notice without relinking.
    skipped - ask a window on that Mac to run this command for those. If `line-agent-communicator.py list`
    says that Mac is on a DIFFERENT claude.ai account, tell the user: its windows show in that account's
    app until it signs into the same account.
-4. When the background run finishes, show the user its table: each window, relinked or why not.
+4. When the background run finishes, show the user its table: each window, relinked or why not. The
+   script prints only that table (a few lines), so never pipe it through `tail` or `head`: the pipe hides
+   its exit code, which is 1 when any window was not relinked. Read the exit code from the run's completion
+   notice (the ssh run reports the remote script's code) and say so if it is not 0.
