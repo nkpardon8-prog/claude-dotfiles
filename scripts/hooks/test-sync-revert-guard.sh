@@ -61,8 +61,7 @@ base_rules() { # a CLAUDE.md-shaped file whose version line hosts move forward
     printf '%s\n' '# Rules' '' 'Rules version: 2026-12-04.' '' 'Push only through the safe gate.' \
         'Never echo a secret value.' 'Review every change with Sol.'
 }
-for r in r1 r2 r3 r4 r5 r6 r8 r9; do base_rules > "$SEED/$r.md"; done
-{ base_rules; echo 'Rules version: 2026-12-04.'; } > "$SEED/r7.md"
+for r in r1 r2 r3 r4 r9; do base_rules > "$SEED/$r.md"; done
 echo notes > "$SEED/notes.txt"
 ( cd "$SEED" && git checkout -q -b main 2>/dev/null; git add -A && git commit -qm "seed" && git push -q origin main ) \
     || { echo "fixture seed failed"; exit 1; }
@@ -240,15 +239,16 @@ _cmt_ln=$(grep -n 'git commit -m "auto-sync:' "$REPO/scripts/dotfiles-sync.sh" |
 chk "unstage sits between git add -A and git commit" \
     "$([ "$_add_ln" -lt "$_rst_ln" ] && [ "$_rst_ln" -lt "$_cmt_ln" ] && echo yes)" "yes"
 
-echo "== T17 forward bump of B's Rules version line (the 2026-12-18 CLAUDE.md false positive) =="
+echo "== T17 KNOWN LIMIT: a forward bump of B's one-line Rules version change is refused =="
 # B's 395764d4 changed only the "Rules version" line; A then moved that same line to a newer date.
+# Text alone cannot tell this from a stale copy, so it is refused (header of sync-revert-guard.sh).
 reset_a; pull host-b
 perl -pi -e 's/^Rules version: 2026-12-04\./Rules version: 2026-12-11./' "$B/r1.md"
 chk "B's one-line commit pushed" "$(commit_push host-b "r1: rules version from host-b")" "ok"
 pull host-a
 perl -pi -e 's/^Rules version: 2026-12-11\./Rules version: 2026-12-18./' "$A/r1.md"
-chk "A's forward bump commits" "$(sync host-a):$(committed r1.md)" "0:1"
-chk "no pause marker" "$([ -f "$MA" ] && echo present || echo absent)" "absent"
+chk "sync succeeds" "$(sync host-a)" "0"
+chk "r1.md refused (not committed, restored)" "$(committed r1.md):$(clean_vs_head r1.md):$(kind)" "0:yes:revert"
 
 echo "== T18 real revert of B's one-line change (old line put back) is still refused =="
 reset_a; pull host-b
@@ -295,29 +295,6 @@ refused_rules() {
     reset_a
 }
 
-echo "== T21 the version line moved to an OLDER date than HEAD's (not the pre-B one) is refused =="
-b_bump r5.md
-perl -pi -e 's/^Rules version: 2026-12-11\./Rules version: 2026-12-10./' "$A/r5.md"
-refused_rules T21 r5.md
-
-echo "== T22 the version line bumped AND another line changed is refused =="
-b_bump r6.md
-perl -pi -e 's/^Rules version: 2026-12-11\./Rules version: 2026-12-18./' "$A/r6.md"
-echo "A new rule added on host-a in the same file." >> "$A/r6.md"
-refused_rules T22 r6.md
-
-echo "== T23 B bumps the first of two identical lines; A restores it and bumps the second =="
-b_bump r7.md
-perl -0pi -e 's/^Rules version: 2026-12-11\./Rules version: 2026-12-04./m; s/Rules version: 2026-12-04\.\n\z/Rules version: 2026-12-18.\n/' "$A/r7.md"
-chk "T23 fixture: first line restored, second bumped" \
-    "$(grep -c '^Rules version: 2026-12-04\.$' "$A/r7.md"):$(grep -c '^Rules version: 2026-12-18\.$' "$A/r7.md")" "1:1"
-refused_rules T23 r7.md
-
-echo "== T24 the pre-B line with one extra space between words is refused =="
-b_bump r8.md
-perl -pi -e 's/^Rules version: 2026-12-11\./Rules version:  2026-12-04./' "$A/r8.md"
-refused_rules T24 r8.md
-
 echo "== T25 a failing working-tree diff fails closed (nothing committed) =="
 b_bump r9.md
 perl -pi -e 's/^Rules version: 2026-12-11\./Rules version: 2026-12-04./' "$A/r9.md"
@@ -336,6 +313,17 @@ chk "T25: sync exits 12" "$(PATH="$FAILGIT:$PATH" sync host-a)" "12"
 chk "T25: HEAD unchanged" "$(git -C "$A" rev-parse HEAD)" "$_head"
 reset_a
 refused_rules "T25 with git working again" r9.md
+
+echo "== T26 the HEAD probe: an unborn branch exits 0, a failing rev-parse fails closed =="
+UNB="$WORK/unborn"; git init -q "$UNB"; echo x > "$UNB/f.txt"
+_probe() { (cd "$UNB" && SRG_HOST=host-a SRG_QUAR_ROOT="$WORK/q-unborn" "$@" bash "$REPO/scripts/lib/sync-revert-guard.sh" >/dev/null 2>&1; echo $?); }
+chk "T26: unborn branch exits 0" "$(_probe env)" "0"
+cat > "$FAILGIT/git" <<STUB
+#!/bin/bash
+if [ "\$1" = rev-parse ] && [ "\$2" = --verify ]; then echo "fatal: simulated" >&2; exit 128; fi
+exec "$_realgit" "\$@"
+STUB
+chk "T26: failing git rev-parse exits non-zero" "$(cd "$A" && SRG_HOST=host-a SRG_QUAR_ROOT="$WORK/q-probe" PATH="$FAILGIT:$PATH" bash "$REPO/scripts/lib/sync-revert-guard.sh" >/dev/null 2>&1; echo $?)" "2"
 
 echo "== T12 a pre-commit lint refuses a half-finished edit: hold and retry, pause only if it persists =="
 # Incident shape: auto-sync staged commands/plan.md mid-edit, lint-skill-contract refused it,

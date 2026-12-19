@@ -2,22 +2,22 @@
 
 All notable changes to this Claude Code dotfiles repo. Most recent first.
 
-## 2026-12-18 - revert guard: a forward edit of another host's changed line is no longer a revert
+## 2026-12-18 - revert guard: fail-closed fixes; forward edits of a one-line foreign change stay refused
 
-- False positive: the other Mac's 395764d4 changed one line of CLAUDE.md (`Rules version`); this Mac
-  moved that same line to a newer date, and check (b) saw "1 of 1 foreign lines deleted", quarantined
-  the file, restored it from HEAD (dropping an unrelated edit in it) and paused all sync.
-- Check (b) now has one narrow exemption: the other host's commit changed exactly one line of the
-  file, from one `Rules version: YYYY-MM-DD.` line to another; the working copy changes only that line
-  (rest byte-identical to HEAD); and the new date is a real date strictly later than HEAD's. Anything
-  else is refused as before. (A general "forward edit" rule was tried first; Codex Sol review bypassed
-  it with a restored duplicate line and a near-copy of the stale line, so it was dropped.)
-- The working-tree diff in check (b) now fails closed: a failing `git diff` stops the commit
-  instead of reading as "nothing deleted".
-- REASONS.txt now says, once the restore has succeeded, that the WHOLE file was reset to HEAD, so
+- 12-18 false positive: the other Mac's 395764d4 changed one line of CLAUDE.md (`Rules version`);
+  this Mac moved that line to a newer date, and check (b) refused the file, restored it from HEAD
+  (dropping an unrelated edit in it) and paused sync.
+- No exemption was added. Two were tried (a general "forward edit" test, then a narrow Rules-version
+  rule); Codex Sol HIGH review bypassed both, so every refusal is unchanged. KNOWN LIMIT: a forward
+  edit of a line another Mac changed in a one-line commit is refused. Make that edit on the Mac that
+  made the last commit, wait until the commit leaves check (b)'s window (14 days, or 20 newer commits
+  to the file: `PARTIAL_DAYS`, `MAX_COMMITS`), or allow it once with the override.
+- Tightened: a failing working-tree `git diff` in check (b) now stops the commit (sync exits 12)
+  instead of reading as "nothing deleted"; a failing `git rev-parse HEAD` now fails closed (only a
+  real unborn branch exits 0).
+- REASONS.txt now says, only after the restore succeeded, that the WHOLE file was reset to HEAD, so
   other edits in it live only in the saved copy.
-- Proof: `scripts/hooks/test-sync-revert-guard.sh` T17-T25 (T17 failed on the original guard; T21-T25
-  failed on the general rule; 108/108 pass now).
+- Proof: `scripts/hooks/test-sync-revert-guard.sh` T17 (known limit, refused), T18-T20, T25, T26.
 
 ## 2026-11-29 - dotfiles-sync: a lint refusing a half-finished edit no longer halts sync
 

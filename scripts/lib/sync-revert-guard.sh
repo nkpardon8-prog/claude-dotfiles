@@ -18,7 +18,12 @@
 #                        commit (last 14 days, max 20 commits) added and HEAD still has. Text files
 #                        under 2 MB only; lines are compared trimmed, and trivial ones (`fi`, `}`,
 #                        under 6 characters or no letter/digit) are ignored.
-#                        One exemption: a newer "Rules version" date (is_rules_version_bump).
+#                        No exemptions. KNOWN LIMIT (2026-12-18, 395764d4): a FORWARD edit of a line
+#                        another host changed in a one-line commit (e.g. moving CLAUDE.md's "Rules
+#                        version" date on) is refused too - text alone cannot tell it from a stale
+#                        copy (two exemptions were tried and bypassed in review). Make that edit on
+#                        the Mac that made the last commit, or after the commit leaves the window
+#                        (PARTIAL_DAYS days / MAX_COMMITS commits on the file), or allow it once (OVERRIDE).
 # MEASURED (2026-11-17, replaying all 109 commits the Air made in the 12 days to 11-16 through this
 # guard with the Air's own reflog): "refuse if ANY such line is deleted" also refused 4 ordinary doc
 # rewrites (commands/docker.md x3, commands/load-creds.md) - a halt every ~3 days. They removed 8-18%
@@ -129,45 +134,6 @@ diff_lines() {
         }'
 }
 
-# is_rules_version_bump <sha> <path>: the ONE exemption from (b). INCIDENT (2026-12-18): another
-# Mac's 395764d4 changed only CLAUDE.md's "Rules version: YYYY-MM-DD." line; this Mac moved that
-# line to a newer date and (b) saw 1 of 1 foreign lines deleted. A general "forward edit" test was
-# tried and bypassed in review (restored duplicates, near-copies of stale text), so the exemption
-# is this exact shape only. All must hold, compared byte for byte, else (b) refuses as before:
-#   - <sha> changed exactly one line of <path>, from one version line to another;
-#   - the working copy changes exactly that line (one hunk, -1 +1; the rest equals HEAD);
-#   - its new date is a real calendar date, strictly later than HEAD's.
-RULES_VERSION_RE='^Rules version: [0-9]{4}-[0-9]{2}-[0-9]{2}\.$'
-# one_line_change <diff file>: prints "<old line>\n<new line>" if the -U0 patch is one -1 +1 hunk.
-one_line_change() {
-    awk '
-        /^@@/ { hunks++; body = 1; next }
-        !body { next }
-        /^-/ { minus++; old = substr($0, 2); next }
-        /^\+/ { plus++; new = substr($0, 2); next }
-        { other++ }
-        END { if (hunks == 1 && minus == 1 && plus == 1 && other == 0) { print old; print new } else exit 1 }' "$1"
-}
-valid_date() { # valid_date YYYY-MM-DD: true only for a real calendar date (BSD or GNU date)
-    local d="$1" out
-    out=$(date -j -f '%Y-%m-%d' "$d" '+%Y-%m-%d' 2>/dev/null || date -d "$d" '+%Y-%m-%d' 2>/dev/null)
-    [ "$out" = "$d" ]
-}
-is_rules_version_bump() {
-    local sha="$1" path="$2" b_old b_new w_old w_new head_date new_date l
-    git show --format= --no-color --no-ext-diff --no-renames -U0 "$sha" -- "$path" > "$T/vb.commit" || return 1
-    git diff --no-color --no-ext-diff -U0 HEAD -- "$path" > "$T/vb.work" || return 1
-    one_line_change "$T/vb.commit" > "$T/vb.c" && one_line_change "$T/vb.work" > "$T/vb.w" || return 1
-    { IFS= read -r b_old; IFS= read -r b_new; } < "$T/vb.c"
-    { IFS= read -r w_old; IFS= read -r w_new; } < "$T/vb.w"
-    for l in "$b_old" "$b_new" "$w_new"; do [[ "$l" =~ $RULES_VERSION_RE ]] || return 1; done
-    [ "$w_old" = "$b_new" ] || return 1
-    head_date=${b_new#Rules version: }; head_date=${head_date%.}
-    new_date=${w_new#Rules version: }; new_date=${new_date%.}
-    valid_date "$head_date" && valid_date "$new_date" || return 1
-    [[ "$new_date" > "$head_date" ]]
-}
-
 QDIR=""
 now=$(date +%s)
 
@@ -265,7 +231,6 @@ while IFS= read -r -d '' f <&3; do
                     live=$(grep -cxF -f "$T/added" "$T/head")
                     n=$(grep -cxF -f "$T/added" "$T/deleted")
                     if [ "${live:-0}" -gt 0 ] && [ "${n:-0}" -gt 0 ] && [ $((n * 100)) -ge $((live * PARTIAL_MIN_PCT)) ]; then
-                        is_rules_version_bump "$sha" "$f" && continue
                         hit_check=b; hit_sha="$sha"
                         ex=$(grep -xF -f "$T/added" "$T/deleted" | head -1 | cut -c1-80)
                         hit_detail="working copy deletes $n of the $live surviving line(s) added by ${sha:0:8} ($(who "$subj")), e.g. \"$ex\""
