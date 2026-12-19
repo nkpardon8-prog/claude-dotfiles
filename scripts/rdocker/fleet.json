@@ -233,7 +233,13 @@
         "worker"
       ],
       "enabled": true,
-      "ts_key_expiry": "none"
+      "ts_key_expiry": "none",
+      "classes": [
+        "light",
+        "normal",
+        "heavy",
+        "build"
+      ]
     },
     {
       "alias": "rd-dell2",
