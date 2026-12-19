@@ -287,8 +287,7 @@ def step(w, now):
                 w["state"], w["result"] = "done", "FAILED: could not type into its tab"
     elif w["state"] == "disconnecting":
         if bridge and not w.get("menu") and now - w["t"] > 3:
-            w["menu"] = True   # try the menu once
-            pick_disconnect(w)
+            w["menu"] = pick_disconnect(w)   # keep looking until the menu shows; choose only once
         if not bridge and idle(d):
             if type_into(w, "/rc " + w["name"]):
                 w["state"], w["t"] = "connecting", now

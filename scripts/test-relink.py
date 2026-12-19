@@ -109,5 +109,20 @@ with tempfile.TemporaryDirectory() as t:
     check("a normal prompt is not the menu", not m.disconnect_menu_showing("> \n  ? for shortcuts"))
     check("the option quoted in chat is not the menu", not m.disconnect_menu_showing("it said Disconnect this session"))
 
+    # The menu can take longer to draw than one poll: keep looking until it shows, then choose once.
+    screens = ["> \n  ? for shortcuts", menu, menu]
+    keys = []
+    m.screen_text = lambda w: screens.pop(0)
+    m.session = lambda pid: {"status": "idle", "bridgeSessionId": "session_old"}
+    m.type_into = lambda w, text: keys.append(text) or True
+    w = {"pid": 1, "name": "n", "tty": "/dev/ttys001", "panel": "", "state": "disconnecting", "t": 100.0,
+         "old": "session_old", "result": "", "sid": ""}
+    m.step(w, 104.0)
+    check("no keys are sent while the menu is not on screen", keys == [])
+    m.step(w, 107.0)
+    check("Disconnect is chosen once the menu shows", len(keys) == 1)
+    m.step(w, 110.0)
+    check("Disconnect is not chosen a second time", len(keys) == 1)
+
 print(f"\n{'all passed' if not fails else f'{fails} FAILED'}")
 sys.exit(1 if fails else 0)
