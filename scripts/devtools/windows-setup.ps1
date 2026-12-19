@@ -29,8 +29,8 @@ Get-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -ErrorAction SilentlyContinue 
 Write-Host '4/5 agent Chrome (clean profile, debug port on 127.0.0.1 only)'
 New-Item -ItemType Directory -Force 'C:\devtools\chrome-profile' | Out-Null
 $chrome = 'C:\Program Files\Google\Chrome\Application\chrome.exe'
-$args = '--remote-debugging-port=9222 --user-data-dir=C:\devtools\chrome-profile --no-first-run --no-default-browser-check'
-$action = New-ScheduledTaskAction -Execute $chrome -Argument $args
+$chromeArgs = '--remote-debugging-port=9222 --user-data-dir=C:\devtools\chrome-profile --no-first-run --no-default-browser-check'
+$action = New-ScheduledTaskAction -Execute $chrome -Argument $chromeArgs
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user.Name
 $principal = New-ScheduledTaskPrincipal -UserId $user.Name -LogonType Interactive
 $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit 0 -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
