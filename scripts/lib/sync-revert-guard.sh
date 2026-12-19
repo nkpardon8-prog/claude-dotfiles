@@ -62,7 +62,12 @@ PARTIAL_MIN_PCT=50   # share of a foreign commit's surviving lines that must go 
 
 die() { echo "sync-revert-guard: $*" >&2; exit 2; }
 
-git rev-parse --verify --quiet HEAD >/dev/null || exit 0   # unborn branch: nothing to revert
+git rev-parse --verify --quiet HEAD >/dev/null; head_rc=$?
+case "$head_rc" in
+  0) ;;
+  1) git symbolic-ref -q HEAD >/dev/null || die "cannot read HEAD"; exit 0 ;;   # unborn branch: nothing to revert
+  *) die "git rev-parse HEAD failed ($head_rc)" ;;
+esac
 
 T=$(mktemp -d "${TMPDIR:-/tmp}/srg.XXXXXX") || die "mktemp failed"
 trap 'rm -rf "$T"' EXIT
