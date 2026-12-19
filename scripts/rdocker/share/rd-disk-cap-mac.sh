@@ -40,7 +40,9 @@ else
   chown rd:staff "$RR"; chmod 755 "$RR"
 fi
 
-# mounted at /Users/rd/rr at every boot: a LaunchDaemon (macOS refuses writes to /etc/fstab here)
+# mounted at /Users/rd/rr at every boot: a LaunchDaemon (macOS refuses writes to /etc/fstab here). Retried every
+# minute: on a FileVault Mac the volume stays locked until someone signs in, and macOS then auto-mounts it at
+# /Volumes/rdocker-rr, so the job moves it from there to $RR; otherwise jobs land in an empty ~/rr.
 MP=/Library/LaunchDaemons/com.rdocker.rrmount.plist
 cat > "$MP" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -48,8 +50,9 @@ cat > "$MP" <<PLIST
 <plist version="1.0"><dict>
   <key>Label</key><string>com.rdocker.rrmount</string>
   <key>ProgramArguments</key><array><string>/bin/sh</string><string>-c</string>
-    <string>mount | grep -q " on $RR (apfs" || /usr/sbin/diskutil mount -mountPoint $RR rdocker-rr</string></array>
+    <string>mount | grep -q " on $RR (apfs" || { /usr/sbin/diskutil unmount rdocker-rr >/dev/null 2>&amp;1; /usr/sbin/diskutil mount -mountPoint $RR rdocker-rr; }</string></array>
   <key>RunAtLoad</key><true/>
+  <key>StartInterval</key><integer>60</integer>
 </dict></plist>
 PLIST
 chown root:wheel "$MP"; chmod 644 "$MP"
