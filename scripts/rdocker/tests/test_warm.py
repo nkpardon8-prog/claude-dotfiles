@@ -80,7 +80,7 @@ class Discovery(unittest.TestCase):
         # app's newest line came from its second worktree, so that worktree is the one warmed
         a = repos[1]
         self.assertEqual(a["slug"], rd_run.resolve_worktree(self.a)["slug"])
-        self.assertEqual((a["relcwd"], a["deps"]), ("", [""]))
+        self.assertEqual((a["relcwd"], sorted(a["deps"])), ("", ["", "client", "server"]))
         self.assertEqual(repos[0]["deps"], [""])
         self.assertRegex(repos[0]["sha"], r"^[0-9a-f]{40}$")
 
@@ -90,7 +90,8 @@ class Discovery(unittest.TestCase):
             f.write(route_line(now - 3600, "hp", "npx vitest run", os.path.join(self.a, "server", "src")))
             f.write(route_line(now - 1800, "laptop", "npm --prefix client test", self.a))
         (a,) = rd_warm.discover({}, now=now, paths=[self.log])
-        self.assertEqual((a["top"], a["deps"]), (self.a, ["", "client", "server"]))
+        # repo-root lines also keep git-tracked subproject lockfile dirs (rd_run.deps_dirs)
+        self.assertEqual((a["top"], sorted(a["deps"])), (self.a, ["", "client", "server"]))
         # the window is configurable; an older rotation (route.log.1) is read too
         old = self.log + ".1"
         with open(old, "w") as f:
