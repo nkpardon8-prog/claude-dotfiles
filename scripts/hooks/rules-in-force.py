@@ -519,6 +519,34 @@ def worker_note(data: dict, cwd: str, sid: str) -> str:
     return render([in_force_note(repo, b)], "", sid)
 
 
+def time_note(transcript: str) -> str:
+    """The "Time first" rule, delivered: when this prompt comes before any reply in the session or more
+    than QUIET_SECS after the last one, name the local time so the reply can open with it. "" when the
+    reply is recent or its age cannot be read, so a reply never opens with a guessed time."""
+    try:
+        with open(transcript, "rb") as f:
+            size = f.seek(0, os.SEEK_END)
+            f.seek(max(0, size - TRANSCRIPT_TAIL))
+            tail = f.read().decode("utf-8", "ignore")
+    except (OSError, TypeError, ValueError):
+        return ""
+    for line in reversed(tail.splitlines()):
+        if '"type":"assistant"' not in line.replace(" ", "")[:4000]:
+            continue
+        m = re.search(r'"timestamp"\s*:\s*"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)', line)
+        if not m:
+            continue
+        quiet = time.time() - time.mktime(time.strptime(m.group(1), "%Y-%m-%dT%H:%M:%S")) + time.timezone
+        if quiet <= QUIET_SECS:
+            return ""
+        break
+    else:
+        if size > TRANSCRIPT_TAIL:      # the last reply is further back than we read: age unknown
+            return ""
+    now = time.strftime("%I:%M %p").lstrip("0")
+    return f"Local time is {now}. This prompt follows a quiet gap: start your reply with it on its own first line."
+
+
 def main() -> int:
     global _DEADLINE
     mode = sys.argv[1] if len(sys.argv) > 1 else ""
