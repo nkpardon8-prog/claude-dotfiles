@@ -1,0 +1,77 @@
+#!/bin/bash
+# Picks which machine runs the chrome-devtools MCP and its Chrome. See commands/devtools.md "Devtools host".
+#   devtools-host list            machines in hosts.json, the active one marked
+#   devtools-host use <name>      make <name> active on this Mac (then /mcp -> chrome-devtools -> Reconnect)
+#   devtools-host status          active host and whether its Chrome answers
+#   devtools-host mcp             what the MCP config runs: start the MCP on the active host over stdio
+set -euo pipefail
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+HOSTS="$HERE/hosts.json"
+ACTIVE_FILE="$HOME/.claude/devtools-host"
+SSH_OPTS=(-T -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=4)
+MCP_ARGS="--browserUrl http://127.0.0.1:9222 --experimentalVision"
+
+active_host() { printf '%s' "${DEVTOOLS_HOST:-$(cat "$ACTIVE_FILE" 2>/dev/null || echo local)}"; }
+
+host_field() {  # host_field <host> <field>; fails loudly on an unknown host
+  python3 - "$HOSTS" "$1" "$2" <<'PY'
+import json, sys
+hosts = json.load(open(sys.argv[1]))
+if sys.argv[2] not in hosts:
+    sys.exit(f"devtools-host: unknown host '{sys.argv[2]}' (known: {', '.join(hosts)})")
+print(hosts[sys.argv[2]].get(sys.argv[3], ""))
+PY
+}
+
+remote_command() {  # the command run on the host; ends by exec'ing the MCP on stdio
+  case "$1" in
+    windows) echo "powershell -NoProfile -ExecutionPolicy Bypass -File C:\\devtools\\ensure-chrome.ps1 && npx.cmd -y chrome-devtools-mcp@latest $MCP_ARGS" ;;
+    mac|linux) echo "bash -lc 'exec ~/.claude-dotfiles/scripts/devtools/host-mcp.sh'" ;;
+    *) echo "devtools-host: unsupported os '$1'" >&2; return 1 ;;
+  esac
+}
+
+run_mcp() {
+  local host os ssh_alias
+  host="$(active_host)"; os="$(host_field "$host" os)"; ssh_alias="$(host_field "$host" ssh)"
+  if [ -z "$ssh_alias" ]; then
+    local entry=/opt/homebrew/lib/node_modules/chrome-devtools-mcp/build/src/bin/chrome-devtools-mcp.js
+    # shellcheck disable=SC2086
+    if [ -f "$entry" ]; then exec node "$entry" $MCP_ARGS; else exec npx -y chrome-devtools-mcp@latest $MCP_ARGS; fi
+  fi
+  exec ssh "${SSH_OPTS[@]}" "$ssh_alias" "$(remote_command "$os")"
+}
+
+status() {
+  local host ssh_alias
+  host="$(active_host)"; ssh_alias="$(host_field "$host" ssh)"
+  echo "active: $host ($(host_field "$host" os))"
+  if [ -z "$ssh_alias" ]; then
+    curl -s --max-time 4 http://127.0.0.1:9222/json/version | grep -q webSocketDebuggerUrl && echo "chrome: up" || echo "chrome: DOWN (run /devtools)"
+  elif [ "$(host_field "$host" os)" = windows ]; then
+    ssh "${SSH_OPTS[@]}" "$ssh_alias" "powershell -NoProfile -ExecutionPolicy Bypass -File C:\\devtools\\ensure-chrome.ps1 && echo chrome: up" || echo "chrome: DOWN or host unreachable"
+  else
+    ssh "${SSH_OPTS[@]}" "$ssh_alias" "bash -lc '~/.claude-dotfiles/scripts/devtools/host-mcp.sh --check'" || echo "chrome: DOWN or host unreachable"
+  fi
+}
+
+case "${1:-}" in
+  mcp) run_mcp ;;
+  use)
+    [ -n "${2:-}" ] || { echo "usage: devtools-host use <name>" >&2; exit 2; }
+    host_field "$2" os >/dev/null
+    printf '%s\n' "$2" > "$ACTIVE_FILE"
+    echo "devtools host is now '$2'. Reconnect: /mcp -> chrome-devtools -> Reconnect (new chats pick it up on their own)."
+    ;;
+  list)
+    a="$(active_host)"
+    python3 - "$HOSTS" "$a" <<'PY'
+import json, sys
+for name, h in json.load(open(sys.argv[1])).items():
+    print(("* " if name == sys.argv[2] else "  ") + f"{name:10} {h['os']:8} {h.get('note','')}")
+PY
+    ;;
+  status) status ;;
+  *) sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac
