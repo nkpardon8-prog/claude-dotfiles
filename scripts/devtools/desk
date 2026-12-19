@@ -1,0 +1,37 @@
+#!/bin/bash
+# See and drive the WHOLE desktop of the active devtools host (Windows), not just Chrome pages.
+#   desk shot [file]                  screenshot -> file (default /tmp/desk-<host>.jpg); Read it to see
+#   desk click X Y [right|double]     X,Y read off the LAST screenshot
+#   desk move X Y | desk scroll X Y <notches, + up / - down>
+#   desk type "text"                  literal text      desk key "<SendKeys>"  e.g. {ENTER} ^a %{F4} {TAB}
+# Host: $DEVTOOLS_HOST or ~/.claude/devtools-host. Detail: commands/devtools.md "Desktop control".
+set -euo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"
+HOST="${DEVTOOLS_HOST:-$(cat "$HOME/.claude/devtools-host" 2>/dev/null || echo local)}"
+ALIAS="$(python3 -c "import json,sys;h=json.load(open('$HERE/hosts.json')).get('$HOST');sys.exit(f'desk: unknown host $HOST') if h is None else print(h.get('ssh','') if h.get('os')=='windows' else '')")"
+[ -n "$ALIAS" ] || { echo "desk: host '$HOST' is not a Windows host (desk drives Windows hosts; on this Mac use /desktop)" >&2; exit 2; }
+WIDTH_FILE="$HOME/.claude/desk-$HOST.width"
+SHOT_W="${DESK_WIDTH:-1600}"
+
+enc() { python3 -c 'import sys,urllib.parse;print(urllib.parse.quote(sys.argv[1],safe=""))' "$1"; }
+get() {  # get <path?query> -> body on stdout; fails loudly when the desktop helper is not running
+  ssh -T -o BatchMode=yes -o ConnectTimeout=10 "$ALIAS" "curl.exe -sS -f --max-time 30 \"http://127.0.0.1:8765$1\"" \
+    || { echo "desk: desktop helper on $HOST did not answer (is the user signed in? schtasks /run /tn devtools-desktop)" >&2; exit 1; }
+}
+sw() { [ -f "$WIDTH_FILE" ] || { echo "desk: take a 'desk shot' first (coordinates come from it)" >&2; exit 2; }; cat "$WIDTH_FILE"; }
+
+case "${1:-}" in
+  shot)
+    out="${2:-/tmp/desk-$HOST.jpg}"
+    get "/shot?w=$SHOT_W&q=60" > "$out"
+    w=$(sips -g pixelWidth "$out" 2>/dev/null | awk '/pixelWidth/{print $2}')
+    echo "$w" > "$WIDTH_FILE"; echo "$out (${w}px wide; click with these coordinates)" ;;
+  click)  get "/click?x=$2&y=$3&sw=$(sw)&button=$([ "${4:-}" = right ] && echo right || echo left)&double=$([ "${4:-}" = double ] && echo 1 || echo 0)" ;;
+  move)   get "/move?x=$2&y=$3&sw=$(sw)" ;;
+  scroll) get "/scroll?x=$2&y=$3&sw=$(sw)&delta=$4" ;;
+  type)   get "/type?text=$(enc "$2")" ;;
+  key)    get "/key?keys=$(enc "$2")" ;;
+  ping)   get "/ping" ;;
+  *) sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac
+echo

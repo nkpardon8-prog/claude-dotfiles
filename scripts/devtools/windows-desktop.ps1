@@ -3,7 +3,7 @@
 # ssh lives in the hidden service session and can neither see nor touch the desktop. Listens on
 # 127.0.0.1:8765 only; agents reach it through ssh (scripts/devtools/desk). See commands/devtools.md.
 #   GET /shot?w=<max width>&q=<jpeg quality>   JPEG of the whole screen (header X-Screen: <w>x<h>)
-#   GET /click?x=&y=&button=left|right&double=1   x,y in full-resolution screen pixels
+#   GET /click?x=&y=&sw=&button=left|right&double=1   x,y in a screenshot sw px wide (no sw: screen px)
 #   GET /move?x=&y=   /scroll?x=&y=&delta=<+up/-down notches>
 #   GET /type?text=<url-encoded>   /key?keys=<SendKeys combo, e.g. ^c {ENTER} %{F4}>
 #   GET /ping
@@ -57,20 +57,22 @@ while ($true) {
     $line = (New-Object System.IO.StreamReader $stream).ReadLine()
     $uri = [Uri]("http://x" + $line.Split(' ')[1])
     $q = [System.Web.HttpUtility]::ParseQueryString($uri.Query)
-    $text = 'ok'
+    $text = 'ok'; $sent = $false
+    $sx = 1.0; if ($q['sw']) { $sx = [System.Windows.Forms.SystemInformation]::VirtualScreen.Width / [double]$q['sw'] }
+    $X = [int]([double]$q['x'] * $sx); $Y = [int]([double]$q['y'] * $sx)
     switch ($uri.AbsolutePath) {
       '/ping'   { }
       '/shot'   { $s = Get-Shot ([int]($q['w'] | ForEach-Object { if ($_) { $_ } else { 1600 } })) ([long]($q['q'] | ForEach-Object { if ($_) { $_ } else { 60 } }))
-                  Send-Reply $stream 200 'image/jpeg' $s.bytes "X-Screen: $($s.screen)`r`n"; continue }
-      '/click'  { Send-Mouse ([int]$q['x']) ([int]$q['y']) $q['button'] ($q['double'] -eq '1') }
-      '/move'   { [DeskNative]::SetCursorPos([int]$q['x'], [int]$q['y']) | Out-Null }
-      '/scroll' { [DeskNative]::SetCursorPos([int]$q['x'], [int]$q['y']) | Out-Null
+                  Send-Reply $stream 200 'image/jpeg' $s.bytes "X-Screen: $($s.screen)`r`n"; $sent = $true }
+      '/click'  { Send-Mouse $X $Y $q['button'] ($q['double'] -eq '1') }
+      '/move'   { [DeskNative]::SetCursorPos($X, $Y) | Out-Null }
+      '/scroll' { [DeskNative]::SetCursorPos($X, $Y) | Out-Null
                   [DeskNative]::mouse_event(0x0800, 0, 0, 120 * [int]$q['delta'], [UIntPtr]::Zero) }
       '/type'   { [System.Windows.Forms.SendKeys]::SendWait(($q['text'] -replace '([+^%~(){}\[\]])', '{$1}')) }
       '/key'    { [System.Windows.Forms.SendKeys]::SendWait($q['keys']) }
       default   { $text = 'unknown path' }
     }
-    Send-Reply $stream ($(if ($text -eq 'ok') { 200 } else { 404 })) 'text/plain' ([Text.Encoding]::UTF8.GetBytes($text))
+    if (-not $sent) { Send-Reply $stream ($(if ($text -eq 'ok') { 200 } else { 404 })) 'text/plain' ([Text.Encoding]::UTF8.GetBytes($text)) }
   } catch {
     try { Send-Reply $stream 500 'text/plain' ([Text.Encoding]::UTF8.GetBytes($_.Exception.Message)) } catch { }
   } finally { $client.Close() }
