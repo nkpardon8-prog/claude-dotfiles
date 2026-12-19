@@ -334,7 +334,8 @@ def keep_current(repo: Repo) -> tuple[str, bool]:
             return "", True
         err = str(res.get("err") or "")
         log(f"keep-current: not updated {repo.top}: {err.strip()[:300]}")
-        if res.get("in_the_way") or "would be overwritten by checkout" in err or "would be removed by checkout" in err:
+        if (res.get("in_the_way") or "would be overwritten by checkout" in err
+                or "would be removed by checkout" in err):
             return (f"Main folder {repo.top} could not update to {repo.base}: untracked files in the way "
                     f"(git status). Not changed."), False
         return "", False
