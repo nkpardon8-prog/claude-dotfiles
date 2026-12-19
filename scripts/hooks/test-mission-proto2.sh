@@ -219,6 +219,19 @@ has "rc=4" "$(ps2 2 "$W2" "$H1")" "4k a base holding an earlier commit of an iso
 W3="${R}-wt3"; wt "$W3" three "$B"
 has "rc=4" "$(ps2 2 "$W3" "$B" 1)" "4l part needing the parked part is refused"
 has "log ok" "$(ps2 3 "$W3" "$B")" "4m an independent part proceeds on the clean base"
+# isolation counts only the parked part's own commits: dev work merged INTO the parked branch does not block
+mk isomerge
+start_part 1
+D=$(git -C "$R" rev-parse HEAD | cut -c1-12); WD="${R}-wtd"; wt "$WD" dev "$D"; ( cd "$WD" && printf x > dev.txt && git add dev.txt && git commit -qm dev-advance ) >/dev/null 2>&1; DV=$(git -C "$WD" rev-parse HEAD | cut -c1-12)
+P1=$(commit "$W" "bad-own")
+( cd "$W" && git merge -q --no-ff --no-edit "$DV" ) >/dev/null 2>&1; PM=$(git -C "$W" rev-parse HEAD | cut -c1-12)
+eq 1 "$(git -C "$W" rev-list --count --merges "$B..$PM")" "4k1 (setup) the parked range holds a real merge of dev"
+lg "[mission] FAIL part=1 park=blocking disposition=isolated range=$B..$PM" m1-fail-park >/dev/null
+lg "[mission] PART-RETIRED part=1" m1-part-retired >/dev/null
+W5="${R}-wt5"; wt "$W5" five "$DV"
+has "log ok" "$(ps2 2 "$W5" "$DV")" "4k2 a base holding only dev commits merged into an isolated range proceeds"
+W6="${R}-wt6"; wt "$W6" six "$P1"
+has "rc=4" "$(ps2 3 "$W6" "$P1")" "4k3 a base holding the parked part's own commit is still refused"
 # three-part chain: 1 parks, 2 needs 1, 3 needs 2 -> both refused
 mk chain
 start_part 1

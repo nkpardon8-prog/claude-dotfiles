@@ -871,11 +871,12 @@ _p2_check_ps() {
         || _mw_emit_refuse log 4 "REFUSED: needs part $_c_n but its anchor ${_c_a:-?} is not in base=$_c_b"
     done
   fi
-  # isolation: no commit of an isolated park range may be in the new base (an empty range blocks nothing)
+  # isolation: no commit the parked part made itself may be in the new base (an empty range blocks nothing).
+  # --first-parent keeps it to the part's own line: dev commits merged into the part are not the part's work.
   printf '%s\n' "$P2S" | awk -F'\t' '$1 ~ /^(g[0-9]+-)?m[0-9]+-fail-park$/ && $2 ~ / disposition=isolated / { print $2 }' \
   | while IFS= read -r _c_pk; do
       _c_rg=$(_p2_fv "$_c_pk" range)
-      for _c_c in $(git -C "$_c_wt" rev-list "$_c_rg" 2>/dev/null); do
+      for _c_c in $(git -C "$_c_wt" rev-list --first-parent "$_c_rg" 2>/dev/null); do
         _p2_isanc "$_c_wt" "$_c_c" "$_c_b" && { echo x; break; }
       done
     done | grep -q x && _mw_emit_refuse log 4 "REFUSED: base=$_c_b contains a commit from an isolated (parked) range"
