@@ -57,6 +57,11 @@ base_file() { # base_file <name>: the version both hosts start from
         '    my $status = run_install($dir);' '    return $status;' '}' '' '1;'
 }
 for t in t1 t2 t3 t4 t5 t6 t7 t8 t9 t10 t11; do base_file "$t" > "$SEED/$t.pl"; done
+base_rules() { # a CLAUDE.md-shaped file whose version line hosts move forward
+    printf '%s\n' '# Rules' '' 'Rules version: 2026-12-04.' '' 'Push only through the safe gate.' \
+        'Never echo a secret value.' 'Review every change with Sol.'
+}
+for r in r1 r2 r3 r4; do base_rules > "$SEED/$r.md"; done
 echo notes > "$SEED/notes.txt"
 ( cd "$SEED" && git checkout -q -b main 2>/dev/null; git add -A && git commit -qm "seed" && git push -q origin main ) \
     || { echo "fixture seed failed"; exit 1; }
