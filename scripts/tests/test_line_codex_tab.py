@@ -265,6 +265,17 @@ class ClaudeRealScreens(Base):
     def test_claudes_own_placeholder_hint_is_empty(self):
         self.assertEqual(self.m.claude_box(self.idle(composer='Try "fix lint errors"'))[0], "idle")
 
+    def test_only_the_real_closing_border_ends_the_box(self):
+        def box(*rows, name=""):
+            opening = f"──── {name} " + "─" * 40 if name else RULE
+            opening = opening[:39] + "─" if name else opening
+            return "\n".join(["done", opening, *rows, RULE, "  ? for shortcuts"]) + "\n"
+        self.assertEqual(self.m.claude_box(box("❯ ", name="my-session")), ("idle", ""))
+        divider = "  " + "─" * 10
+        for draft in (["❯ ", divider], ["❯ ", divider, "  more"], ["❯ text", divider],
+                      ["❯ text", divider, "  ❯ ", divider]):
+            self.assertEqual(self.m.claude_prompt(box(*draft))[0], "unknown", draft)
+
     def deliver_fixture(self, pre):
         """Run deliver_locked on a Pane Claude window whose screen starts as `pre`; the fake window shows the typed
         message in its box after typing and in its transcript (box empty again) after Enter."""

@@ -388,6 +388,17 @@ OUT=$(HOME="$TMPHOME" ./ctx-gate-precompact-safety.sh <<< '{"session_id":"foo","
 if [ -z "$OUT" ]; then pass "3j: precompact trigger=auto ctx=78 sentinel-present → allow"; else fail "3j: precompact sentinel-present → expected allow (empty), got: $OUT"; fi
 rm -rf "$TMPHOME"
 
+# 3j-consumed — the delivery helper consumed the sentinel just before typing: /pre-compact still ran.
+TMPHOME=$(mktemp -d)
+mkdir -p "$TMPHOME/.claude/progress" && chmod 700 "$TMPHOME/.claude/progress"
+printf '65\n' > "$TMPHOME/.claude/progress/ctx-foo.txt"
+printf '{"schema_version":3}\n' > "$TMPHOME/.claude/progress/auto-compact-foo.json.consumed"
+OUT=$(HOME="$TMPHOME" ./ctx-gate-precompact-safety.sh <<< '{"session_id":"foo","trigger":"auto","hook_event_name":"PreCompact"}' 2>/dev/null)
+if [ -z "$OUT" ]; then pass "3j-consumed: native compact allowed while a delivery is under way"; else fail "3j-consumed: precompact" "expected allow (empty), got: $OUT"; fi
+OUT=$(HOME="$TMPHOME" ./ctx-gate-on-prompt-submit.sh <<< '{"session_id":"foo","prompt":"x","hook_event_name":"UserPromptSubmit"}' 2>/dev/null)
+if [ -z "$OUT" ]; then pass "3j-consumed: no nudge to run /pre-compact again"; else fail "3j-consumed: submit" "expected silence, got: $OUT"; fi
+rm -rf "$TMPHOME"
+
 # 3k — PreCompact, trigger=manual, ctx=96, no sentinel: expect empty (never block manual)
 TMPHOME=$(mktemp -d)
 mkdir -p "$TMPHOME/.claude/progress" && chmod 700 "$TMPHOME/.claude/progress"
@@ -761,6 +772,27 @@ elif [ ! -f "$TMPHOME/.claude/progress/auto-compact-oldsid.json" ]; then
   pass "3l-compact-sentinel-consumed: source=compact retires the sentinel, no anomaly warning"
 else
   fail "3l-compact-sentinel-consumed" "sentinel survived a confirmed compaction (retain-and-confirm would never terminate): $OUT"
+fi
+rm -rf "$TMPHOME"
+
+# 3l-compact-consumed: the helper consumed the sentinel before typing; the primer still knows that
+# /pre-compact ran here (missing handoff file → warning) and retires the consumed sentinel.
+TMPHOME=$(mktemp -d)
+mkdir -p "$TMPHOME/repo" "$TMPHOME/.claude/progress" && chmod 700 "$TMPHOME"
+printf '{"schema_version":2,"target_tty":"/dev/ttys001","originating_command":"pre-compact","cwd":"%s/repo"}\n' "$TMPHOME" > "$TMPHOME/.claude/progress/auto-compact-oldsid.json.consumed"
+JSON="{\"session_id\":\"oldsid\",\"source\":\"compact\",\"cwd\":\"$TMPHOME/repo\",\"hook_event_name\":\"SessionStart\"}"
+OUT=$(HOME="$TMPHOME" ./post-compact-primer.sh <<< "$JSON" 2>/dev/null)
+if printf '%s' "$OUT" | jq -e '.hookSpecificOutput.additionalContext | contains("handoff file (CLAUDE.local.oldsid.md) is missing")' >/dev/null 2>&1; then
+  pass "3l-compact-consumed: missing handoff file still reported"
+else
+  fail "3l-compact-consumed" "expected the missing-handoff warning, got: $OUT"
+fi
+printf '# handoff\n\n<!-- END-OF-HANDOFF schema=v1 sid=oldsid nonce=test-consumed-nonce -->\n' > "$TMPHOME/repo/CLAUDE.local.oldsid.md"
+OUT=$(HOME="$TMPHOME" ./post-compact-primer.sh <<< "$JSON" 2>/dev/null)
+if printf '%s' "$OUT" | grep -q 'POST-COMPACT SESSION' && [ ! -e "$TMPHOME/.claude/progress/auto-compact-oldsid.json.consumed" ]; then
+  pass "3l-compact-consumed: resume directive emitted, consumed sentinel retired"
+else
+  fail "3l-compact-consumed" "expected POST-COMPACT nav and no .consumed left, got: $OUT"
 fi
 rm -rf "$TMPHOME"
 
@@ -2398,19 +2430,19 @@ fi
 rm -rf "$TMPHOME"
 
 # W2 fixture: the valid sid/cwd/sentinel/handoff fixture of 3l-compact-sentinel-consumed plus the
-# sentinel's .attempts file, the ctx sidecar and a one-shot transfer-arrived notice.
+# consumed sentinel, the ctx sidecar and a one-shot transfer-arrived notice.
 _w2_fixture() {
   TMPHOME=$(mktemp -d)
   mkdir -p "$TMPHOME/repo" "$TMPHOME/.claude/progress" && chmod 700 "$TMPHOME"
   printf '# handoff\n\n<!-- END-OF-HANDOFF schema=v1 sid=oldsid nonce=test-worker-nonce -->\n' > "$TMPHOME/repo/CLAUDE.local.oldsid.md"
   printf '{"schema_version":2,"target_tty":"/dev/ttys001","originating_command":"pre-compact","cwd":"%s/repo"}\n' "$TMPHOME" > "$TMPHOME/.claude/progress/auto-compact-oldsid.json"
-  printf '1\n' > "$TMPHOME/.claude/progress/auto-compact-oldsid.json.attempts"
+  printf '1\n' > "$TMPHOME/.claude/progress/auto-compact-oldsid.json.consumed"
   printf '42\n' > "$TMPHOME/.claude/progress/ctx-oldsid.txt"
   : > "$TMPHOME/.claude/progress/transfer-arrived-oldsid"
 }
 _w2_intact() {
   [ -f "$TMPHOME/.claude/progress/auto-compact-oldsid.json" ] \
-    && [ -f "$TMPHOME/.claude/progress/auto-compact-oldsid.json.attempts" ] \
+    && [ -f "$TMPHOME/.claude/progress/auto-compact-oldsid.json.consumed" ] \
     && [ -f "$TMPHOME/.claude/progress/ctx-oldsid.txt" ] \
     && [ -f "$TMPHOME/.claude/progress/transfer-arrived-oldsid" ]
 }

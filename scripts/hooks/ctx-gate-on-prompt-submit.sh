@@ -55,6 +55,7 @@ fi
 # Per codex-review R2 F15: reject symlinks (same-UID attacker could swap sentinel to a
 # file with attacker-controlled mtime to forge "fresh" status).
 SENTINEL_PATH="$HOME/.claude/progress/auto-compact-${SID}.json"
+[ -e "$SENTINEL_PATH" ] || SENTINEL_PATH="$SENTINEL_PATH.consumed"   # a delivery is under way
 if [ -L "$SENTINEL_PATH" ]; then
   ctx_gate_log "submit sid=$SID action=reject-symlink-sentinel"
 elif [ -f "$SENTINEL_PATH" ]; then

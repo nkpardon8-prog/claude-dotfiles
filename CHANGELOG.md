@@ -2,6 +2,32 @@
 
 All notable changes to this Claude Code dotfiles repo. Most recent first.
 
+## 2026-12-19 - auto-compact: one delivery engine, so Terminal windows get one /compact, not three
+
+- Bug: in Terminal.app the Stop hook typed `/compact` and the resume itself, kept the sentinel, and typed
+  another pair at each following Stop (up to 3), with no look at the session: pairs piled up in a busy
+  window's queue and could be joined to a draft.
+- Fix: the Terminal type-in-the-hook and retry-on-Stop code is gone. `auto-compact-pane-deliver.sh` is now
+  `auto-compact-deliver.sh`, the one helper for both transports. The sentinel is permission for ONE delivery:
+  the helper renames it right before its first write, so no crash, full disk or second Stop can repeat it.
+  `/compact` is typed once and never retried; the resume once, after proof that `/compact` was accepted. A
+  cancelled compaction (which writes nothing to the transcript) is recognised from the screen.
+- One helper per session through a kernel lock (`<sentinel>.lock`) instead of a pid file. Re-arming while it
+  is held writes nothing and reports `armed (already ...)`.
+- Arming needs that lock and a nonce no delivery was started for. Lock files are never deleted.
+- The transcript must say idle on both transports; a queued line counts as busy until it is taken or
+  removed, or Claude restarts.
+- The helper clears only text it saw appear. A Pane draft it probed is restored and ends that delivery.
+- Terminal: text in the box other than Claude's placeholder counts as a draft. It waits 5 minutes, then
+  gives up and notifies with the commands; Claude's grey suggestion cannot be told from a draft there.
+- Renamed: tunables `AUTO_COMPACT_PANE_*` -> `AUTO_COMPACT_*`, log verbs `pane-*` -> `deliver-*`. Gone: the
+  `.attempts` counter and the retry tunable. Timeouts count awake time, not time with the lid shut.
+- The primer, both ctx gates and mission-liveness also recognise a consumed sentinel (`.consumed`).
+- `line-codex-tab.py`: `claude_prompt` is now the one parser for Claude's prompt box; the helper uses it. A
+  box whose two borders differ in width, or with a divider typed in it, reads as unknown.
+- Proof: `test-auto-compact-terminal.sh` (new; 31 of its first 36 checks failed on the old hook). The
+  typing sequence was run live once in a scratch Terminal window, before the one-permission rework.
+
 ## 2026-12-18 - revert guard: fail-closed fixes; forward edits of a one-line foreign change stay refused
 
 - 12-18 false positive: the other Mac's 395764d4 changed one line of CLAUDE.md (`Rules version`);

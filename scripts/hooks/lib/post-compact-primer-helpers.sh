@@ -144,9 +144,11 @@ primer_find_sentinel_for_cwd() {
   # When session_id is known, try the exact sentinel path first.
   if [ -n "$session_id" ]; then
     local exact_candidate="$HOME/.claude/progress/auto-compact-${session_id}.json"
-    if [ -f "$exact_candidate" ]; then
+    local sentinel_file="$exact_candidate"
+    [ -f "$sentinel_file" ] || sentinel_file="$exact_candidate.consumed"
+    if [ -f "$sentinel_file" ]; then
       local sent_cwd
-      sent_cwd=$(ac_read_sentinel_cwd "$exact_candidate" 2>/dev/null) || sent_cwd=""
+      sent_cwd=$(ac_read_sentinel_cwd "$sentinel_file" 2>/dev/null) || sent_cwd=""
       if [ -n "$sent_cwd" ]; then
         local sent_cwd_canon
         sent_cwd_canon=$(ac_canonicalize_path "$sent_cwd") || sent_cwd_canon="$sent_cwd"
@@ -158,7 +160,7 @@ primer_find_sentinel_for_cwd() {
             SENTINEL_PRESENT="true"
             SENTINEL_PATH="$exact_candidate"
             SENTINEL_SID8=$(ac_compute_sid8 "$sentinel_sid_full")
-            SENTINEL_NONCE=$(jq -r '.marker_nonce // empty' "$exact_candidate" 2>/dev/null) || SENTINEL_NONCE=""
+            SENTINEL_NONCE=$(jq -r '.marker_nonce // empty' "$sentinel_file" 2>/dev/null) || SENTINEL_NONCE=""
             ctx_gate_log "primer_sentinel_bind session_id=${session_id} mode=strict path=$exact_candidate"
             return 0
           fi

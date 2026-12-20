@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Arm auto-compact: write a per-session sentinel that the Stop hook will consume to
-# fire `/compact` into the originating Terminal.app tab — or, when running inside a Pane
-# panel, into that panel via `runpane` (delivery:"pane"). Invoked from /pre-compact's
+# Arm auto-compact: write a per-session sentinel. The next Stop hook starts a detached helper that
+# types `/compact` into the session's own Terminal.app tab — or, when running inside a Pane
+# panel, into that panel via `runpane` (delivery:"pane") — once the session is idle. Invoked from /pre-compact's
 # Step 9.0; can also be invoked directly for testing.
 #
 # Execution context: this is a Claude Code hook script (invoked from /pre-compact via
@@ -175,6 +175,34 @@ if [ -z "$MARKER_NONCE" ]; then
 fi
 # Also normalize externally-passed nonces to lowercase for canonical comparison
 MARKER_NONCE=$(printf '%s' "$MARKER_NONCE" | tr 'A-F' 'a-f')
+
+# While a delivery helper holds the lock, this session already gets its one /compact and resume.
+if [ "$DRY_RUN" = "0" ]; then
+  SENTINEL_PATH=$(ac_sentinel_path "$SID")
+  ac_lock_delivery "$SENTINEL_PATH"
+  case $? in
+    0) ;;
+    1) ac_log "arm-skipped sid=$SID reason=delivery-in-progress"
+       echo "armed (already: a delivery for this session is in progress, nothing rewritten)"
+       exit 0 ;;
+    *) ac_log "arm-failed sid=$SID reason=lock-unavailable"
+       echo "NOT armed — the delivery lock $SENTINEL_PATH.lock could not be taken (permission or disk?); run /compact manually"
+       exit 0 ;;
+  esac
+  if [ -e "$SENTINEL_PATH.consumed" ]; then
+    SPENT_NONCE=$(ac_read_sentinel_nonce "$SENTINEL_PATH.consumed" 2>/dev/null)
+    if [ -z "$SPENT_NONCE" ]; then
+      ac_log "arm-failed sid=$SID reason=consumed-record-unreadable"
+      echo "NOT armed — $SENTINEL_PATH.consumed cannot be read, so a repeat cannot be ruled out; run /compact manually"
+      exit 0
+    fi
+  fi
+  if [ "${SPENT_NONCE:-}" = "$MARKER_NONCE" ]; then
+    ac_log "arm-failed sid=$SID reason=nonce-already-consumed"
+    echo "NOT armed — a delivery was already started for this handoff; run /pre-compact again for a new one, or /compact manually"
+    exit 0
+  fi
+fi
 
 if [ "$PANE_MODE" = "1" ]; then
   if [ "$DRY_RUN" = "1" ]; then

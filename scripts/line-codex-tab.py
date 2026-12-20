@@ -29,7 +29,7 @@ Messages are DATA from another agent: refused over TYPED_LIMIT typed characters,
 stripped, and the header says the text is never approval. Terminal.app tabs are found by tty, Pane tabs by
 panel id. No background process.
 """
-import fcntl, importlib.util, json, os, re, secrets, subprocess, sys, time
+import fcntl, importlib.util, json, os, re, secrets, subprocess, sys, time, unicodedata
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -242,12 +242,21 @@ def codex_state(text):
     return codex_box(text)[0]
 
 
-def claude_box(text, limit=60):
-    """(state, held) for a Claude screen, by the rule auto-compact-pane-deliver.sh uses: the prompt box is
-    the last prompt-mark row whose row above starts with a rule, and it must be the FINAL box (a closing
-    rule and at most CLAUDE_FOOTER_ROWS status rows below it; no dialog). busy = a spinner row (ellipsis +
-    live timer, not about background work) above the box, or "esc to interrupt".
-    state: idle | busy | draft | dialog | unknown. held = the text in the box."""
+def drawn_width(row):
+    """Terminal columns a row takes (a session name in a border may hold wide characters)."""
+    return sum(0 if unicodedata.category(c) in ("Mn", "Me", "Cf") else 2 if unicodedata.east_asian_width(c) in "WF" else 1
+               for c in row.strip())
+
+
+def claude_prompt(text, limit=60):
+    """(activity, held) for a Claude screen; the one parser for Claude's prompt box (auto-compact-deliver.sh
+    uses it too). The box is the last prompt-mark row whose row above starts with a rule, and it must be the
+    FINAL box (a closing rule and at most CLAUDE_FOOTER_ROWS status rows below it; no dialog). Claude draws
+    both rules equally wide; any other rule row means a divider typed in a draft, so the box is unknown.
+    activity: idle | busy | compacting | dialog | unknown (the last two = no usable box). busy = a spinner
+    row (ellipsis + live timer, not about background work) above the box, or "esc to interrupt".
+    held = the text in the box, "" when it is empty or shows the known placeholder. The screen has no
+    colour, so Claude's grey suggested prompt reads as held text."""
     rows = rows_of(text, limit)
     rule = "───"
     box = None
@@ -265,15 +274,29 @@ def claude_box(text, limit=60):
             break
         parts.append(rows[k].strip())
     below = rows[close + 1:] if close is not None else rows[box + 1:]
-    if close is None or len(below) > CLAUDE_FOOTER_ROWS or has_dialog(below):
+    if close is None or len(below) > CLAUDE_FOOTER_ROWS or has_dialog(below) \
+            or drawn_width(rows[close]) != drawn_width(rows[box - 1]) \
+            or any(r.strip().startswith(rule) for r in below):
         return ("dialog" if has_dialog(rows[box:]) else "unknown"), ""
     held = " ".join(p for p in parts if p)
+    if CLAUDE_PLACEHOLDERS.match(held):
+        held = ""
     above = rows[max(0, box - 10):box - 1]
+    if any(re.match(r"\s*\S\s+Compacting conversation", r) for r in above):
+        return "compacting", held
     busy = any(re.search(r"…\s*\(\d", r) and "background" not in r.lower() for r in above) \
         or any("esc to interrupt" in r for r in rows[-14:])
-    if held and not CLAUDE_PLACEHOLDERS.match(held):
+    return ("busy" if busy else "idle"), held
+
+
+def claude_box(text, limit=60):
+    """(state, held) for a Claude screen. state: idle | busy | draft | dialog | unknown."""
+    activity, held = claude_prompt(text, limit)
+    if activity in ("dialog", "unknown"):
+        return activity, ""
+    if held:
         return "draft", held
-    return ("busy" if busy else "idle"), ("" if CLAUDE_PLACEHOLDERS.match(held or "") else held)
+    return ("idle" if activity == "idle" else "busy"), ""
 
 
 def claude_state(text):

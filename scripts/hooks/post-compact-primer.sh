@@ -271,10 +271,9 @@ CWD_CANON=$(ac_canonicalize_path "$CWD") || CWD_CANON="$CWD"
 # primer_resolve_handoff_path uses it to prefer the SID-tagged handoff file.
 # SENTINEL LIFECYCLE:
 # - /pre-compact Step 9.0 writes: $HOME/.claude/progress/auto-compact-${SID}.json
-# - Stop hook atomically RENAMES it to ${SENTINEL_PATH}.claim.<pid> to claim it, then RESTORES
-#   it after firing (firing proves DELIVERY, not compaction) with an incremented .attempts.
-# - For source=compact: the sentinel is normally PRESENT at primer time, and THIS script
-#   retires it - a confirmed compaction is the only real proof of effect (2026-08-02).
+# - auto-compact-deliver.sh renames it to <sentinel>.consumed right before typing /compact; the lookup
+#   below accepts either name, because both mean /pre-compact ran here.
+# - For source=compact: THIS script retires whichever is there (a confirmed compaction).
 # - For source=resume/startup/clear: unconsumed sentinel means /pre-compact ran but
 #   /compact never fired (laptop close, crash, etc.). Hard channel was lost.
 # Phase 2 (Round 4): pass $SID so primer_find_sentinel_for_cwd can bind to the
@@ -392,19 +391,11 @@ fi
 # See plan Architecture Overview "Source-routing decision matrix" for the full table.
 case "$SOURCE" in
   compact)
-    # The sentinel is normally PRESENT here: the Stop hook retains it after firing (firing is
-    # not proof of compaction) and this branch is where it is retired, because source=compact
-    # means a compaction demonstrably happened. resume/startup/clear can also legitimately
-    # carry a sentinel - there it means /pre-compact ran but /compact never fired.
-    # CONFIRMATION OF EFFECT (2026-08-02). Reaching this branch means source=compact, i.e. a
-    # compaction DEMONSTRABLY happened - so this, not the Stop hook's "AppleScript wrote the
-    # text", is where the sentinel is retired. The Stop hook now deliberately RETAINS the
-    # sentinel after firing, because a typed `/compact` that lands while the session is busy is
-    # swallowed as an ordinary prompt and never compacts anything; retaining it lets the next
-    # Stop retry. A sentinel still present here used to be logged as an ANOMALY; under the
-    # retain-and-confirm design it is the NORMAL and expected path.
+    # source=compact means a compaction DEMONSTRABLY happened, so the sentinel is retired
+    # here. On resume/startup/clear a sentinel means /pre-compact
+    # ran but no compaction followed.
     if [ "$SENTINEL_PRESENT" = "true" ]; then
-      rm -f "$SENTINEL_PATH" "${SENTINEL_PATH}.attempts" 2>/dev/null || true
+      rm -f "$SENTINEL_PATH" "${SENTINEL_PATH}.consumed" 2>/dev/null || true
       ctx_gate_log "primer sid=${SID:-unknown} source=compact sentinel-consumed-on-confirmed-compaction path=$SENTINEL_PATH"
     fi
     ANOMALY_WARNING=""

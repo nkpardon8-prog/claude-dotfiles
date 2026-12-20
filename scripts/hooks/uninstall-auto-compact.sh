@@ -9,6 +9,7 @@
 #   - The log at ~/.claude/logs/auto-compact.log
 #
 # Does NOT remove:
+#   - The empty delivery locks (auto-compact-*.json.lock): a helper may still hold one
 #   - The hook script itself (~/.claude-dotfiles/scripts/hooks/auto-compact-after-pre-compact.sh)
 #   - The arming script (~/.claude-dotfiles/scripts/hooks/arm-auto-compact.sh)
 #   - The Step 9.0 block in pre-compact.md (the skill detects no hook is registered and
@@ -45,7 +46,7 @@ echo "removed Stop hook entry from $SETTINGS"
 
 # Clean up runtime state.
 rm -f "$HOME/.claude/progress/auto-compact-"*.json 2>/dev/null
-rm -f "$HOME/.claude/progress/auto-compact-"*.json.claim.* 2>/dev/null
+rm -f "$HOME/.claude/progress/auto-compact-"*.json.consumed 2>/dev/null
 rm -f "$HOME/.claude/logs/auto-compact.log" 2>/dev/null
 echo "cleaned sentinels + log"
 
