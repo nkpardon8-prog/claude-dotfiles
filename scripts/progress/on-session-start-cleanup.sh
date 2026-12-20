@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# SessionStart cleanup — removes progress files older than 7 days.
+# SessionStart cleanup — removes progress files older than 7 days, but never a delivery lock: a running
+# helper may hold an old one (see ac_lock_delivery).
 mkdir -p "$HOME/.claude/progress" 2>/dev/null
 chmod 700 "$HOME/.claude/progress" 2>/dev/null
-find "$HOME/.claude/progress" -type f -mtime +7 -delete 2>/dev/null
+find "$HOME/.claude/progress" -type f -mtime +7 ! -name 'auto-compact-*.lock' -delete 2>/dev/null
 # Prune stale auto-compact sentinels (and consumed ones a crashed helper left) older than 720 minutes (12h).
 # Covers cases where /pre-compact armed auto-compact but Terminal was killed, or the user
 # walked away for an afternoon before the Stop hook fired. 12h is the realistic

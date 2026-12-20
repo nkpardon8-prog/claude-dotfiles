@@ -178,10 +178,20 @@ MARKER_NONCE=$(printf '%s' "$MARKER_NONCE" | tr 'A-F' 'a-f')
 
 # While a delivery helper holds the lock, this session already gets its one /compact and resume.
 if [ "$DRY_RUN" = "0" ]; then
-  ac_lock_delivery "$(ac_sentinel_path "$SID")"
-  if [ "$?" = "1" ]; then
-    ac_log "arm-skipped sid=$SID reason=delivery-in-progress"
-    echo "armed (already: a delivery for this session is in progress, nothing rewritten)"
+  SENTINEL_PATH=$(ac_sentinel_path "$SID")
+  ac_lock_delivery "$SENTINEL_PATH"
+  case $? in
+    0) ;;
+    1) ac_log "arm-skipped sid=$SID reason=delivery-in-progress"
+       echo "armed (already: a delivery for this session is in progress, nothing rewritten)"
+       exit 0 ;;
+    *) ac_log "arm-failed sid=$SID reason=lock-unavailable"
+       echo "NOT armed — the delivery lock $SENTINEL_PATH.lock could not be taken (permission or disk?); run /compact manually"
+       exit 0 ;;
+  esac
+  if [ "$(ac_read_sentinel_nonce "$SENTINEL_PATH.consumed" 2>/dev/null)" = "$MARKER_NONCE" ]; then
+    ac_log "arm-failed sid=$SID reason=nonce-already-consumed"
+    echo "NOT armed — a delivery was already started for this handoff; run /pre-compact again for a new one, or /compact manually"
     exit 0
   fi
 fi

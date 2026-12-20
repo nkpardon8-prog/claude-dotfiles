@@ -174,6 +174,7 @@ if [ "$RC" = "0" ] && [ -z "$OUT" ]; then
 else
   fail "must yield to auto-compact" "rc=$RC out=$(printf '%s' "$OUT" | head -c 200)"
 fi
+touch -t 202601010000 "$(ac_sentinel_path "$SID")"   # consuming keeps the arming time, however long the wait was
 mv "$(ac_sentinel_path "$SID")" "$(ac_sentinel_path "$SID").consumed"
 run_hook "$SID" "p2" "$T"
 if [ "$RC" = "0" ] && [ -z "$OUT" ]; then

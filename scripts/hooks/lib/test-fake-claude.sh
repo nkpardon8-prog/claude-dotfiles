@@ -10,12 +10,13 @@
 #   delivery_pid <log>          the pid of the helper dispatched last
 
 fake_claude_start() {
-  FAKE_CLAUDE_DIR="$1/fake-claude.$RANDOM"
-  mkdir -p "$FAKE_CLAUDE_DIR"
+  FAKE_CLAUDE_DIR=$(mktemp -d "$1/fake-claude.XXXXXX")
   mkfifo "$FAKE_CLAUDE_DIR/jobs" "$FAKE_CLAUDE_DIR/done"
+  # Both FIFOs are opened read-write: a one-way open blocks, and a signal then fails it (EINTR).
   cat > "$FAKE_CLAUDE_DIR/session.sh" <<'SESSION'
-echo "$$ $(tty)" > "$1/done"
-while read -r job < "$1/jobs"; do bash "$job" > /dev/null 2>&1; echo "$?" > "$1/done"; done
+exec 3<>"$1/jobs" 4<>"$1/done"
+echo "$$ $(tty)" >&4
+while read -r job <&3; do bash "$job" > /dev/null 2>&1 3>&- 4>&-; echo "$?" >&4; done
 SESSION
   python3 -c '
 import os, pty, sys
@@ -28,15 +29,15 @@ except OSError:
     pass
 os.waitpid(pid, 0)' "$FAKE_CLAUDE_DIR" </dev/null >/dev/null 2>&1 &
   # shellcheck disable=SC2034  # read by the suites that source this
-  read -r FAKE_CLAUDE_PID FAKE_CLAUDE_TTY < "$FAKE_CLAUDE_DIR/done"
+  read -t 60 -r FAKE_CLAUDE_PID FAKE_CLAUDE_TTY <> "$FAKE_CLAUDE_DIR/done" || { echo "fake claude did not start" >&2; exit 1; }
 }
 
 in_fake_claude() {
   local rc
   cat > "$FAKE_CLAUDE_DIR/stdin"
   { export -p; printf 'cd %q\n' "$PWD"; printf '%q ' "$@"; printf '< %q\n' "$FAKE_CLAUDE_DIR/stdin"; } > "$FAKE_CLAUDE_DIR/job.sh"
-  echo "$FAKE_CLAUDE_DIR/job.sh" > "$FAKE_CLAUDE_DIR/jobs"
-  read -r rc < "$FAKE_CLAUDE_DIR/done"
+  echo "$FAKE_CLAUDE_DIR/job.sh" 1<> "$FAKE_CLAUDE_DIR/jobs"
+  read -t 60 -r rc <> "$FAKE_CLAUDE_DIR/done" || { echo "fake claude did not answer" >&2; exit 1; }
   return "$rc"
 }
 

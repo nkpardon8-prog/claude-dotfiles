@@ -63,7 +63,8 @@ STUB_LOG="$T/stub-calls.log"
 #                     STUB_GHOST=<text>: Claude's grey suggestion, drawn only while the box is empty.
 #                     STUB_FOOTER=<rows>: extra rows under the footer (background task counter,
 #                     the background agent list with live timers).
-#   panels input --text X   → X is appended to the box
+#   panels input --text X   → X is appended to the box. STUB_TYPE=fails: nothing is inserted and it
+#                     answers ok:false; STUB_TYPE=reply-lost: inserted, but it answers ok:false
 #   panels input --keys enter → submits the box: "/compact" starts a compaction (STUB_COMPACT=
 #                     ok (default, 2.1.32x: nothing written until the boundary) | legacy (2.1.319:
 #                     a "/compact" user line at once) | cancel (stops after 1s, lone caveat, no
@@ -119,14 +120,16 @@ if os.environ.get("STUB_FOOTER"):   # background counters / agent rows drawn und
     footer += "\n" + os.environ["STUB_FOOTER"]
 pane = {"isPresent": True, "hasUndeliveredText": True} if os.environ.get("STUB_PANE_UNDELIVERED") == "1" else {"isPresent": False, "hasUndeliveredText": False}
 box = sys.argv[1] or os.environ.get("STUB_GHOST", "")   # grey suggestion only in an empty box
-text = "output\n" + above + "\n\n───── my-session ─\n❯ " + box + "\n───────\n" + footer
+text = "output\n" + above + "\n\n───── my-session ─\n❯ " + box + "\n" + "─" * 18 + "\n" + footer
 print(json.dumps({"ok": True, "state": {"activityStatus": "active"}, "composer": pane, "text": text}))
 PY
     ;;
   "panels input")
     if [ -n "$text" ]; then
+      [ "${STUB_TYPE:-}" = "fails" ] && { echo '{"ok":false}'; exit 0; }
       [ "$text" = "/compact" ] && printf 'turn_done=%s\n' "$([ -f "$STUB_TURN_DONE" ] && echo 1 || echo 0)" >> "$STUB_LOG"
       printf '%s' "$(held)$text" > "$STUB_HELD_FILE"
+      [ "${STUB_TYPE:-}" = "reply-lost" ] && { echo '{"ok":false}'; exit 0; }
     elif [ "$keys" = "enter" ]; then
       case "$(held)" in "/post-compact-resume "*) [ "${STUB_RESUME_ENTER_FAIL:-0}" = "1" ] && { echo '{"ok":false}'; exit 0; } ;; esac
       n=$(cat "$STUB_ENTERS" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$STUB_ENTERS"
@@ -477,8 +480,37 @@ wait_helper
 expect "logged deliver-draft-detected" "$(grep -q "deliver-draft-detected sid=$SID" "$LOG" && echo 1)"
 expect "draft left exactly as it was" "$([ "$(cat "$STUB_HELD_FILE")" = "half-typed thought" ] && echo 1)"
 expect "Enter never pressed" "$([ "$(enters)" = "0" ] && echo 1)"
-expect "probed once, then waited (known draft)" "$([ "$(compact_types)" = "1" ] && echo 1)"
-expect "never-idle ends that arming, visible note" "$(grep -q "reason=never-idle" "$LOG" && grep -q "notify " "$LOG" && [ ! -e "$SP" ] && echo 1)"
+expect "the probe was a write: that arming is spent at once, visible note" "$([ "$(compact_types)" = "1" ] && grep -q "reason=draft-in-the-box" "$LOG" && grep -q "notify " "$LOG" && [ ! -e "$SP" ] && echo 1)"
+rm -f "$STUB_HELD_FILE"; hook "test-panel_1"; wait_helper
+expect "draft gone, a later Stop types nothing" "$([ "$(compact_types)" = "1" ] && echo 1)"
+
+echo "== the box already held /compact before we wrote: never typed over, never cleared =="
+for _type in "" fails; do
+  reset; write_pane_sentinel
+  printf '%s' "/compact" > "$STUB_HELD_FILE"
+  STUB_TYPE="$_type" AUTO_COMPACT_BOX_TIMEOUT_SEC=1 hook "test-panel_1"
+  wait_helper
+  expect "left exactly as it was, no input (type=${_type:-works})" "$([ "$(cat "$STUB_HELD_FILE")" = "/compact" ] && ! grep -q '^panels input' "$STUB_LOG" && echo 1)"
+done
+
+echo "== typing failed and nothing changed: nothing is cleared =="
+reset; write_pane_sentinel
+printf '%s' "half-typed thought" > "$STUB_HELD_FILE"
+STUB_TYPE=fails AUTO_COMPACT_LOOK_SEC=1 hook "test-panel_1"
+wait_helper
+expect "draft intact, no key sent, owner told" "$([ "$(cat "$STUB_HELD_FILE")" = "half-typed thought" ] && ! grep -q -- '--keys' "$STUB_LOG" && grep -q "notify " "$LOG" && echo 1)"
+
+echo "== typing reported failed but our text is there: cleared, not submitted =="
+reset; write_pane_sentinel
+STUB_TYPE=reply-lost hook "test-panel_1"
+wait_helper
+expect "box empty again, Enter never pressed" "$([ -z "$(cat "$STUB_HELD_FILE")" ] && [ "$(enters)" = "0" ] && grep -q "deliver-clear .*result=cleared" "$LOG" && echo 1)"
+
+echo "== the owner typed the resume command themselves while compacting: not cleared =="
+reset; write_pane_sentinel
+STUB_USER_TYPES="/post-compact-resume $SID" hook "test-panel_1"
+wait_helper
+expect "their line is untouched and not submitted" "$([ "$(cat "$STUB_HELD_FILE")" = "/post-compact-resume $SID" ] && [ "$(enters)" = "1" ] && grep -q "deliver-resume-skipped" "$LOG" && echo 1)"
 
 echo "== a draft that itself contains /compact → restored intact =="
 reset; write_pane_sentinel

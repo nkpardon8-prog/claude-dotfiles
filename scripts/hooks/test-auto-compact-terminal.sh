@@ -65,6 +65,7 @@ def shown():
 
 def finish_compaction():
     time.sleep(float(os.environ.get("STUB_COMPACT_SEC", "1")))
+    while get("hold-until-resume") and not get("queue") and not get("tab-gone"): time.sleep(0.05)
     if not os.path.exists(path("compacting")): return
     os.remove(path("compacting"))
     if get("boundary-first"): return
@@ -162,6 +163,10 @@ expect "notified with the exact commands" "$(logged "notify .*/compact .*/post-c
 rm -f "$STUB/box"; stop_hook; wait_helper
 expect "that arming is spent: a later Stop types nothing" "$([ "$(writes)" = 0 ] && [ "$(dispatched)" = 1 ] && echo 1)"
 
+echo "== a draft with a blank first row and a typed divider is not an empty box =="
+reset; arm; printf '\n──────────' > "$STUB/box"; AUTO_COMPACT_READY_TIMEOUT_SEC=2 stop_hook; wait_helper
+expect "nothing written" "$([ "$(writes)" = 0 ] && echo 1)"
+
 echo "== Claude's grey suggestion reads like a draft: not typed over =="
 reset; arm; printf 'run the tests' > "$STUB/ghost"; stop_hook; wait_helper
 expect "nothing written" "$([ "$(writes)" = 0 ] && echo 1)"
@@ -174,6 +179,9 @@ expect "delivered one pair" "$([ "$(pairs)" = 1+1 ] && echo 1)"
 echo "== owner starts typing between our look and our write =="
 reset; arm; printf 'hi' > "$STUB/owner-types-first"; stop_hook; wait_helper
 expect "nothing joined or submitted" "$([ ! -s "$SUBMITTED" ] && [ "$(cat "$STUB/box")" = hi ] && echo 1)"
+reset; arm; printf 'hi' > "$STUB/owner-types-first"; AUTO_COMPACT_BOX_TIMEOUT_SEC=8 stop_hook
+wait_for '[ -n "$(logged "screen=box-text")" ]'; rm -f "$STUB/box"; wait_helper
+expect "nothing had been written, so it still delivers once the box is empty" "$([ "$(pairs)" = 1+1 ] && echo 1)"
 
 echo "== a /compact is already queued: ours is not added =="
 reset; arm
@@ -191,6 +199,23 @@ printf '%s\n' '{"type":"assistant","message":{"role":"assistant","content":"done
   '{"type":"system","subtype":"stop_hook_summary"}' '{"type":"system","subtype":"turn_duration"}' >> "$TRANSCRIPT"
 AUTO_COMPACT_READY_TIMEOUT_SEC=2 stop_hook; wait_helper
 expect "nothing typed" "$([ "$(writes)" = 0 ] && logged 'reason=never-idle')"
+
+QUEUED='{"type":"queue-operation","operation":"enqueue","content":"next"}'
+TAKEN='{"type":"queue-operation","operation":"dequeue"}'
+echo "== two lines queued, one taken, its turn ends: the other is still waiting =="
+reset; arm; printf '%s\n' "$QUEUED" "$QUEUED" '{"type":"system","subtype":"turn_duration"}' "$TAKEN" >> "$TRANSCRIPT"; turn_starts; turn_ends
+AUTO_COMPACT_READY_TIMEOUT_SEC=2 stop_hook; wait_helper
+expect "nothing typed" "$([ "$(writes)" = 0 ] && logged 'reason=never-idle')"
+
+echo "== what empties the queue: each item taken or removed, popAll, or a restarted Claude =="
+for _emptied in "$TAKEN
+{\"type\":\"queue-operation\",\"operation\":\"remove\",\"content\":\"next\",\"reason\":\"absorbed_mid_turn\"}" \
+  '{"type":"queue-operation","operation":"popAll","content":"next"}' \
+  '{"type":"attachment","attachment":{"type":"hook_success","hookEvent":"SessionStart","hookName":"SessionStart:resume"}}'; do
+  reset; arm; printf '%s\n' "$QUEUED" "$QUEUED" "$_emptied" >> "$TRANSCRIPT"; turn_starts; turn_ends
+  stop_hook; wait_helper
+  expect "delivered after: $(printf '%s' "$_emptied" | tail -1 | cut -c1-70)" "$([ "$(pairs)" = 1+1 ] && echo 1)"
+done
 
 echo "== a transcript that does not say idle: nothing typed =="
 reset; arm; : > "$TRANSCRIPT"; AUTO_COMPACT_READY_TIMEOUT_SEC=2 stop_hook; wait_helper
@@ -230,6 +255,15 @@ echo "== the resume is only mentioned after the boundary, not run =="
 reset; arm; echo 1 > "$STUB/resume-lost"; AUTO_COMPACT_CONFIRM_SEC=2 STUB_COMPACT_SEC=4 stop_hook; wait_helper
 expect "not taken as proof, owner told" "$([ -z "$(logged deliver-resume-confirmed)" ] && [ -n "$(logged deliver-resume-unconfirmed)" ] && logged 'notify ')"
 
+echo "== consuming keeps the time the sentinel was armed =="
+reset; arm; touch -t 202601010000 "$SP"; STUB_COMPACT_SEC=2 stop_hook; wait_for '[ -f "$STUB/compacting" ]'
+expect "same mtime once consumed" "$([ "$(stat -f %Sm -t %Y%m%d%H%M "$SP.consumed")" = 202601010000 ] && echo 1)"
+wait_helper
+
+echo "== the lock file cannot be opened: not armed =="
+reset; mkdir "$SP.lock"; in_fake_claude bash -c '"$0" "" n1 > "$1"' "$ROOT/arm-auto-compact.sh" "$T/arm.out" </dev/null
+expect "says NOT armed, writes no sentinel" "$([ ! -e "$SP" ] && grep -q '^NOT armed' "$T/arm.out" && echo 1)"
+
 echo "== the sentinel cannot be consumed (disk or permission): nothing typed =="
 reset; arm; chflags uchg "$SP"; stop_hook; wait_helper
 expect "nothing written" "$([ "$(writes)" = 0 ] && echo 1)"
@@ -247,6 +281,10 @@ reset; arm; export STUB_COMPACT_SEC=4; stop_hook
 wait_for '[ -f "$STUB/compacting" ]'; kill -9 "$(helper_pid)"; wait_for '[ ! -f "$STUB/compacting" ]'; unset STUB_COMPACT_SEC
 stop_hook; wait_helper
 expect "no second /compact, no second helper" "$([ "$(submitted /compact)" = 1 ] && [ "$(dispatched)" = 1 ] && echo 1)"
+in_fake_claude bash -c '"$0" "" "$2" > "$1"' "$ROOT/arm-auto-compact.sh" "$T/arm.out" "nonce-$$" </dev/null
+expect "the spent nonce cannot arm again" "$([ ! -e "$SP" ] && grep -q '^NOT armed' "$T/arm.out" && echo 1)"
+in_fake_claude bash -c '"$0" "" fresh-nonce > "$1"' "$ROOT/arm-auto-compact.sh" "$T/arm.out" </dev/null
+expect "a fresh nonce can" "$([ -f "$SP" ] && grep -q '^armed' "$T/arm.out" && echo 1)"
 
 echo "== identity changed between Stop and typing =="
 reset; arm; turn_starts; stop_hook; wait_for '[ -n "$(logged "wait=")" ]'
@@ -264,11 +302,12 @@ expect "nothing typed after the opt-out" "$([ "$(writes)" = 0 ] && echo 1)"
 
 echo "== two Stops at the same moment: one helper, one pair =="
 for _round in 1 2 3; do
-  reset; arm
+  reset; arm; echo 1 > "$STUB/hold-until-resume"
   printf '{"session_id":"%s","transcript_path":"%s"}' "$SID" "$TRANSCRIPT" > "$T/stop.json"
   in_fake_claude bash -c '"$0" < "$1" & "$0" < "$1" & wait' "$ROOT/auto-compact-after-pre-compact.sh" "$T/stop.json" </dev/null
   wait_helper
-  expect "round $_round: one helper, one pair" "$([ "$(dispatched)" = 1 ] && [ "$(pairs)" = 1+1 ] && echo 1)"
+  expect "round $_round: one helper" "$([ "$(dispatched)" = 1 ] && echo 1)"
+  expect "round $_round: one pair" "$([ "$(pairs)" = 1+1 ] && echo 1)"
 done
 
 echo "== a Stop hook that is not a child of any claude =="

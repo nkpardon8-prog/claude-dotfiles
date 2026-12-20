@@ -29,7 +29,7 @@ Messages are DATA from another agent: refused over TYPED_LIMIT typed characters,
 stripped, and the header says the text is never approval. Terminal.app tabs are found by tty, Pane tabs by
 panel id. No background process.
 """
-import fcntl, importlib.util, json, os, re, secrets, subprocess, sys, time
+import fcntl, importlib.util, json, os, re, secrets, subprocess, sys, time, unicodedata
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -242,10 +242,17 @@ def codex_state(text):
     return codex_box(text)[0]
 
 
+def drawn_width(row):
+    """Terminal columns a row takes (a session name in a border may hold wide characters)."""
+    return sum(0 if unicodedata.category(c) in ("Mn", "Me", "Cf") else 2 if unicodedata.east_asian_width(c) in "WF" else 1
+               for c in row.strip())
+
+
 def claude_prompt(text, limit=60):
     """(activity, held) for a Claude screen; the one parser for Claude's prompt box (auto-compact-deliver.sh
     uses it too). The box is the last prompt-mark row whose row above starts with a rule, and it must be the
-    FINAL box (a closing rule and at most CLAUDE_FOOTER_ROWS status rows below it; no dialog).
+    FINAL box (a closing rule and at most CLAUDE_FOOTER_ROWS status rows below it; no dialog). Claude draws
+    both rules equally wide; any other rule row means a divider typed in a draft, so the box is unknown.
     activity: idle | busy | compacting | dialog | unknown (the last two = no usable box). busy = a spinner
     row (ellipsis + live timer, not about background work) above the box, or "esc to interrupt".
     held = the text in the box, "" when it is empty or shows the known placeholder. The screen has no
@@ -267,7 +274,9 @@ def claude_prompt(text, limit=60):
             break
         parts.append(rows[k].strip())
     below = rows[close + 1:] if close is not None else rows[box + 1:]
-    if close is None or len(below) > CLAUDE_FOOTER_ROWS or has_dialog(below):
+    if close is None or len(below) > CLAUDE_FOOTER_ROWS or has_dialog(below) \
+            or drawn_width(rows[close]) != drawn_width(rows[box - 1]) \
+            or any(r.strip().startswith(rule) for r in below):
         return ("dialog" if has_dialog(rows[box:]) else "unknown"), ""
     held = " ".join(p for p in parts if p)
     if CLAUDE_PLACEHOLDERS.match(held):

@@ -12,12 +12,13 @@
 #      gone, nothing is typed; once consumed, no later Stop can type for this arming.
 #   3. Type `/compact`, look at the box, and press Enter only if it holds exactly that.
 #   4. Prove Claude ACCEPTED it: "Compacting conversation" on screen, or the transcript. Otherwise clear
-#      our own text if the box holds exactly that, and give up. `/compact` is never typed twice.
+#      our text, if we saw it appear and the box still holds exactly that, and give up. `/compact` is
+#      never typed twice.
 #   5. Accepted → type the resume once; Claude runs a line queued mid-compaction when it ends.
 #   6. Confirm the compaction and the resume from the transcript. A compaction that stops without a
 #      compact_boundary (cancelled: nothing is written, only the screen shows it) is not repeated.
 #
-# The sentinel is renamed back only when positively nothing of ours is in the box, and the wait goes on.
+# The sentinel is renamed back only when positively nothing was written, and the wait goes on.
 # Every ending spends the arming; every unsuccessful one notifies the owner with the commands to run.
 # Runs with the session's delivery lock on fd 9 (ac_lock_delivery), which the kernel frees at exit.
 # Before every write: the claude this was started for is still that process, on that tty, in front.
@@ -27,11 +28,16 @@
 # one DEL per character. Each write re-reads the box in the same osascript call and does nothing when
 # it changed since we judged it. Text in the box cannot be told from Claude's grey suggestion and
 # cannot be probed safely, so it counts as the owner's draft. In Pane the first keystroke can be
-# tested before Enter: a suggestion vanishes, a draft stays and gets our characters taken back out.
+# tested before Enter: a suggestion vanishes, a draft stays and gets our characters taken back out
+# (that was a write, so it ends the delivery).
 #
 # Accepted: an owner who types Claude's literal placeholder text reads as an empty box.
 # Accepted: a box holding only spaces reads as empty.
 # Accepted: a key pressed in the milliseconds between the last check and the write.
+# Accepted: an AppleScript call delayed so long that the tty went to another Claude tab with an identical box.
+# Accepted: someone pointing the no-fire test variables at a copy of the real binary.
+# Accepted: a killed helper's shell keeps the lock until its transport call times out (over-caution only).
+# Accepted: another command quoting the exact resume tags and session id counts as our resume (hides a notice).
 #
 # Tunables (seconds of awake time unless noted): AUTO_COMPACT_POLL_SEC (1), _STABLE_POLLS (2, count),
 # _READY_TIMEOUT_SEC (1800), _BOX_TIMEOUT_SEC (300, idle but text in the box), _KEY_GAP_SEC
@@ -202,11 +208,12 @@ ACTIVITY=unknown; COMPOSER=absent; HELD=""; BOX=""
 bare() { printf '%s' "$1" | tr -d '[:space:]'; }   # a narrow window wraps our text: ignore blanks
 box_is() { [ "$COMPOSER" = "text" ] && [ "$(bare "$HELD")" = "$(bare "$1")" ]; }
 
-# Session transcript, read from the end (last 512KB): idle | busy | unknown.
-#   busy = a turn is running, or a line queued since the last turn began was not taken yet;
+# Session transcript (last 512KB): idle | busy | unknown.
+#   busy = a turn is running, or a queued line was not taken yet, whichever turn it was queued in;
 #   idle = the last turn ended (turn end records, a compact_boundary or an interrupt) and nothing waits;
-#   unknown = no decisive record. Local commands and bookkeeping records are skipped. Lines queued in
-#   earlier turns are not counted: real transcripts do not record how every one of them left the queue.
+#   unknown = no decisive record. Local commands and bookkeeping records are skipped.
+# Queue operations seen in real transcripts: enqueue; dequeue and remove (one line); popAll (all). The
+# queue lives in memory, so a restarted Claude (a SessionStart other than compact) begins with none.
 transcript_state() {
   tail -c 524288 "$TRANSCRIPT" 2>/dev/null | python3 -I -c '
 import json, sys
@@ -219,6 +226,10 @@ for line in sys.stdin:
     kind, sub, op = d.get("type"), d.get("subtype"), d.get("operation")
     if kind == "queue-operation":
         queued = queued + 1 if op == "enqueue" else 0 if op == "popAll" else max(0, queued - 1)
+    elif kind == "attachment":
+        hook = (d.get("attachment") or {}).get("hookName")
+        if hook in ("SessionStart:resume", "SessionStart:startup", "SessionStart:clear"):
+            queued = 0
     elif kind == "system" and sub in ("stop_hook_summary", "turn_duration", "compact_boundary"):
         state = "idle"
     elif kind == "assistant" or (kind == "user" and not d.get("isMeta")):
@@ -228,8 +239,6 @@ for line in sys.stdin:
         c = str(c or "").lstrip()
         if kind == "user" and c.startswith(("<local-command", "<command-name>", "<command-message>")):
             continue
-        if state == "idle":
-            queued = 0
         state = "idle" if kind == "user" and c.startswith("[Request interrupted") else "busy"
 print("busy" if queued else state)
 ' 2>/dev/null || printf 'unknown'
@@ -281,15 +290,14 @@ still_wanted() {
   esac
 }
 
-consume() { mv -f "$SENTINEL" "$CONSUMED" 2>/dev/null && touch "$CONSUMED" 2>/dev/null || give_up sentinel-not-consumed; }
-# Only when positively nothing of ours is in the box.
+consume() { mv -f "$SENTINEL" "$CONSUMED" 2>/dev/null || give_up sentinel-not-consumed; }
+# Only when positively nothing was written.
 give_back() { mv -f "$CONSUMED" "$SENTINEL" 2>/dev/null || give_up sentinel-not-restored; }
 
 # ------------------------------------------------------------------ steps
 
 # Sets VERDICT: ready (empty box) | maybe-ghost (Pane: text that may be Claude's suggestion) |
 # box-text (idle, but the box holds text we must leave alone) | busy; DETAIL is for the log.
-KNOWN_DRAFT=""
 check_ready() {
   local tstate
   VERDICT=busy
@@ -300,7 +308,7 @@ check_ready() {
   [ "$ACTIVITY" = "idle" ] || { DETAIL="$DETAIL screen-$ACTIVITY"; return; }
   case "$COMPOSER" in
     empty) VERDICT=ready ;;
-    text) if [ "$VIA" = "pane" ] && [ "$HELD" != "$KNOWN_DRAFT" ]; then VERDICT=maybe-ghost; else VERDICT=box-text; fi ;;
+    text) if [ "$VIA" = "pane" ] && ! box_is /compact && ! box_is "$RESUME"; then VERDICT=maybe-ghost; else VERDICT=box-text; fi ;;
   esac
 }
 
@@ -331,11 +339,13 @@ wait_ready() {
   done
 }
 
-# Removes our text if the box holds exactly that; never touches other text.
+# Removes our text if we saw it appear and the box still holds exactly that; never touches other text.
 clear_ours() {  # clear_ours <text> <label>
   local result
   read_screen
-  if box_is "$1"; then
+  if [ "$INSERTED" = "0" ]; then
+    result="nothing-to-clear (our text was not seen to appear) composer=$COMPOSER"
+  elif box_is "$1"; then
     write clear "${#1}"
     sleep "$KEY_GAP"
     read_screen
@@ -354,30 +364,32 @@ clear_ours() {  # clear_ours <text> <label>
 }
 
 # type_ours <text> <label> <held-before> → 0 the box holds exactly our text | 1 unknown | 2 positively
-# nothing of ours is in the box (nothing was written, or a draft is back as it was)
+# nothing was written | 3 a draft got our text and is back as it was. INSERTED=1 once the box went from
+# <held-before>, which is never our text, to exactly our text.
 type_ours() {
-  local text="$1" label="$2" before="$3" start
+  local text="$1" label="$2" before="$3" start typed=0
+  INSERTED=0
   if ! write type "$text"; then
     ac_log "deliver-type-failed sid=$SID $WHERE step=$label via=text outcome=$WROTE"
     [ "$WROTE" = "changed" ] && return 2
-    return 1
+    typed=1   # the tool failed, but the text may be there
   fi
   start=$(now)
   while :; do
     sleep "$KEY_GAP"
     read_screen
     if box_is "$text"; then
+      INSERTED=1
       [ -n "$before" ] && ac_log "deliver-suggestion-replaced sid=$SID $WHERE step=$label (the text in the box was Claude's grey suggestion)"
-      return 0
+      return "$typed"
     fi
     if [ -n "$before" ] && box_is "$before$text"; then
       write clear "$((${#text} - 1))"
       sleep "$KEY_GAP"
       read_screen
       [ "$HELD" = "$before" ] || return 1
-      KNOWN_DRAFT="$before"
       ac_log "deliver-draft-detected sid=$SID $WHERE step=$label (the box held real text; our ${#text} characters removed)"
-      return 2
+      return 3
     fi
     [ $(($(now) - start)) -ge "$LOOK" ] && return 1
   done
@@ -413,7 +425,7 @@ deliver_resume() {
   local before="" rc=2
   [ "$COMPOSER" = "absent" ] && return
   [ "$COMPOSER" = "text" ] && before="$HELD"
-  if [ -z "$before" ] || [ "$VIA" = "pane" ]; then type_ours "$RESUME" resume "$before"; rc=$?; fi
+  if [ -z "$before" ] || { [ "$VIA" = "pane" ] && ! box_is "$RESUME"; }; then type_ours "$RESUME" resume "$before"; rc=$?; fi
   if [ "$rc" = "0" ] && press_enter resume; then
     RESUMED=1
     ac_log "deliver-resume-queued sid=$SID $WHERE"
@@ -421,7 +433,7 @@ deliver_resume() {
     return
   fi
   RESUMED=2
-  if [ "$rc" = "2" ]; then
+  if [ "$rc" -ge 2 ]; then
     ac_log "deliver-resume-skipped sid=$SID $WHERE reason=box-not-empty"
     ac_notify "Session ${SID:0:8}: the prompt box had text, so /post-compact-resume was not typed. Run $RESUME in that window."
   else
@@ -445,6 +457,7 @@ while :; do
   changes=$((changes + 1))
   [ "$changes" -ge "$CHANGES_MAX" ] && give_up draft-in-the-box
 done
+[ "$rc" = "3" ] && give_up draft-in-the-box
 if [ "$rc" != "0" ] || [ "$ACTIVITY" != "idle" ] || ! press_enter compact || ! compact_accepted; then
   clear_ours /compact compact
   give_up compact-not-accepted

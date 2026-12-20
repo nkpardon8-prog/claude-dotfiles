@@ -83,13 +83,14 @@ four small functions (read, type, Enter, clear): Terminal.app through AppleScrip
 keystroke synthesis, only Automation permission), Pane through `runpane`.
 
 The sentinel is permission for ONE delivery. Right before its first write the helper renames it to
-`.consumed`; if that fails, nothing is typed. A crash after that can lose a delivery, never repeat one.
+`.consumed`; if that fails, nothing is typed. A crash after that can lose a delivery, never repeat one, and
+the same handoff's nonce cannot arm again while that file is there.
 
 What the helper guarantees:
 
 - Nothing is typed unless the transcript says the turn ended with nothing queued, and the screen agrees.
 - `/compact` is typed once per arming and never retried. If it is not accepted, the helper clears its own
-  text (only if the box holds exactly that) and gives up.
+  text (only if it saw that text appear and the box still holds exactly that) and gives up.
 - The resume is typed once, only after Claude showed it accepted `/compact`.
 - One helper per session: it holds a kernel lock for its whole life. A Stop or a re-arm meanwhile does nothing.
 - Every ending spends the arming; every unsuccessful one notifies with the commands to run.
@@ -109,14 +110,14 @@ turn ends and the helper types about 2 s after it, so a normal run gets in first
 | `auto-compact-deliver.sh` | The detached helper: wait for idle, `/compact`, proof, resume, proof. Its header holds the sequence, the Terminal quirks and the tunables. |
 | `arm-auto-compact.sh` | Invoked by `/pre-compact` Step 9.0. Walks the process tree to find the controlling TTY, sanity-checks the host (Mac/Terminal.app/no tmux), checks the Stop hook is registered in `settings.json` (via `jq`, not `grep`), proactively probes Automation permission with a 2-second alarm, writes a JSON sentinel. Supports `--dry-run` (resolve everything, don't write) and `no-auto-compact` / `--no-auto-compact` / `no auto compact` (skip + disarm prior). |
 | `lib/auto-compact-sentinel.sh` | Shared helpers: paths, schema (v1: `schema_version`, `target_tty`, `originating_command` — `armed_at` removed in round 4, mtime is canonical), validation (anchored TTY regex, symlink reject, size guard, schema/originating_command check), bounded log ring at `~/.claude/logs/auto-compact.log` (mode 600). Source-guarded to be safe under double-sourcing. |
-| `uninstall-auto-compact.sh` | Removes the Stop hook entry from `settings.json` (via `jq`) and cleans runtime state (sentinels, locks, log). Soft — leaves source scripts. Re-running `/pre-compact` after uninstall is harmless: arm-script's registration check refuses to write an orphan sentinel. |
+| `uninstall-auto-compact.sh` | Removes the Stop hook entry from `settings.json` (via `jq`) and cleans runtime state (sentinels, log; a lock file is never deleted, a helper may hold it). Soft — leaves source scripts. Re-running `/pre-compact` after uninstall is harmless: arm-script's registration check refuses to write an orphan sentinel. |
 | `test-auto-compact.sh` | Arming, sentinel format and validation, identity helpers, opt-out, host refusals, skill-prose contract. |
 | `test-auto-compact-terminal.sh`, `test-auto-compact-pane.sh` | Delivery per transport, against a fake prompt box: happy path, draft, queued line, repeated and simultaneous Stops, re-arm, cancel, lost Return, helper killed, rename refused, changed identity, tab gone. The hook runs under a fake `claude` on its own pty (`lib/test-fake-claude.sh`). |
 
 ### Data layout
 
 - Sentinels: `~/.claude/progress/auto-compact-<session_id>.json` (mode 600)
-- Beside it: `.consumed` (the sentinel once a helper started typing; never grants another delivery) and `.lock` (the delivery lock, held through an open file, so its existence means nothing)
+- Beside it: `.consumed` (the sentinel once a helper started typing; never grants another delivery) and `.lock` (the delivery lock, held through an open file, so its existence means nothing; never deleted)
 - Diagnostic log: `~/.claude/logs/auto-compact.log` (mode 600, bounded ring at ~64KB)
 - Pruned: stale sentinels (armed or consumed) >12h via `scripts/progress/on-session-start-cleanup.sh`
 

@@ -91,8 +91,9 @@ case "$ROOT" in *..*) ml_log "sid=$SID root-traversal action=silent"; exit 0 ;; 
 # compaction chain is load-bearing for overnight autonomy. Yield to it, always.
 AC_SENT=$(ac_sentinel_path "$SID" 2>/dev/null)
 # The helper consumes the sentinel just before it types. Do not probe the delivery lock here: this hook
-# runs beside the one that takes it. A crashed helper's leftover stops counting after 30 minutes.
-if [ -n "$AC_SENT" ] && { [ -f "$AC_SENT" ] || [ -n "$(find "$AC_SENT.consumed" -mmin -30 2>/dev/null)" ]; }; then ml_log "sid=$SID autocompact-armed action=silent"; exit 0; fi
+# runs beside the one that takes it. A crashed helper's leftover stops counting 30 minutes after it was
+# consumed (ctime: the rename; mtime stays the arming time).
+if [ -n "$AC_SENT" ] && { [ -f "$AC_SENT" ] || [ -n "$(find "$AC_SENT.consumed" -cmin -30 2>/dev/null)" ]; }; then ml_log "sid=$SID autocompact-armed action=silent"; exit 0; fi
 
 # ── 3. NOT REPEATING? (the loop bound) ───────────────────────────────────────────────────────────
 # `stop_hook_active` is undocumented in 2.1.229, so `prompt_id` is the loop bound: block a given

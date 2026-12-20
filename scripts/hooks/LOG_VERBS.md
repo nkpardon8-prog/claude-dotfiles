@@ -11,7 +11,7 @@ Pane lines carry `delivery=pane panel=<id>`; Terminal lines carry `tty=/dev/ttys
 | Verb | Script | Meaning |
 |---|---|---|
 | `armed` | arm-auto-compact.sh | Sentinel written successfully; target TTY + nonce prefix logged (Pane mode: `delivery=pane panel=<id>`) |
-| `arm-failed` | arm-auto-compact.sh | Sentinel write failed (disk full or permission error); Pane mode also logs `reason=pane-panel-id-invalid`, `pane-runpane-unavailable` or `pane-dir-missing` |
+| `arm-failed` | arm-auto-compact.sh | Sentinel write failed (disk full or permission error); Pane mode also logs `reason=pane-panel-id-invalid`, `pane-runpane-unavailable` or `pane-dir-missing`. Either mode: `lock-unavailable` (the delivery lock could not be taken), `nonce-already-consumed` (a delivery was already started for this handoff) |
 | `FATAL` | arm-auto-compact.sh | Fatal error in arm script; nonce generation failed; reason appended |
 | `disarmed` | arm-auto-compact.sh | Sentinel deleted per user opt-out request |
 | `dry-run` | arm-auto-compact.sh | Dry-run mode; sentinel NOT written; would-arm details logged |
@@ -22,16 +22,16 @@ Pane lines carry `delivery=pane panel=<id>`; Terminal lines carry `tty=/dev/ttys
 | `arm-skipped` | arm-auto-compact.sh | `reason=delivery-in-progress`: the delivery lock is held, so nothing was written; the skill is told `armed (already ...)` |
 | `deliver-helper` | auto-compact-deliver.sh | Progress: `start`; `wait=pre-compact screen=<ready\|maybe-ghost\|box-text\|busy> composer/transcript=...` on every change (composer = `empty\|text\|queued\|absent`, `-` when not read because the transcript already says no; transcript = `idle\|busy\|unknown`). Quiet endings: `abort reason=disarmed`, `already-compacted`, `bad-args`, `bad-tunable`, `test-no-fire` |
 | `deliver-suggestion-replaced` | auto-compact-deliver.sh | Pane: the text seen in the box was Claude's grey suggested prompt (it vanished when ours was typed), so delivery went ahead |
-| `deliver-draft-detected` | auto-compact-deliver.sh | Pane: the box held a real draft: our characters were removed and the draft verified unchanged; nothing submitted |
+| `deliver-draft-detected` | auto-compact-deliver.sh | Pane: the box held a real draft: our characters were removed and the draft verified unchanged; nothing submitted, that arming is spent |
 | `deliver-type-failed` | auto-compact-deliver.sh | A write did not happen: `via=text\|enter`, `outcome=changed` (the box changed since we judged it: positively nothing written) or `failed` (unknown) |
 | `deliver-compact-accepted` | auto-compact-deliver.sh | Claude took `/compact`: `signal=screen-compacting` or `transcript-<started\|compacted\|resumed>` |
-| `deliver-clear` | auto-compact-deliver.sh | `result=cleared` (the box held exactly our text and we removed it), `nothing-to-clear`, `left-alone` (other text; never deleted) or `not-cleared` |
+| `deliver-clear` | auto-compact-deliver.sh | `result=cleared` (we saw our text appear, the box still held exactly that, and we removed it), `nothing-to-clear`, `left-alone` (other text; never deleted) or `not-cleared` |
 | `deliver-resume-queued` | auto-compact-deliver.sh | `/post-compact-resume <sid>` submitted, once, after the accepted `/compact` |
 | `deliver-resume-skipped` | auto-compact-deliver.sh | `reason=box-not-empty\|not-idle`: the resume was not typed; raises a `notify` with the command |
 | `deliver-resume-confirmed` | auto-compact-deliver.sh | After the boundary the transcript records that Claude ran `/post-compact-resume` with this session id |
 | `deliver-resume-unconfirmed` | auto-compact-deliver.sh | Resume submitted but not seen in the transcript within the confirm window; raises a `notify` |
 | `deliver-compact-confirmed` | auto-compact-deliver.sh | A `compact_boundary` appeared in the transcript after our Enter |
-| `deliver-gave-up` | auto-compact-deliver.sh | This arming is spent, `notify` raised. Nothing typed: `reason=never-idle`, `box-not-empty`, `no-transcript`, `sentinel-not-consumed`, `draft-in-the-box`, `identity-changed` (also possible later). After typing: `compact-not-accepted`, `compaction-stopped-before-finishing` (cancelled or failed), `compaction-not-finished`, `sentinel-not-restored` |
+| `deliver-gave-up` | auto-compact-deliver.sh | This arming is spent, `notify` raised. Nothing submitted: `reason=never-idle`, `box-not-empty`, `no-transcript`, `sentinel-not-consumed`, `draft-in-the-box`, `identity-changed` (also possible later). After typing: `compact-not-accepted`, `compaction-stopped-before-finishing` (cancelled or failed), `compaction-not-finished`, `sentinel-not-restored` |
 | `notify` | lib/auto-compact-sentinel.sh (`ac_notify`) | A failure the owner must see: the same text is shown as a macOS notification (log only under `AUTO_COMPACT_TEST_NO_FIRE`) |
 | `test-no-fire` | auto-compact-after-pre-compact.sh | AUTO_COMPACT_TEST_NO_FIRE was set and `AUTO_COMPACT_TEST_OSASCRIPT` / `AUTO_COMPACT_TEST_RUNPANE` names no stub inside a temp directory: every check ran, the helper was not started, no keystrokes. Never set by real Stop hooks |
 | `ac_write_sentinel` | lib/auto-compact-sentinel.sh | Sentinel write skipped in ac_write_sentinel; reason= appended (e.g., oversize) |

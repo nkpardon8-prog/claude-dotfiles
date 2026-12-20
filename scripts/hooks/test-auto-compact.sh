@@ -500,6 +500,9 @@ touch -t "202601010000.00" "$GC_B_ORPHAN" 2>/dev/null || true
 GC_B_CONSUMED="$GC_HOMEDIR/.claude/progress/auto-compact-${GC_SID_B}.json.consumed"
 printf '\n' > "$GC_B_CONSUMED"
 touch -t "202601010000.00" "$GC_B_CONSUMED" 2>/dev/null || true
+GC_B_LOCK="$GC_HOMEDIR/.claude/progress/auto-compact-${GC_SID_B}.json.lock"
+: > "$GC_B_LOCK"
+touch -t "202601010000.00" "$GC_B_LOCK"
 # Simulate Session B's Stop hook D5 cleanup logic directly:
 # D5 only GCs session-B's own .tmp.* orphans. It must NOT touch session-A's breadcrumb.
 GC_STOP_HOOK="$ROOT/auto-compact-after-pre-compact.sh"
@@ -518,6 +521,11 @@ if [ ! -f "$GC_B_CONSUMED" ]; then
 else
   check "G6/D5: stale .consumed sentinel NOT GC'd by the SessionStart cleanup" 1 0
 fi
+# A helper may hold an old lock file: deleting it would let a second one lock a new file of that name.
+check "the SessionStart cleanup keeps old delivery lock files" "$([ -f "$GC_B_LOCK" ] && echo kept)" kept
+echo '{"hooks":{}}' > "$GC_HOMEDIR/.claude/settings.json"
+HOME="$GC_HOMEDIR" bash "$ROOT/uninstall-auto-compact.sh" >/dev/null 2>&1
+check "uninstall keeps delivery lock files" "$([ -f "$GC_B_LOCK" ] && echo kept)" kept
 rm -rf "$GC_HOMEDIR"
 
 echo "== G6: same-SID parallel write race =="

@@ -313,7 +313,8 @@ ac_claude_is() {
 
 # ac_lock_delivery <sentinel> → takes <sentinel>.lock on fd 9, without waiting. The kernel holds it
 # for as long as any process keeps that fd open, so the helper inherits it from the hook and a crash
-# releases it. rc 1 = another process holds it, 2 = the lock file cannot be opened.
+# releases it. rc 1 = another process holds it, 2 = the lock file cannot be opened. Nothing may ever
+# delete a lock file: its holder keeps the deleted one, and the next caller would lock a new one.
 ac_lock_delivery() {
   mkdir -p "$(dirname "$1")" 2>/dev/null
   { exec 9>>"$1.lock"; } 2>/dev/null || return 2
