@@ -242,12 +242,14 @@ def codex_state(text):
     return codex_box(text)[0]
 
 
-def claude_box(text, limit=60):
-    """(state, held) for a Claude screen, by the rule auto-compact-pane-deliver.sh uses: the prompt box is
-    the last prompt-mark row whose row above starts with a rule, and it must be the FINAL box (a closing
-    rule and at most CLAUDE_FOOTER_ROWS status rows below it; no dialog). busy = a spinner row (ellipsis +
-    live timer, not about background work) above the box, or "esc to interrupt".
-    state: idle | busy | draft | dialog | unknown. held = the text in the box."""
+def claude_prompt(text, limit=60):
+    """(activity, held) for a Claude screen; the one parser for Claude's prompt box (auto-compact-deliver.sh
+    uses it too). The box is the last prompt-mark row whose row above starts with a rule, and it must be the
+    FINAL box (a closing rule and at most CLAUDE_FOOTER_ROWS status rows below it; no dialog).
+    activity: idle | busy | compacting | dialog | unknown (the last two = no usable box). busy = a spinner
+    row (ellipsis + live timer, not about background work) above the box, or "esc to interrupt".
+    held = the text in the box, "" when it is empty or shows the known placeholder. The screen has no
+    colour, so Claude's grey suggested prompt reads as held text."""
     rows = rows_of(text, limit)
     rule = "───"
     box = None
@@ -268,12 +270,24 @@ def claude_box(text, limit=60):
     if close is None or len(below) > CLAUDE_FOOTER_ROWS or has_dialog(below):
         return ("dialog" if has_dialog(rows[box:]) else "unknown"), ""
     held = " ".join(p for p in parts if p)
+    if CLAUDE_PLACEHOLDERS.match(held):
+        held = ""
     above = rows[max(0, box - 10):box - 1]
+    if any(re.match(r"\s*\S\s+Compacting conversation", r) for r in above):
+        return "compacting", held
     busy = any(re.search(r"…\s*\(\d", r) and "background" not in r.lower() for r in above) \
         or any("esc to interrupt" in r for r in rows[-14:])
-    if held and not CLAUDE_PLACEHOLDERS.match(held):
+    return ("busy" if busy else "idle"), held
+
+
+def claude_box(text, limit=60):
+    """(state, held) for a Claude screen. state: idle | busy | draft | dialog | unknown."""
+    activity, held = claude_prompt(text, limit)
+    if activity in ("dialog", "unknown"):
+        return activity, ""
+    if held:
         return "draft", held
-    return ("busy" if busy else "idle"), ("" if CLAUDE_PLACEHOLDERS.match(held or "") else held)
+    return ("idle" if activity == "idle" else "busy"), ""
 
 
 def claude_state(text):

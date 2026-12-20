@@ -45,7 +45,7 @@ echo "removed Stop hook entry from $SETTINGS"
 
 # Clean up runtime state.
 rm -f "$HOME/.claude/progress/auto-compact-"*.json 2>/dev/null
-rm -f "$HOME/.claude/progress/auto-compact-"*.json.claim.* 2>/dev/null
+rm -f "$HOME/.claude/progress/auto-compact-"*.json.typed 2>/dev/null
 rm -f "$HOME/.claude/logs/auto-compact.log" 2>/dev/null
 echo "cleaned sentinels + log"
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Arm auto-compact: write a per-session sentinel that the Stop hook will consume to
-# fire `/compact` into the originating Terminal.app tab — or, when running inside a Pane
-# panel, into that panel via `runpane` (delivery:"pane"). Invoked from /pre-compact's
+# Arm auto-compact: write a per-session sentinel. The next Stop hook starts a detached helper that
+# types `/compact` into the session's own Terminal.app tab — or, when running inside a Pane
+# panel, into that panel via `runpane` (delivery:"pane") — once the session is idle. Invoked from /pre-compact's
 # Step 9.0; can also be invoked directly for testing.
 #
 # Execution context: this is a Claude Code hook script (invoked from /pre-compact via
@@ -48,6 +48,7 @@ case "$ARGS" in
     SID=$(ac_resolve_session_id)
     if [ -n "$SID" ]; then
       rm -f "$(ac_sentinel_path "$SID")" 2>/dev/null
+      ac_forget_delivery "$(ac_sentinel_path "$SID")"
       ac_log "disarmed sid=$SID"
     fi
     echo "skipped per request"
@@ -182,6 +183,7 @@ if [ "$PANE_MODE" = "1" ]; then
     echo "DRY-RUN — would arm (pane panel $PANE_PANEL_ID via $PANE_RUNPANE, sid=$SID tty=${ORIG_TTY:-none} cwd=$CWD_CANON nonce_prefix=${MARKER_NONCE:0:8}); no sentinel written"
     exit 0
   fi
+  ac_forget_delivery "$(ac_sentinel_path "$SID")"
   if ac_write_sentinel_pane "$SID" "$ORIG_TTY" "$CWD_CANON" "$MARKER_NONCE" "$PANE_PANEL_ID" "$PANE_RUNPANE" "$PANE_DIR"; then
     ac_log "armed sid=$SID delivery=pane panel=$PANE_PANEL_ID tty=${ORIG_TTY:-none} cwd=$CWD_CANON nonce=${MARKER_NONCE:0:8}..."
     handoff_log "sentinel_armed sid=$(ac_compute_sid8 "$SID") delivery=pane panel=$PANE_PANEL_ID cwd=$CWD_CANON"
@@ -199,6 +201,7 @@ if [ "$DRY_RUN" = "1" ]; then
   exit 0
 fi
 
+ac_forget_delivery "$(ac_sentinel_path "$SID")"
 if ac_write_sentinel "$SID" "$ORIG_TTY" "$CWD_CANON" "$MARKER_NONCE"; then
   ac_log "armed sid=$SID tty=$ORIG_TTY cwd=$CWD_CANON nonce=${MARKER_NONCE:0:8}..."
   handoff_log "sentinel_armed sid=$(ac_compute_sid8 "$SID") tty=$ORIG_TTY cwd=$CWD_CANON"

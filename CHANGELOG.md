@@ -2,6 +2,24 @@
 
 All notable changes to this Claude Code dotfiles repo. Most recent first.
 
+## 2026-12-19 - auto-compact: one delivery engine, so Terminal windows get one /compact, not three
+
+- Bug: in Terminal.app the Stop hook typed `/compact` and the resume itself, kept the sentinel, and typed
+  another pair at each following Stop (up to 3), with no look at the session: pairs piled up in a busy
+  window's queue and could be joined to a draft.
+- Fix: the Terminal type-in-the-hook and retry-on-Stop code is gone. `auto-compact-pane-deliver.sh` is now
+  `auto-compact-deliver.sh`, the one helper for both transports. It types `/compact` once when the session
+  is idle, the resume once after proof of acceptance, retries only after proof of non-acceptance plus a
+  cleared box, and re-checks the claude process before every write. A cancelled compaction (which writes
+  nothing to the transcript) is recognised from the screen and not retried.
+- Terminal: text in the box other than Claude's placeholder counts as a draft. It waits 5 minutes, then
+  notifies with the commands; Claude's grey suggestion cannot be told from a draft there.
+- Renamed: tunables `AUTO_COMPACT_PANE_*` -> `AUTO_COMPACT_*`, log verbs `pane-*` -> `deliver-*`. The
+  `.attempts` counter is replaced by a `.typed` marker. Timeouts count awake time, not time with the lid shut.
+- `line-codex-tab.py`: `claude_prompt` is now the one parser for Claude's prompt box; the helper uses it.
+- Proof: `test-auto-compact-terminal.sh` (new; 31 of its first 36 checks failed on the old hook), plus one
+  live run in a scratch Terminal window.
+
 ## 2026-12-18 - revert guard: fail-closed fixes; forward edits of a one-line foreign change stay refused
 
 - 12-18 false positive: the other Mac's 395764d4 changed one line of CLAUDE.md (`Rules version`);

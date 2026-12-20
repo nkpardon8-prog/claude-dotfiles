@@ -1,10 +1,7 @@
 #!/usr/bin/env bash
-# Smoke test for the auto-compact arming + hook pipeline.
-# Does NOT actually fire /compact — AUTO_COMPACT_TEST_NO_FIRE pre-sets OSA_RESULT so the
-# osascript block is skipped entirely and NO keystrokes reach any tab. The hook then falls
-# THROUGH to the real post-fire decision, so the retain/consume/restore logic is genuinely
-# exercised. (Before 2026-08-02 that seam exited early, which is why its "sentinel consumed"
-# assertion passed no matter what the consume logic did.)
+# Smoke test for the auto-compact arming + hook pipeline, in a throwaway HOME. Under
+# AUTO_COMPACT_TEST_NO_FIRE the hook starts no delivery helper, so NO keystrokes reach any tab.
+# Delivery itself: test-auto-compact-terminal.sh and test-auto-compact-pane.sh.
 #
 # Verifies:
 #   - lib/auto-compact-sentinel.sh sources cleanly
@@ -12,14 +9,17 @@
 #   - ac_write_sentinel produces mode-600 JSON with required fields
 #   - ac_read_sentinel_tty rejects symlinks, oversized files, wrong schema_version,
 #     wrong originating_command, malformed JSON, AppleScript-injection payloads
-#   - The hook script atomically claims the sentinel and refuses double-fire
-#   - The hook refuses to fire if `claude` is not the foreground process on the TTY
+#   - Repeated Stops leave the sentinel alone and start nothing
 #
 # Exits 0 if all assertions pass, non-zero on first failure.
 
 set -u
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
+HOME=$(mktemp -d); export HOME
+mkdir -p "$HOME/.claude/progress" "$HOME/.claude/logs"
+ln -s "$(cd "$ROOT/../.." && pwd)" "$HOME/.claude-dotfiles"
+trap 'rm -rf "$HOME"' EXIT
 # shellcheck source=lib/auto-compact-sentinel.sh
 . "$ROOT/lib/auto-compact-sentinel.sh"
 
@@ -57,7 +57,7 @@ rm -f "$SENTINEL_PATH"
 
 echo "== ac_read_sentinel_tty rejection vectors =="
 TMPDIR_T=$(mktemp -d)
-trap 'rm -rf "$TMPDIR_T"' EXIT
+trap 'rm -rf "$TMPDIR_T" "$HOME"' EXIT
 
 # Symlink rejection
 ln -s /etc/passwd "$TMPDIR_T/symlink.json"
@@ -150,65 +150,29 @@ case "$OUT" in
   *) check "tmux refusal (got '$OUT')" 1 0 ;;
 esac
 
-# SAFETY: the fire-time delivery now resolves the CALLER's OWN live claude tty (own-ancestry), so on a
-# live machine the hook would otherwise type /compact into THIS real session. AUTO_COMPACT_TEST_NO_FIRE
-# makes the hook exercise the full resolve→verify→claim path but skip the osascript (no keystrokes).
+# SAFETY: this suite usually runs inside a live claude, which the hook would resolve as its own.
 export AUTO_COMPACT_TEST_NO_FIRE=1
 echo "== Hook end-to-end (no-fire seam) =="
 ac_write_sentinel "$TEST_SID" "/dev/ttys999" "/tmp" "hook-nonce-$$"
-ATT_PATH="${SENTINEL_PATH}.attempts"
-rm -f "$ATT_PATH"
-echo "{\"session_id\":\"$TEST_SID\"}" | "$ROOT/auto-compact-after-pre-compact.sh"
-HOOK_EXIT=$?
-if [ "$HOOK_EXIT" = "0" ]; then check "hook exit 0" 1 1; else check "hook exit 0 (got $HOOK_EXIT)" 1 0; fi
-# RETAIN-AND-CONFIRM (2026-08-02): firing is NOT proof of compaction. A `/compact` typed while
-# the session is busy is swallowed as an ordinary prompt, so the sentinel must SURVIVE the fire
-# and be retired only by post-compact-primer.sh on a confirmed source=compact start. These
-# assertions previously read "sentinel consumed by hook" and passed unconditionally, because the
-# AUTO_COMPACT_TEST_NO_FIRE seam exited before ever reaching the consume logic.
-if [ -f "$SENTINEL_PATH" ]; then check "fire 1: sentinel RETAINED for retry" 1 1; else check "fire 1: sentinel retained" 1 0; fi
-check "fire 1: attempts=1" "$(cat "$ATT_PATH" 2>/dev/null)" "1"
-
-echo "{\"session_id\":\"$TEST_SID\"}" | "$ROOT/auto-compact-after-pre-compact.sh"
-if [ -f "$SENTINEL_PATH" ]; then check "fire 2: sentinel still retained" 1 1; else check "fire 2: retained" 1 0; fi
-check "fire 2: attempts=2" "$(cat "$ATT_PATH" 2>/dev/null)" "2"
-
-# Bounded: a tab that can never accept the command must not spin forever.
-echo "{\"session_id\":\"$TEST_SID\"}" | "$ROOT/auto-compact-after-pre-compact.sh"
-if [ ! -f "$SENTINEL_PATH" ]; then check "fire 3: give-up consumes the sentinel" 1 1; else check "fire 3: give-up" 1 0; fi
-if [ ! -f "$ATT_PATH" ]; then check "fire 3: attempts counter cleaned up" 1 1; else check "fire 3: attempts cleanup" 1 0; fi
+for _stop in 1 2 3; do
+  echo "{\"session_id\":\"$TEST_SID\"}" | "$ROOT/auto-compact-after-pre-compact.sh"
+  check "stop $_stop: hook exit 0" "$?" "0"
+done
+if [ -f "$SENTINEL_PATH" ]; then check "three Stops, nothing delivered: sentinel still armed" 1 1; else check "sentinel still armed" 1 0; fi
+check "three Stops, nothing delivered: no marker or lock left" "$(ls "$SENTINEL_PATH".* 2>/dev/null)" ""
+rm -f "$SENTINEL_PATH"
 
 # Idempotency: re-firing the hook with no sentinel should be a clean no-op
 echo "{\"session_id\":\"$TEST_SID\"}" | "$ROOT/auto-compact-after-pre-compact.sh"
 HOOK_EXIT2=$?
 if [ "$HOOK_EXIT2" = "0" ]; then check "no-sentinel hook re-fire is no-op" 1 1; else check "no-sentinel re-fire (got $HOOK_EXIT2)" 1 0; fi
 
-# The primer is the ONLY path that retires a sentinel on a confirmed compaction. Without this,
-# retaining after fire would loop forever - so assert the consuming code actually exists.
-if grep -q 'rm -f "\$SENTINEL_PATH" "\${SENTINEL_PATH}.attempts"' "$ROOT/post-compact-primer.sh" 2>/dev/null; then
+# The primer retires the sentinel on a compaction the helper did not see (typed by the owner).
+if grep -q 'rm -f "\$SENTINEL_PATH" "\${SENTINEL_PATH}.typed"' "$ROOT/post-compact-primer.sh" 2>/dev/null; then
   check "primer consumes sentinel on confirmed compaction" 1 1
 else
-  check "primer consumes sentinel (MISSING — retain-after-fire would never terminate)" 1 0
+  check "primer consumes sentinel (MISSING)" 1 0
 fi
-
-echo "== Concurrent claim race =="
-# Two hook invocations on the same sentinel: exactly ONE may win the atomic claim. With
-# retain-and-confirm the winner puts the sentinel BACK, so the post-state is retained+attempts=1.
-# HONEST SCOPE (round-10 finding): a SINGLE worker produces the identical post-state, so this
-# case does not by itself prove double-fire refusal - deleting one invocation leaves it green.
-# What it does prove is that two concurrent invocations do not corrupt the state or strand a
-# claim file. The atomic-claim guarantee itself is covered by the `claim-after-verify ordering`
-# assertion, which checks the mv happens after every verification step.
-rm -f "$ATT_PATH"
-ac_write_sentinel "$TEST_SID" "/dev/ttys999" "/tmp" "race-nonce-$$"
-echo "{\"session_id\":\"$TEST_SID\"}" | "$ROOT/auto-compact-after-pre-compact.sh" &
-echo "{\"session_id\":\"$TEST_SID\"}" | "$ROOT/auto-compact-after-pre-compact.sh" &
-wait
-if [ -f "$SENTINEL_PATH" ]; then check "concurrent claim — sentinel retained by the winner" 1 1; else check "concurrent claim retained" 1 0; fi
-check "concurrent claim — exactly one attempt counted" "$(cat "$ATT_PATH" 2>/dev/null)" "1"
-CLAIM_LEFT=$(ls "$HOME/.claude/progress/auto-compact-${TEST_SID}.json.claim."* 2>/dev/null | wc -l | tr -d '[:space:]')
-if [ "$CLAIM_LEFT" = "0" ]; then check "concurrent claim — no orphan .claim files" 1 1; else check "concurrent claim orphans=$CLAIM_LEFT" 1 0; fi
-rm -f "$SENTINEL_PATH" "$ATT_PATH"
 
 echo "== Lib idempotent source guard =="
 # Sourcing the lib twice must NOT trigger 'readonly' redeclaration errors.
@@ -532,13 +496,13 @@ GC_B_ORPHAN="${GC_B_BREADCRUMB}.tmp.12345"
 printf 'partial\n' > "$GC_B_ORPHAN"
 # touch -t requires YYYYMMDDHHMM.SS format; use a timestamp well in the past (>1h).
 touch -t "202601010000.00" "$GC_B_ORPHAN" 2>/dev/null || true
-# Also pre-age a stale .claim.* file to exercise cross-session claim GC (>60 min).
-GC_B_CLAIM="$GC_HOMEDIR/.claude/progress/auto-compact-${GC_SID_B}.json.claim.99999"
-printf 'stale-claim\n' > "$GC_B_CLAIM"
-touch -t "202601010000.00" "$GC_B_CLAIM" 2>/dev/null || true
+# Also pre-age a stale .typed marker to exercise the cross-session GC (>24h).
+GC_B_TYPED="$GC_HOMEDIR/.claude/progress/auto-compact-${GC_SID_B}.json.typed"
+printf '\n' > "$GC_B_TYPED"
+touch -t "202601010000.00" "$GC_B_TYPED" 2>/dev/null || true
 # Simulate Session B's Stop hook D5 cleanup logic directly:
-# D5 only GCs session-B's own .tmp.* orphans (after sentinel consume) and stale .claim.*
-# files (before sentinel check). It must NOT touch session-A's breadcrumb.
+# D5 only GCs session-B's own .tmp.* orphans (after sentinel consume) and stale .typed
+# markers (before sentinel check). It must NOT touch session-A's breadcrumb.
 GC_STOP_HOOK="$ROOT/auto-compact-after-pre-compact.sh"
 GC_JSON_B=$(jq -c -n --arg sid "$GC_SID_B" '{session_id:$sid}')
 HOME="$GC_HOMEDIR" bash "$GC_STOP_HOOK" <<< "$GC_JSON_B" 2>/dev/null
@@ -548,12 +512,12 @@ if [ -f "$GC_A_BREADCRUMB" ]; then
 else
   check "G6/D5: session B Stop hook GC'd session A's breadcrumb (cross-session isolation BROKEN)" 1 0
 fi
-# Assert 2: stale .claim.* file (>60 min old) was GC'd by the stop hook's pre-sentinel GC.
-# The .claim.* GC runs BEFORE the sentinel check so it fires even when B has no sentinel.
-if [ ! -f "$GC_B_CLAIM" ]; then
-  check "G6/D5: stale .claim.* orphan (>60 min old) was GC'd by Stop hook pre-sentinel GC" 1 1
+# Assert 2: stale .typed marker was GC'd by the stop hook's pre-sentinel GC.
+# That GC runs BEFORE the sentinel check so it fires even when B has no sentinel.
+if [ ! -f "$GC_B_TYPED" ]; then
+  check "G6/D5: stale .typed marker (>24h old) was GC'd by Stop hook pre-sentinel GC" 1 1
 else
-  check "G6/D5: stale .claim.* orphan NOT GC'd by Stop hook (time-based GC did not fire)" 1 0
+  check "G6/D5: stale .typed marker NOT GC'd by Stop hook (time-based GC did not fire)" 1 0
 fi
 rm -rf "$GC_HOMEDIR"
 
@@ -764,22 +728,6 @@ else check "anchored claude ERE rejects '.claude-dotfiles' path" 1 1; fi
 if ac_pid_tty "not-a-pid" >/dev/null 2>&1; then check "ac_pid_tty(non-numeric) fails-closed" 1 0; else check "ac_pid_tty(non-numeric) fails-closed" 1 1; fi
 _ST_BAD=$(ac_pid_starttime "not-a-pid" 2>/dev/null); [ -z "$_ST_BAD" ] && check "ac_pid_starttime(non-numeric) empty" 1 1 || check "ac_pid_starttime(non-numeric) empty (got '$_ST_BAD')" 1 0
 if ac_pid_argv_is_claude "not-a-pid" 2>/dev/null; then check "ac_pid_argv_is_claude(non-numeric) false" 1 0; else check "ac_pid_argv_is_claude(non-numeric) false" 1 1; fi
-# claim-after-verify ORDERING invariant (structural): in the fire hook, the sentinel `mv` claim must
-# appear AFTER all the verification abort gates — so a pre-claim abort can never destroy the sentinel.
-_HOOK="$ROOT/auto-compact-after-pre-compact.sh"
-_CLAIM_LN=$(grep -n 'mv "\$SENTINEL" "\$CLAIM"' "$_HOOK" 2>/dev/null | head -1 | cut -d: -f1)
-_LASTVERIFY_LN=$(grep -n 'reason=not-foreground-leader' "$_HOOK" 2>/dev/null | head -1 | cut -d: -f1)
-if [ -n "$_CLAIM_LN" ] && [ -n "$_LASTVERIFY_LN" ] && [ "$_CLAIM_LN" -gt "$_LASTVERIFY_LN" ]; then
-  check "claim-after-verify ordering (mv claim at $_CLAIM_LN > last verify at $_LASTVERIFY_LN)" 1 1
-else
-  check "claim-after-verify ordering (claim=$_CLAIM_LN verify=$_LASTVERIFY_LN — claim must come AFTER verify)" 1 0
-fi
-# abort restores the sentinel: the pre-fire churn abort AND the fire-failure path both mv CLAIM back.
-if grep -q 'mv -f "\$CLAIM" "\$SENTINEL"' "$_HOOK" 2>/dev/null; then
-  check "abort/fire-failure restores sentinel (mv CLAIM back to SENTINEL present)" 1 1
-else
-  check "abort restores sentinel (mv CLAIM back missing — sentinel would be lost on abort)" 1 0
-fi
 
 echo
 echo "PASS: $PASS  FAIL: $FAIL"

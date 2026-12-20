@@ -16,6 +16,9 @@ _AC_LIB_LOADED=1
 #   ac_resolve_session_id                     → echoes the current Claude Code session id (or empty); folds TTY basename into slug-fallback SID when CLAUDE_SESSION_ID unset (C1)
 #   _ac_resolve_tty_basename_via_ppid         → echoes TTY basename (e.g. ttys012) via PPID-walk; empty on failure
 #   ac_validate_tty <tty>                     → returns 0 if matches /dev/ttys[0-9]+, else 1
+#   ac_claude_is <pid> <start> <tty>          → rc 0 iff that exact claude still leads that tty
+#   ac_helper_in_flight <sentinel>            → echoes the live delivery helper's pid; rc 1 if none
+#   ac_forget_delivery <sentinel>             → drops a leftover `.typed` marker unless a helper is alive
 #   ac_canonicalize_path <path>               → echoes realpath via cd -P; returns 1 on failure
 #   _ac_validate_sentinel_path <path>         → shared preamble: symlink/size guard; returns 0 if OK
 #   ac_write_sentinel <sid> <tty> <cwd> <nonce> → writes JSON sentinel via jq+atomic mv, mode 600
@@ -292,6 +295,35 @@ ac_pid_tty() {
 ac_pid_is_foreground_leader_on_tty() {
   ps -ww -t "$2" -o stat=,pid=,args= 2>/dev/null \
     | awk -v want="$1" '$1 ~ /\+/ && $2==want && $0 ~ /(^| |\/)claude( |$)/ {f=1} END{exit f?0:1}'
+}
+
+# ac_claude_is <pid> <start-time> <tty> → rc 0 iff that exact process is still claude, still on that
+# tty and still its foreground leader. Run immediately before every write into a window.
+ac_claude_is() {
+  [ -n "$1" ] && [ -n "$2" ] && ac_validate_tty "$3" || return 1
+  [ "$(ac_pid_tty "$1")" = "$3" ] && [ "$(ac_pid_starttime "$1")" = "$2" ] \
+    && ac_pid_argv_is_claude "$1" && ac_pid_is_foreground_leader_on_tty "$1" "${3#/dev/}"
+}
+
+# ---------------------------------------------------------------------------
+# Delivery state next to a sentinel <s>: <s>.pane-helper holds the pid of the one delivery helper in
+# flight; <s>.typed exists from just before the first /compact write until the outcome is known.
+# ---------------------------------------------------------------------------
+
+# ac_helper_in_flight <sentinel> → echoes the live helper's pid, rc 1 when there is none.
+ac_helper_in_flight() {
+  local p
+  p=$(cat "$1.pane-helper" 2>/dev/null)
+  case "$p" in ''|*[!0-9]*) return 1 ;; esac
+  ps -ww -o args= -p "$p" 2>/dev/null | grep -q 'auto-compact' || return 1
+  printf '%s' "$p"
+}
+
+# ac_forget_delivery <sentinel> → a new arming (or an opt-out) starts clean. A live helper keeps its
+# marker: it already owns the one pair this session gets.
+ac_forget_delivery() {
+  ac_helper_in_flight "$1" >/dev/null || rm -f "$1.typed" 2>/dev/null
+  return 0
 }
 
 # Returns canonical path via `cd -P` + `pwd -P`. Returns 1 on failure.

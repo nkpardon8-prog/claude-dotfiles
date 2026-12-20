@@ -2398,19 +2398,19 @@ fi
 rm -rf "$TMPHOME"
 
 # W2 fixture: the valid sid/cwd/sentinel/handoff fixture of 3l-compact-sentinel-consumed plus the
-# sentinel's .attempts file, the ctx sidecar and a one-shot transfer-arrived notice.
+# sentinel's .typed file, the ctx sidecar and a one-shot transfer-arrived notice.
 _w2_fixture() {
   TMPHOME=$(mktemp -d)
   mkdir -p "$TMPHOME/repo" "$TMPHOME/.claude/progress" && chmod 700 "$TMPHOME"
   printf '# handoff\n\n<!-- END-OF-HANDOFF schema=v1 sid=oldsid nonce=test-worker-nonce -->\n' > "$TMPHOME/repo/CLAUDE.local.oldsid.md"
   printf '{"schema_version":2,"target_tty":"/dev/ttys001","originating_command":"pre-compact","cwd":"%s/repo"}\n' "$TMPHOME" > "$TMPHOME/.claude/progress/auto-compact-oldsid.json"
-  printf '1\n' > "$TMPHOME/.claude/progress/auto-compact-oldsid.json.attempts"
+  printf '1\n' > "$TMPHOME/.claude/progress/auto-compact-oldsid.json.typed"
   printf '42\n' > "$TMPHOME/.claude/progress/ctx-oldsid.txt"
   : > "$TMPHOME/.claude/progress/transfer-arrived-oldsid"
 }
 _w2_intact() {
   [ -f "$TMPHOME/.claude/progress/auto-compact-oldsid.json" ] \
-    && [ -f "$TMPHOME/.claude/progress/auto-compact-oldsid.json.attempts" ] \
+    && [ -f "$TMPHOME/.claude/progress/auto-compact-oldsid.json.typed" ] \
     && [ -f "$TMPHOME/.claude/progress/ctx-oldsid.txt" ] \
     && [ -f "$TMPHOME/.claude/progress/transfer-arrived-oldsid" ]
 }

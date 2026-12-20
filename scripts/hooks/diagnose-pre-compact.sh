@@ -77,12 +77,10 @@ done
 [ "$SENTINEL_COUNT" = 0 ] && echo "(no sentinels — none armed)"
 echo
 
-echo "=== Claim files (consumed sentinels) ==="
-CLAIM_COUNT=0
-for c in "$HOME/.claude/progress/"auto-compact-*.json.claim.*; do
-  [ -f "$c" ] && CLAIM_COUNT=$((CLAIM_COUNT + 1))
+echo "=== Delivery state (.pane-helper = helper in flight, .typed = /compact typed, outcome open) ==="
+for c in "$HOME/.claude/progress/"auto-compact-*.json.pane-helper "$HOME/.claude/progress/"auto-compact-*.json.typed; do
+  [ -f "$c" ] && echo "  ${c##*/}"
 done
-echo "count: $CLAIM_COUNT (GC at >60min via Stop hook)"
 echo
 
 echo "=== Current cwd handoff state ==="

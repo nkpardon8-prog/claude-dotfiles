@@ -15,7 +15,7 @@ first; the rest arrived alongside `/pre-compact`, `/mission`, and the prod-coord
 
 | Script | Hook event | Purpose |
 |---|---|---|
-| `auto-compact-after-pre-compact.sh` | `Stop` | Fires `/compact` into the originating Terminal tab when `/pre-compact` armed a sentinel. |
+| `auto-compact-after-pre-compact.sh` | `Stop` | When `/pre-compact` armed a sentinel, starts the one detached helper that types `/compact` and then the resume. Types nothing itself. |
 | `mission-liveness.sh` | `Stop` | Blocks (exit 2) a `/mission` turn that ended with work owed and no `ScheduleWakeup` in it, so a naked yield cannot freeze the run. Inert unless the session armed it (`~/.claude/progress/mission-liveness-<sid>.json`); silent for a MISSION file that is only a `/pre-compact` seed (no `MISSION MODE:` PLAN line, no `[mission]` log record beyond MISSION-START / WORK-START); yields to an in-flight auto-compact; blocks a given `prompt_id` at most once. Decisions logged to `~/.claude/logs/mission-liveness.log`. |
 | `post-compact-primer.sh` | `SessionStart` (`compact\|resume\|startup\|clear`) | Source-routing primer: resolves the pending SID-tagged handoff and emits session-start navigation. |
 | `stale-handoff-guard.sh` | `SessionStart` (after the primer) | Quarantines an un-tagged `CLAUDE.local.md` so a months-old handoff cannot be silently re-ingested. |
@@ -73,26 +73,48 @@ first; the rest arrived alongside `/pre-compact`, `/mission`, and the prod-coord
 
 ## Auto-compact
 
-Wires `/pre-compact` → automatic `/compact` so the user can run `/pre-compact`, walk away,
-and return to a compacted session. Mechanism: per-session JSON sentinel + AppleScript
-`do script` (writes to Terminal tab's PTY — no keystroke synthesis, no Accessibility
-requirement, only Terminal Automation permission).
+Wires `/pre-compact` → automatic `/compact` → `/post-compact-resume`, so the user can run
+`/pre-compact`, walk away, and return to a compacted, resumed session.
+
+One delivery engine, two transports. `/pre-compact` writes a per-session JSON sentinel; the next Stop
+hook proves which claude process is its own and starts ONE detached helper
+(`auto-compact-deliver.sh`), which waits for true idle, types, and proves each step. The transport is
+four small functions (read, type, Enter, clear): Terminal.app through AppleScript `do script` (no
+keystroke synthesis, only Automation permission), Pane through `runpane`.
+
+What the helper guarantees:
+
+- Nothing is typed while a turn runs, a line is queued, or the prompt box holds text (Terminal).
+- `/compact` is typed once per arming. A retry needs proof that it was not accepted AND that our text
+  was cleared. Anything uncertain stops, logs, notifies with the commands to run, and never retypes.
+- The resume is typed once, only after Claude showed it accepted `/compact`.
+- A compaction the user cancels is not retried.
+- Right before every write it re-checks pid, start time, argv, tty and foreground leader.
+
+**Terminal prompt box.** The screen text has no colour, so Claude's grey "suggested next prompt" looks
+like a draft, and `do script` always presses Return, so it cannot be probed safely. Any text except
+Claude's known placeholder counts as a draft: the helper waits (`AUTO_COMPACT_BOX_TIMEOUT_SEC`, 5 min),
+then notifies; the next Stop starts over. The suggestion was measured to appear 4 s or more after a
+turn ends and the helper types about 2 s after it, so a normal run gets in first.
 
 ### Files
 
 | File | Role |
 |---|---|
-| `auto-compact-after-pre-compact.sh` | Stop hook (registered in `~/.claude/settings.json`). Consumes a sentinel, verifies `claude` is in the foreground process group on the target TTY, fires `/compact` via AppleScript. |
+| `auto-compact-after-pre-compact.sh` | Stop hook (registered in `~/.claude/settings.json`). Resolves and checks this session's own `claude`, refuses when a helper is already in flight, starts the helper. Never types. |
+| `auto-compact-deliver.sh` | The detached helper: wait for idle, `/compact`, proof, resume, proof. Its header holds the sequence, the Terminal quirks and the tunables. |
 | `arm-auto-compact.sh` | Invoked by `/pre-compact` Step 9.0. Walks the process tree to find the controlling TTY, sanity-checks the host (Mac/Terminal.app/no tmux), checks the Stop hook is registered in `settings.json` (via `jq`, not `grep`), proactively probes Automation permission with a 2-second alarm, writes a JSON sentinel. Supports `--dry-run` (resolve everything, don't write) and `no-auto-compact` / `--no-auto-compact` / `no auto compact` (skip + disarm prior). |
 | `lib/auto-compact-sentinel.sh` | Shared helpers: paths, schema (v1: `schema_version`, `target_tty`, `originating_command` — `armed_at` removed in round 4, mtime is canonical), validation (anchored TTY regex, symlink reject, size guard, schema/originating_command check), bounded log ring at `~/.claude/logs/auto-compact.log` (mode 600). Source-guarded to be safe under double-sourcing. |
-| `uninstall-auto-compact.sh` | Removes the Stop hook entry from `settings.json` (via `jq`) and cleans runtime state (sentinels, claim files, log). Soft — leaves source scripts. Re-running `/pre-compact` after uninstall is harmless: arm-script's registration check refuses to write an orphan sentinel. |
-| `test-auto-compact.sh` | 37-assertion harness covering: TTY validation, sentinel write/read, symlink/oversized/schema/originating_command/malformed-JSON rejection, AppleScript injection payload, jq-precedence regression, ERE-grep regression, opt-out matcher variants, tmux/non-Apple_Terminal refusal, hook end-to-end with synthetic TTY, concurrent-claim race, idempotent lib source guard, log file mode 600, multi-word `comm` regression (ucomm), `armed_at` removal, `--dry-run` path, skill-prose invocation contract. Run after any change to the lib, hook, or `/pre-compact` Step 9.0. |
+| `uninstall-auto-compact.sh` | Removes the Stop hook entry from `settings.json` (via `jq`) and cleans runtime state (sentinels, delivery markers, log). Soft — leaves source scripts. Re-running `/pre-compact` after uninstall is harmless: arm-script's registration check refuses to write an orphan sentinel. |
+| `test-auto-compact.sh` | Arming, sentinel format and validation, identity helpers, opt-out, host refusals, skill-prose contract. |
+| `test-auto-compact-terminal.sh`, `test-auto-compact-pane.sh` | Delivery per transport, against a fake prompt box: happy path, draft, queued `/compact`, repeated Stops, re-arm, cancel, lost Return, changed identity, tab gone. The hook runs under a fake `claude` on its own pty (`lib/test-fake-claude.sh`). |
 
 ### Data layout
 
 - Sentinels: `~/.claude/progress/auto-compact-<session_id>.json` (mode 600)
+- Beside it while delivering: `.pane-helper` (pid of the helper in flight, either transport) and `.typed` (`/compact` typed, outcome still open)
 - Diagnostic log: `~/.claude/logs/auto-compact.log` (mode 600, bounded ring at ~64KB)
-- Pruned: stale sentinels + claim files >12h via `scripts/progress/on-session-start-cleanup.sh`
+- Pruned: stale sentinels + markers >12h via `scripts/progress/on-session-start-cleanup.sh`
 
 ### Worker (subagent) compactions
 
@@ -112,10 +134,13 @@ Tests: the `§W` cases in `test-ctx-gate.sh`, `7w` in `test-rules-in-force.sh`, 
 
 ```sh
 ~/.claude-dotfiles/scripts/hooks/test-auto-compact.sh
+~/.claude-dotfiles/scripts/hooks/test-auto-compact-terminal.sh
+~/.claude-dotfiles/scripts/hooks/test-auto-compact-pane.sh
 ```
 
 All assertions must pass before committing changes to anything in this directory. The
-test harness does NOT actually fire `/compact` — it uses synthetic TTYs. Real end-to-end
+test harnesses never fire `/compact`: they use a throwaway HOME and stub tools, and
+`AUTO_COMPACT_TEST_NO_FIRE` makes hook and helper refuse the real `osascript` / `runpane`. Real end-to-end
 verification requires running `/pre-compact` and observing the next session compact.
 
 ### Threat model + security notes
@@ -126,10 +151,10 @@ forge a sentinel. Defenses target accidental misuse, race conditions, and extern
 attackers without same-UID access:
 
 - TTY anchored to `^/dev/ttys[0-9]+$` (rejects AppleScript metacharacters)
-- TARGET_TTY passed via osascript `argv` (never string-interpolated)
+- The tty and the typed text are passed via osascript `argv` (never string-interpolated)
 - Sentinels: mode 600, symlink-rejected, size-bounded (4KB), schema-validated
-- Atomic `mv` claim prevents double-fire on concurrent Stop events
-- Foreground process group check refuses to type if `claude` isn't reading the PTY
+- An exclusive lock plus a lock-owner check before typing prevents double-fire on concurrent Stop events
+- The session's own `claude` (pid, start time, argv, tty, foreground leader) is re-checked before every write
 
 ### Adding another hook subsystem
 
