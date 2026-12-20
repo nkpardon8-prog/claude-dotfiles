@@ -6,6 +6,8 @@
 #   fake_claude_start <dir>     sets FAKE_CLAUDE_PID and FAKE_CLAUDE_TTY
 #   in_fake_claude <command...> runs it as a child of the fake claude; stdin and env are passed on
 #   fake_claude_stop            kills only that pid
+#   delivery_running <sentinel> rc 0 while a delivery helper holds that session's lock
+#   delivery_pid <log>          the pid of the helper dispatched last
 
 fake_claude_start() {
   FAKE_CLAUDE_DIR="$1/fake-claude.$RANDOM"
@@ -43,3 +45,9 @@ fake_claude_stop() {
   FAKE_CLAUDE_PID=""
   return 0
 }
+
+delivery_running() {
+  [ -f "$1.lock" ] || return 1
+  ! perl -MFcntl=:flock -e 'open my $f, ">>", shift or exit 0; exit(flock($f, LOCK_EX | LOCK_NB) ? 0 : 1)' "$1.lock"
+}
+delivery_pid() { sed -n 's/.*deliver-dispatched .*helper_pid=//p' "$1" | tail -1; }

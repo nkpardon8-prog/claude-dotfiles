@@ -13,15 +13,14 @@
 #   - Stop hook routes a Pane sentinel to the helper, which waits for TRUE idle (transcript +
 #     screen + empty prompt box), types /compact once with ONE Enter, proves it was accepted
 #     (Compacting spinner or transcript), queues /post-compact-resume <sid> behind it, and confirms
-#     both from the transcript; sentinel retained while the helper works
+#     both from the transcript
 #   - regressions from 2026-11-16: Pane's composer flag misreading an empty box; a new turn
 #     starting right after the Stop while the screen looks idle
 #   - regression from 2026-11-24: background agents/shells/wakeups make Pane report "working"; an
 #     idle MAIN turn (transcript) with no main spinner still delivers; a real draft never submits
-#   - a lost Enter: our text is deleted (never anyone else's) and retried once; then a bounded
-#     give-up that retires the sentinel and raises a visible notification
+#   - a lost Enter: our text is deleted (never anyone else's), nothing is retyped, visible notification
 #   - a compaction that starts and stops unfinished is not retried; one that never finishes times out
-#   - panel mismatch / helper in flight / a dead helper that had typed / another process in the
+#   - panel mismatch / helper in flight / a consumed sentinel / another process in the
 #     panel → nothing typed
 #   - a Terminal sentinel never reaches runpane (its own suite: test-auto-compact-terminal.sh)
 #
@@ -41,8 +40,7 @@ expect() { if [ "$2" = "1" ]; then ok "$1"; else bad "$1"; fi; }
 T=$(mktemp -d)
 cleanup() {
   fake_claude_stop
-  local p; p=$(cat "${SP:-/nonexistent}.pane-helper" 2>/dev/null)
-  [ -n "$p" ] && kill "$p" 2>/dev/null
+  delivery_running "${SP:-/nonexistent}" && kill "$(delivery_pid "$LOG")" 2>/dev/null
   rm -rf "$T"
 }
 trap cleanup EXIT
@@ -58,7 +56,6 @@ STUB_LOG="$T/stub-calls.log"
 
 # Stub runpane: records argv and imitates a NAMED Claude session's prompt box (Pane's own
 # composer detector misses it, so `composer.isPresent` is false unless STUB_PANE_UNDELIVERED=1).
-#   workspace state → the panel with agentState=$STUB_AGENT_STATE (default idle; "none" = unlisted)
 #   panels screen   → `──── my-session ─` / `❯ <held text>` / rule / footer. STUB_ABOVE=<row> is
 #                     drawn above the box. While compacting: a "Compacting conversation…" spinner
 #                     and "esc to interrupt" in the footer. STUB_PANE_UNDELIVERED=1: Pane's flag
@@ -102,20 +99,16 @@ start_compact() {
       tx '{"type":"user","isMeta":true,"message":{"role":"user","content":"<local-command-caveat>The command below was run directly</local-command-caveat>"}}'
     else
       tx '{"type":"system","subtype":"compact_boundary","content":"Conversation compacted"}'
-      [ -n "${STUB_RETIRE_SENTINEL:-}" ] && rm -f "$STUB_RETIRE_SENTINEL"
     fi
     rm -f "$STUB_COMPACTING"
     # A line queued mid-compaction runs now.
     if [ -f "$STUB_QUEUED" ]; then
       q=$(cat "$STUB_QUEUED"); rm -f "$STUB_QUEUED" "$STUB_HELD_FILE"
-      tx "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"<command-name>${q%% *}</command-name>\"}}"
+      tx "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"<command-message>x</command-message>\\n<command-name>${q%% *}</command-name>\\n<command-args>${q#* }</command-args>\"}}"
     fi
   ) </dev/null >/dev/null 2>&1 &   # detached from runpane's stdout, like the real compaction
 }
 case "$1 $2" in
-  "workspace state")
-    if [ "${STUB_AGENT_STATE:-idle}" = "none" ]; then echo '{"ok":true,"panes":[]}'
-    else printf '{"ok":true,"panes":[{"panels":[{"panelId":"test-panel_1","agentType":"claude","agentState":"%s"}]}]}\n' "${STUB_AGENT_STATE:-idle}"; fi ;;
   "panels screen")
     python3 - "$(held)" <<'PY'
 import json, os, sys
@@ -146,7 +139,7 @@ PY
             printf '%s' "$h" > "$STUB_QUEUED"   # stays visible in the box until it runs
             tx '{"type":"queue-operation","operation":"enqueue","content":"/post-compact-resume"}'
           else
-            rm -f "$STUB_HELD_FILE"; tx '{"type":"user","message":{"role":"user","content":"<command-name>/post-compact-resume</command-name>"}}'
+            rm -f "$STUB_HELD_FILE"; tx "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"<command-name>/post-compact-resume</command-name>\\n<command-args>${h#* }</command-args>\"}}"
           fi ;;
       esac
     else
@@ -243,12 +236,12 @@ hook() {  # hook <panel-env> [extra env...]
 }
 wait_helper() {  # wait until the helper releases its lock (or 20s)
   local i=0
-  while [ -f "${SP}.pane-helper" ] && [ "$i" -lt 100 ]; do sleep 0.2; i=$((i+1)); done
+  while delivery_running "$SP" && [ "$i" -lt 100 ]; do sleep 0.2; i=$((i+1)); done
   sleep 0.3
 }
 # Each case starts from a finished turn: the transcript ends with Claude's turn-end entries.
 reset() {
-  rm -f "$SP" "${SP}.typed" "${SP}.pane-helper" "$STUB_LOG" "$STUB_HELD_FILE" "$STUB_COMPACTING" \
+  rm -f "$SP" "${SP}.consumed" "${SP}.lock" "$STUB_LOG" "$STUB_HELD_FILE" "$STUB_COMPACTING" \
         "$STUB_QUEUED" "$STUB_ENTERS" "$STUB_TURN_DONE"
   printf '%s\n' '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"done"}]}}' \
     '{"type":"system","subtype":"stop_hook_summary"}' '{"type":"system","subtype":"turn_duration"}' > "$TRANSCRIPT"
@@ -263,38 +256,37 @@ T0=$(date +%s)
 hook "test-panel_1"
 expect "hook exit 0" "$([ $? = 0 ] && echo 1)"
 expect "hook returns immediately (helper detached)" "$([ $(( $(date +%s) - T0 )) -le 3 ] && echo 1)"
-expect "sentinel RETAINED while the helper works" "$([ -f "$SP" ] && echo 1)"
 expect "logged deliver-dispatched" "$(grep -q "deliver-dispatched sid=$SID" "$LOG" && echo 1)"
 wait_helper
 expect "/compact typed exactly once" "$([ "$(compact_types)" = "1" ] && echo 1)"
 expect "panels submit never used" "$(grep -q '^panels submit' "$STUB_LOG" && echo 0 || echo 1)"
 expect "exactly two Enters (one for /compact, one for the resume)" "$([ "$(enters)" = "2" ] && echo 1)"
-expect "accepted from the Compacting spinner (2.1.32x writes nothing until the end)" "$(grep -q "deliver-compact-accepted sid=$SID .*try=1 signal=screen-compacting" "$LOG" && echo 1)"
+expect "accepted from the Compacting spinner (2.1.32x writes nothing until the end)" "$(grep -q "deliver-compact-accepted sid=$SID .*signal=screen-compacting" "$LOG" && echo 1)"
 expect "resume typed with panels input" "$(grep -q -- "^panels input --panel test-panel_1 --text /post-compact-resume $SID --yes" "$STUB_LOG" && echo 1)"
 expect "resume queued before compaction confirmed" "$(awk -v s="$SID" '$0~"deliver-resume-queued sid="s{r=NR} $0~"deliver-compact-confirmed sid="s{c=NR} END{exit !(r && c && r<c)}' "$LOG" && echo 1)"
-expect "compaction confirmed via transcript boundary" "$(grep -q "deliver-compact-confirmed sid=$SID .*signal=transcript-compact-boundary" "$LOG" && echo 1)"
+expect "compaction confirmed via transcript boundary" "$(grep -q "deliver-compact-confirmed sid=$SID" "$LOG" && echo 1)"
 expect "resume confirmed in the transcript" "$(grep -q "deliver-resume-confirmed sid=$SID" "$LOG" && echo 1)"
 expect "every runpane call carries --pane-dir" "$([ "$(grep -v '^turn_done=' "$STUB_LOG" | grep -vc -- "--pane-dir $PANEDIR")" = "0" ] && echo 1)"
-expect "readiness logged with the transcript state" "$(grep -q "wait=pre-compact screen=ready agent/composer/transcript=idle/empty/idle" "$LOG" && echo 1)"
+expect "readiness logged with the transcript state" "$(grep -q "wait=pre-compact screen=ready composer/transcript=empty/idle" "$LOG" && echo 1)"
 expect "no notification on success" "$(grep -q "notify " "$LOG" && echo 0 || echo 1)"
-expect "sentinel retired by the helper once compaction is proven (no primer handoff here)" "$([ ! -f "$SP" ] && [ ! -f "${SP}.typed" ] && grep -q "deliver-sentinel-retired sid=$SID" "$LOG" && echo 1)"
+expect "sentinel retired by the helper once compaction is proven (no primer handoff here)" "$([ ! -e "$SP" ] && [ ! -e "${SP}.consumed" ] && echo 1)"
 : > "$STUB_LOG"; hook "test-panel_1"
 expect "the next Stop types nothing (no second compaction)" "$([ ! -s "$STUB_LOG" ] && echo 1)"
-expect "helper released its lock" "$([ ! -f "${SP}.pane-helper" ] && echo 1)"
+expect "helper released its lock" "$(delivery_running "$SP" || echo 1)"
 expect "no osascript-path line for this sid" "$(grep -q "stop sid=$SID\|test-no-fire sid=$SID tty=" "$LOG" && echo 0 || echo 1)"
 
 echo "== hook: Claude 2.1.319 (writes the /compact line at the start) → accepted from the transcript =="
 reset; write_pane_sentinel
 STUB_COMPACT=legacy hook "test-panel_1"
 wait_helper
-expect "accepted (transcript or screen)" "$(grep -q "deliver-compact-accepted sid=$SID .*try=1" "$LOG" && echo 1)"
+expect "accepted (transcript or screen)" "$(grep -q "deliver-compact-accepted sid=$SID" "$LOG" && echo 1)"
 expect "resume confirmed" "$(grep -q "deliver-resume-confirmed sid=$SID" "$LOG" && echo 1)"
 
 echo "== REGRESSION 2026-11-16 (a): Pane's flag claims text in an EMPTY box → still delivered, no extra Enter =="
 reset; write_pane_sentinel
 STUB_PANE_UNDELIVERED=1 hook "test-panel_1"
 wait_helper
-expect "our own reading of the box wins (ready)" "$(grep -q "screen=ready agent/composer/transcript=idle/empty/idle" "$LOG" && echo 1)"
+expect "our own reading of the box wins (ready)" "$(grep -q "screen=ready composer/transcript=empty/idle" "$LOG" && echo 1)"
 expect "/compact typed once" "$([ "$(compact_types)" = "1" ] && echo 1)"
 expect "never a second Enter for /compact (2 total)" "$([ "$(enters)" = "2" ] && echo 1)"
 expect "resume queued and confirmed" "$(grep -q "deliver-resume-confirmed sid=$SID" "$LOG" && echo 1)"
@@ -307,9 +299,9 @@ printf '%s\n' '{"type":"user","message":{"role":"user","content":"<task-notifica
   printf '%s\n' '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"ok"}]}}' \
     '{"type":"system","subtype":"stop_hook_summary"}' >> "$TRANSCRIPT"
   touch "$STUB_TURN_DONE" ) &
-STUB_AGENT_STATE=none hook "test-panel_1"
+hook "test-panel_1"
 wait_helper
-expect "waited: logged transcript=busy while the turn ran" "$(grep -q "screen=busy agent/composer/transcript=idle(screen)/empty/busy" "$LOG" && echo 1)"
+expect "waited: logged transcript=busy while the turn ran" "$(grep -q "screen=busy composer/transcript=-/busy" "$LOG" && echo 1)"
 expect "/compact typed only after the turn ended" "$(grep -q '^turn_done=1' "$STUB_LOG" && ! grep -q '^turn_done=0' "$STUB_LOG" && echo 1)"
 expect "resume confirmed" "$(grep -q "deliver-resume-confirmed sid=$SID" "$LOG" && echo 1)"
 
@@ -319,27 +311,18 @@ printf '%s\n' '{"type":"queue-operation","operation":"enqueue","content":"next"}
 AUTO_COMPACT_READY_TIMEOUT_SEC=2 hook "test-panel_1"
 wait_helper
 expect "nothing typed while a line is queued" "$(grep -q '^panels input' "$STUB_LOG" && echo 0 || echo 1)"
-expect "never-idle abort keeps the sentinel" "$(grep -q "reason=never-idle" "$LOG" && [ -f "$SP" ] && echo 1)"
+expect "never-idle ends that arming, visible note" "$(grep -q "reason=never-idle" "$LOG" && grep -q "notify " "$LOG" && [ ! -e "$SP" ] && echo 1)"
 
-echo "== hook: first Enter lost → text cleared, retyped once, delivered =="
-reset; write_pane_sentinel
-STUB_ENTER_IGNORED=1 hook "test-panel_1"
-wait_helper
-expect "logged not-accepted on try 1" "$(grep -q "deliver-compact-not-accepted sid=$SID .*try=1 .*composer=text" "$LOG" && echo 1)"
-expect "our text deleted with backspaces" "$(grep -q -- '--keys backspace,backspace,backspace,backspace,backspace,backspace,backspace,backspace,backspace ' "$STUB_LOG" && grep -q "deliver-clear sid=$SID .*result=cleared" "$LOG" && echo 1)"
-expect "/compact typed twice in total" "$([ "$(compact_types)" = "2" ] && echo 1)"
-expect "accepted on try 2" "$(grep -q "deliver-compact-accepted sid=$SID .*try=2" "$LOG" && echo 1)"
-expect "resume confirmed" "$(grep -q "deliver-resume-confirmed sid=$SID" "$LOG" && echo 1)"
-
-echo "== hook: Enter never lands → bounded: 2 tries, box left empty, sentinel retired, visible note =="
+echo "== hook: Enter never lands → typed once, box left empty, sentinel retired, visible note =="
 reset; write_pane_sentinel
 STUB_ENTER_IGNORED=99 hook "test-panel_1"
 wait_helper
-expect "/compact typed exactly twice" "$([ "$(compact_types)" = "2" ] && echo 1)"
+expect "/compact typed exactly once" "$([ "$(compact_types)" = "1" ] && echo 1)"
+expect "our text deleted with backspaces" "$(grep -q -- '--keys backspace,backspace,backspace,backspace,backspace,backspace,backspace,backspace,backspace ' "$STUB_LOG" && grep -q "deliver-clear sid=$SID .*result=cleared" "$LOG" && echo 1)"
 expect "box empty at the end (no stray /compact)" "$([ -z "$(cat "$STUB_HELD_FILE" 2>/dev/null)" ] && echo 1)"
-expect "logged deliver-gave-up" "$(grep -q "deliver-gave-up sid=$SID .*reason=compact-not-accepted-after-2-tries" "$LOG" && echo 1)"
-expect "visible notification" "$(grep -q "notify Auto-compact did not run" "$LOG" && echo 1)"
-expect "sentinel + marker retired" "$([ ! -f "$SP" ] && [ ! -f "${SP}.typed" ] && echo 1)"
+expect "logged deliver-gave-up" "$(grep -q "deliver-gave-up sid=$SID .*reason=compact-not-accepted" "$LOG" && echo 1)"
+expect "visible notification" "$(grep -q "notify Auto-compact stopped" "$LOG" && echo 1)"
+expect "that arming is spent" "$([ ! -e "$SP" ] && [ ! -e "${SP}.consumed" ] && echo 1)"
 expect "no resume typed" "$(grep -q 'post-compact-resume' "$STUB_LOG" && echo 0 || echo 1)"
 : > "$STUB_LOG"; hook "test-panel_1"
 expect "a later Stop types nothing" "$([ ! -s "$STUB_LOG" ] && echo 1)"
@@ -374,7 +357,7 @@ echo "== review: compaction started and stopped before the first check → accep
 reset; write_pane_sentinel
 STUB_COMPACT=quick-cancel hook "test-panel_1"
 wait_helper
-expect "accepted (started-ended)" "$(grep -q "deliver-compact-accepted sid=$SID .*signal=transcript-started-ended" "$LOG" && echo 1)"
+expect "accepted (started)" "$(grep -q "deliver-compact-accepted sid=$SID .*signal=transcript-started" "$LOG" && echo 1)"
 expect "/compact typed once" "$([ "$(compact_types)" = "1" ] && echo 1)"
 expect "gave up as stopped-before-finishing" "$(grep -q "deliver-gave-up sid=$SID .*reason=compaction-stopped-before-finishing" "$LOG" && echo 1)"
 
@@ -394,41 +377,41 @@ wait_helper
 expect "resume text cleared" "$(grep -q "deliver-clear sid=$SID .*step=resume result=cleared" "$LOG" && [ -z "$(cat "$STUB_HELD_FILE" 2>/dev/null)" ] && echo 1)"
 expect "visible notification" "$(grep -q "notify .*could not be typed" "$LOG" && echo 1)"
 
-echo "== hook: compaction never finishes → timeout, note, sentinel left =="
+echo "== hook: compaction never finishes → timeout, note =="
 reset; write_pane_sentinel
 STUB_COMPACT=hang AUTO_COMPACT_COMPACT_TIMEOUT_SEC=2 hook "test-panel_1"
 wait_helper
-expect "logged deliver-compact-unconfirmed resume_queued=1" "$(grep -q "deliver-compact-unconfirmed sid=$SID .*resume_queued=1" "$LOG" && echo 1)"
+expect "gave up as not finished" "$(grep -q "deliver-gave-up sid=$SID .*reason=compaction-not-finished" "$LOG" && echo 1)"
 expect "no resume-confirmed without a boundary" "$(grep -q "deliver-resume-confirmed sid=$SID" "$LOG" && echo 0 || echo 1)"
 expect "visible notification" "$(grep -q "notify " "$LOG" && echo 1)"
-expect "sentinel still retained" "$([ -f "$SP" ] && echo 1)"
+expect "that arming is spent" "$([ ! -e "$SP" ] && [ ! -e "${SP}.consumed" ] && echo 1)"
 
-echo "== hook: Pane lists no agent state + finished turn → idle from the screen =="
+echo "== hook: finished turn + a "Worked for" row → idle =="
 reset; write_pane_sentinel
-STUB_AGENT_STATE=none STUB_ABOVE="✻ Worked for 27s · done 5:00 PM" hook "test-panel_1"
+STUB_ABOVE="✻ Worked for 27s · done 5:00 PM" hook "test-panel_1"
 wait_helper
-expect "ready read from Claude's own screen" "$(grep -q "screen=ready agent/composer/transcript=idle(screen)/empty/idle" "$LOG" && echo 1)"
+expect "ready read from Claude's own screen" "$(grep -q "screen=ready composer/transcript=empty/idle" "$LOG" && echo 1)"
 expect "resume confirmed" "$(grep -q "deliver-resume-confirmed sid=$SID" "$LOG" && echo 1)"
 
 echo "== hook: spinner running → nothing typed =="
 reset; write_pane_sentinel
-STUB_AGENT_STATE=none STUB_ABOVE="✻ Sautéing… (26s · ↓ 2.6k tokens · thought for 5s)" AUTO_COMPACT_READY_TIMEOUT_SEC=2 hook "test-panel_1"
+STUB_ABOVE="✻ Sautéing… (26s · ↓ 2.6k tokens · thought for 5s)" AUTO_COMPACT_READY_TIMEOUT_SEC=2 hook "test-panel_1"
 wait_helper
 expect "no input while the spinner runs" "$(grep -q '^panels input' "$STUB_LOG" && echo 0 || echo 1)"
-expect "logged none/empty busy" "$(grep -q "screen=busy agent/composer/transcript=none/empty/idle" "$LOG" && echo 1)"
+expect "logged busy" "$(grep -q "screen=busy composer/transcript=empty/idle" "$LOG" && echo 1)"
 
-echo "== hook: agent working + MAIN turn running in the transcript → nothing typed =="
+echo "== hook: MAIN turn running in the transcript → nothing typed =="
 reset; write_pane_sentinel
 printf '%s\n' '{"type":"user","message":{"role":"user","content":"next task"}}' >> "$TRANSCRIPT"
-STUB_AGENT_STATE=working AUTO_COMPACT_READY_TIMEOUT_SEC=2 hook "test-panel_1"
+AUTO_COMPACT_READY_TIMEOUT_SEC=2 hook "test-panel_1"
 wait_helper
 expect "no input while the main turn works" "$(grep -q '^panels input' "$STUB_LOG" && echo 0 || echo 1)"
-expect "logged working/empty/busy" "$(grep -q "screen=busy agent/composer/transcript=working/empty/busy" "$LOG" && echo 1)"
+expect "logged busy from the transcript" "$(grep -q "screen=busy composer/transcript=-/busy" "$LOG" && echo 1)"
 expect "logged never-idle" "$(grep -q "reason=never-idle" "$LOG" && echo 1)"
 
-echo "== hook: agent working + NO transcript → nothing typed (Pane's state still decides) =="
+echo "== hook: NO transcript → nothing typed =="
 reset; write_pane_sentinel
-HOOK_TRANSCRIPT="" STUB_AGENT_STATE=working AUTO_COMPACT_READY_TIMEOUT_SEC=2 hook "test-panel_1"
+HOOK_TRANSCRIPT="" AUTO_COMPACT_READY_TIMEOUT_SEC=2 hook "test-panel_1"
 wait_helper
 expect "no input without a transcript to prove the main turn ended" "$(grep -q '^panels input' "$STUB_LOG" && echo 0 || echo 1)"
 
@@ -440,31 +423,31 @@ BG_FOOTER="  ⏵⏵ bypass permissions on · 8 background tasks · ↓ to manage
 
 echo "== REGRESSION 2026-11-24: background agents/tasks running, MAIN turn idle → delivered =="
 reset; write_pane_sentinel
-STUB_AGENT_STATE=working STUB_ABOVE="$BG_ABOVE" STUB_FOOTER="$BG_FOOTER" hook "test-panel_1"
+STUB_ABOVE="$BG_ABOVE" STUB_FOOTER="$BG_FOOTER" hook "test-panel_1"
 wait_helper
-expect "ready despite Pane's working (background)" "$(grep -q "screen=ready agent/composer/transcript=idle(background)/empty/idle" "$LOG" && echo 1)"
+expect "ready despite background work" "$(grep -q "screen=ready composer/transcript=empty/idle" "$LOG" && echo 1)"
 expect "/compact typed once" "$([ "$(compact_types)" = "1" ] && echo 1)"
 expect "exactly two Enters" "$([ "$(enters)" = "2" ] && echo 1)"
-expect "accepted while background work runs" "$(grep -q "deliver-compact-accepted sid=$SID .*try=1" "$LOG" && echo 1)"
+expect "accepted while background work runs" "$(grep -q "deliver-compact-accepted sid=$SID" "$LOG" && echo 1)"
 expect "resume confirmed" "$(grep -q "deliver-resume-confirmed sid=$SID" "$LOG" && echo 1)"
 expect "no never-idle abort" "$(grep -q "reason=never-idle" "$LOG" && echo 0 || echo 1)"
 
 echo "== REGRESSION 2026-11-24: a background status row with a live timer is not a main spinner =="
 reset; write_pane_sentinel
-STUB_AGENT_STATE=working STUB_ABOVE="✽ Waiting for 2 background agents… (3m 12s)" STUB_FOOTER="  · 2 shells · ↓ to manage" hook "test-panel_1"
+STUB_ABOVE="✽ Waiting for 2 background agents… (3m 12s)" STUB_FOOTER="  · 2 shells · ↓ to manage" hook "test-panel_1"
 wait_helper
-expect "ready (background timer ignored)" "$(grep -q "screen=ready agent/composer/transcript=idle(background)/empty/idle" "$LOG" && echo 1)"
+expect "ready (background timer ignored)" "$(grep -q "screen=ready composer/transcript=empty/idle" "$LOG" && echo 1)"
 expect "resume confirmed" "$(grep -q "deliver-resume-confirmed sid=$SID" "$LOG" && echo 1)"
 
 echo "== background work + a MAIN spinner above the box → nothing typed =="
 reset; write_pane_sentinel
-STUB_AGENT_STATE=working STUB_ABOVE="✻ Sautéing… (26s · ↓ 2.6k tokens)" STUB_FOOTER="$BG_FOOTER" AUTO_COMPACT_READY_TIMEOUT_SEC=2 hook "test-panel_1"
+STUB_ABOVE="✻ Sautéing… (26s · ↓ 2.6k tokens)" STUB_FOOTER="$BG_FOOTER" AUTO_COMPACT_READY_TIMEOUT_SEC=2 hook "test-panel_1"
 wait_helper
 expect "no input while the main spinner runs" "$(grep -q '^panels input' "$STUB_LOG" && echo 0 || echo 1)"
 
 echo "== background work + grey suggestion in the box → replaced and delivered =="
 reset; write_pane_sentinel
-STUB_AGENT_STATE=working STUB_ABOVE="$BG_ABOVE" STUB_FOOTER="$BG_FOOTER" STUB_GHOST="check the test results" hook "test-panel_1"
+STUB_ABOVE="$BG_ABOVE" STUB_FOOTER="$BG_FOOTER" STUB_GHOST="check the test results" hook "test-panel_1"
 wait_helper
 expect "suggestion replaced" "$(grep -q "deliver-suggestion-replaced sid=$SID" "$LOG" && echo 1)"
 expect "resume confirmed" "$(grep -q "deliver-resume-confirmed sid=$SID" "$LOG" && echo 1)"
@@ -472,7 +455,7 @@ expect "resume confirmed" "$(grep -q "deliver-resume-confirmed sid=$SID" "$LOG" 
 echo "== background work + the user's real draft → never submitted =="
 reset; write_pane_sentinel
 printf '%s' "half-typed thought" > "$STUB_HELD_FILE"
-STUB_AGENT_STATE=working STUB_ABOVE="$BG_ABOVE" STUB_FOOTER="$BG_FOOTER" AUTO_COMPACT_READY_TIMEOUT_SEC=3 hook "test-panel_1"
+STUB_ABOVE="$BG_ABOVE" STUB_FOOTER="$BG_FOOTER" AUTO_COMPACT_READY_TIMEOUT_SEC=3 hook "test-panel_1"
 wait_helper
 expect "logged deliver-draft-detected" "$(grep -q "deliver-draft-detected sid=$SID" "$LOG" && echo 1)"
 expect "draft left exactly as it was" "$([ "$(cat "$STUB_HELD_FILE")" = "half-typed thought" ] && echo 1)"
@@ -495,53 +478,54 @@ expect "logged deliver-draft-detected" "$(grep -q "deliver-draft-detected sid=$S
 expect "draft left exactly as it was" "$([ "$(cat "$STUB_HELD_FILE")" = "half-typed thought" ] && echo 1)"
 expect "Enter never pressed" "$([ "$(enters)" = "0" ] && echo 1)"
 expect "probed once, then waited (known draft)" "$([ "$(compact_types)" = "1" ] && echo 1)"
-expect "never-idle abort keeps the sentinel" "$(grep -q "reason=never-idle" "$LOG" && [ -f "$SP" ] && echo 1)"
+expect "never-idle ends that arming, visible note" "$(grep -q "reason=never-idle" "$LOG" && grep -q "notify " "$LOG" && [ ! -e "$SP" ] && echo 1)"
 
-echo "== hook: fallback signal (no transcript) = sentinel retired by primer =="
+echo "== a draft that itself contains /compact → restored intact =="
 reset; write_pane_sentinel
-HOOK_TRANSCRIPT="" STUB_RETIRE_SENTINEL="$SP" hook "test-panel_1"
+printf '%s' "Explain /compact" > "$STUB_HELD_FILE"
+AUTO_COMPACT_READY_TIMEOUT_SEC=3 hook "test-panel_1"
 wait_helper
-expect "resume sent" "$(grep -q "post-compact-resume $SID" "$STUB_LOG" && echo 1)"
-expect "signal=sentinel-retired" "$(grep -q "deliver-compact-confirmed sid=$SID .*signal=sentinel-retired" "$LOG" && echo 1)"
+expect "draft left exactly as it was, Enter never pressed" "$([ "$(cat "$STUB_HELD_FILE")" = "Explain /compact" ] && [ "$(enters)" = "0" ] && grep -q "deliver-draft-detected" "$LOG" && echo 1)"
+
+echo "== hook: PANE_PANEL_ID not set (session resumed outside Pane) → abort, nothing typed =="
+reset; write_pane_sentinel
+hook "test-panel_1" env -u PANE_PANEL_ID
+expect "logged pane-panel-mismatch, stub never called" "$(grep -q "reason=pane-panel-mismatch" "$LOG" && [ -f "$SP" ] && [ ! -s "$STUB_LOG" ] && echo 1)"
 
 echo "== hook: panel mismatch → abort, nothing claimed or typed =="
 reset; write_pane_sentinel
 hook "some-other-panel"
 expect "logged pane-panel-mismatch" "$(grep -q "reason=pane-panel-mismatch" "$LOG" && echo 1)"
 expect "sentinel untouched" "$([ -f "$SP" ] && echo 1)"
-expect "nothing marked as typed" "$([ ! -f "${SP}.typed" ] && echo 1)"
+expect "nothing consumed" "$([ ! -e "${SP}.consumed" ] && echo 1)"
 expect "stub never called" "$([ ! -s "$STUB_LOG" ] && echo 1)"
 
 echo "== hook: helper already in flight → skip =="
 reset; write_pane_sentinel
-perl -e 'sleep 30' auto-compact-fake-helper "$T/" &
-FAKE=$!
-echo "$FAKE" > "${SP}.pane-helper"
+mkfifo "$T/release"
+perl -MFcntl=:flock -e 'open my $f, ">>", shift or die; flock($f, LOCK_EX) or die; open my $ready, ">", shift; close $ready; open my $r, "<", shift; <$r>' \
+  "${SP}.lock" "$T/lock-held" "$T/release" &
+until [ -e "$T/lock-held" ]; do sleep 0.1; done
 hook "test-panel_1"
 expect "logged deliver-skip helper-in-flight" "$(grep -q "deliver-skip sid=$SID reason=helper-in-flight" "$LOG" && echo 1)"
-expect "nothing marked as typed" "$([ ! -f "${SP}.typed" ] && echo 1)"
+expect "nothing consumed" "$([ -f "$SP" ] && [ ! -e "${SP}.consumed" ] && echo 1)"
 expect "stub never called" "$([ ! -s "$STUB_LOG" ] && echo 1)"
-kill "$FAKE" 2>/dev/null; wait "$FAKE" 2>/dev/null
-echo "$FAKE" > "${SP}.pane-helper"   # now a dead pid → stale lock, must not block
+echo > "$T/release"; wait $!
 hook "test-panel_1"
 wait_helper
-expect "stale lock ignored → dispatched" "$(grep -q "deliver-dispatched sid=$SID" "$LOG" && echo 1)"
+expect "the kernel frees a dead holder's lock → dispatched" "$(grep -q "deliver-dispatched sid=$SID" "$LOG" && echo 1)"
 
 echo "== hook: NO_FIRE without a test runpane → helper not spawned =="
 reset; write_pane_sentinel
 hook "test-panel_1" env -u AUTO_COMPACT_TEST_RUNPANE
 expect "logged test-no-fire delivery=pane" "$(grep -q "test-no-fire sid=$SID delivery=pane" "$LOG" && echo 1)"
-expect "sentinel retained, nothing marked as typed" "$([ -f "$SP" ] && [ ! -f "${SP}.typed" ] && echo 1)"
+expect "sentinel kept, nothing consumed" "$([ -f "$SP" ] && [ ! -e "${SP}.consumed" ] && echo 1)"
 expect "stub never called" "$([ ! -s "$STUB_LOG" ] && echo 1)"
 
-echo "== hook: /compact typed by a helper that is gone → never typed again, visible note =="
-reset; write_pane_sentinel
-touch "${SP}.typed"
+echo "== hook: /compact typed by a helper that is gone → never typed again =="
+reset; write_pane_sentinel; mv "$SP" "${SP}.consumed"
 hook "test-panel_1"
-expect "sentinel + marker retired" "$([ ! -f "$SP" ] && [ ! -f "${SP}.typed" ] && echo 1)"
-expect "logged deliver-outcome-unknown" "$(grep -q "deliver-outcome-unknown sid=$SID delivery=pane" "$LOG" && echo 1)"
-expect "visible notification" "$(grep -q "notify Auto-compact typed /compact" "$LOG" && echo 1)"
-expect "no helper spawned, stub never called" "$([ ! -s "$STUB_LOG" ] && ! grep -q "deliver-dispatched sid=$SID" "$LOG" && echo 1)"
+expect "no helper, stub never called" "$([ ! -s "$STUB_LOG" ] && ! grep -q "deliver-dispatched sid=$SID" "$LOG" && echo 1)"
 
 echo "== identity changed while waiting → nothing typed into the panel =="
 reset; write_pane_sentinel
@@ -552,7 +536,7 @@ fake_claude_stop; fake_claude_start "$T"
 printf '%s\n' '{"type":"system","subtype":"turn_duration"}' >> "$TRANSCRIPT"
 wait_helper
 expect "no input" "$(grep -q '^panels input' "$STUB_LOG" 2>/dev/null && echo 0 || echo 1)"
-expect "logged identity-changed, sentinel kept" "$(grep -q "reason=identity-changed" "$LOG" && [ -f "$SP" ] && echo 1)"
+expect "logged identity-changed, that arming is spent" "$(grep -q "reason=identity-changed" "$LOG" && [ ! -e "$SP" ] && echo 1)"
 
 echo "== hook: a Terminal sentinel never reaches runpane =="
 reset
@@ -560,7 +544,7 @@ HOME="$FAKEHOME" ac_write_sentinel "$SID" "/dev/ttys999" "/tmp" "t-$$"
 hook "test-panel_1"
 expect "takes the Terminal transport" "$(grep -q "test-no-fire sid=$SID tty=$FAKE_CLAUDE_TTY" "$LOG" && echo 1)"
 expect "stub never called" "$([ ! -s "$STUB_LOG" ] && echo 1)"
-rm -f "$SP" "${SP}.typed"
+rm -f "$SP"
 
 echo
 printf 'PASS: %d  FAIL: %d\n' "$PASS" "$FAIL"

@@ -271,9 +271,9 @@ CWD_CANON=$(ac_canonicalize_path "$CWD") || CWD_CANON="$CWD"
 # primer_resolve_handoff_path uses it to prefer the SID-tagged handoff file.
 # SENTINEL LIFECYCLE:
 # - /pre-compact Step 9.0 writes: $HOME/.claude/progress/auto-compact-${SID}.json
-# - The Stop hook starts auto-compact-deliver.sh, which keeps it until the compaction is proven.
-# - For source=compact: the sentinel is normally PRESENT at primer time, and THIS script retires it:
-#   a confirmed compaction is the only real proof of effect.
+# - auto-compact-deliver.sh renames it to <sentinel>.consumed right before typing /compact; the lookup
+#   below accepts either name, because both mean /pre-compact ran here.
+# - For source=compact: THIS script retires whichever is there (a confirmed compaction).
 # - For source=resume/startup/clear: unconsumed sentinel means /pre-compact ran but
 #   /compact never fired (laptop close, crash, etc.). Hard channel was lost.
 # Phase 2 (Round 4): pass $SID so primer_find_sentinel_for_cwd can bind to the
@@ -391,11 +391,11 @@ fi
 # See plan Architecture Overview "Source-routing decision matrix" for the full table.
 case "$SOURCE" in
   compact)
-    # source=compact means a compaction DEMONSTRABLY happened, so the sentinel is retired here (the
-    # delivery helper keeps it until then). On resume/startup/clear a sentinel means /pre-compact
+    # source=compact means a compaction DEMONSTRABLY happened, so the sentinel is retired
+    # here. On resume/startup/clear a sentinel means /pre-compact
     # ran but no compaction followed.
     if [ "$SENTINEL_PRESENT" = "true" ]; then
-      rm -f "$SENTINEL_PATH" "${SENTINEL_PATH}.typed" 2>/dev/null || true
+      rm -f "$SENTINEL_PATH" "${SENTINEL_PATH}.consumed" 2>/dev/null || true
       ctx_gate_log "primer sid=${SID:-unknown} source=compact sentinel-consumed-on-confirmed-compaction path=$SENTINEL_PATH"
     fi
     ANOMALY_WARNING=""

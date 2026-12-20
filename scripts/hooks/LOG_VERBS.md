@@ -16,27 +16,24 @@ Pane lines carry `delivery=pane panel=<id>`; Terminal lines carry `tty=/dev/ttys
 | `disarmed` | arm-auto-compact.sh | Sentinel deleted per user opt-out request |
 | `dry-run` | arm-auto-compact.sh | Dry-run mode; sentinel NOT written; would-arm details logged |
 | `warn` | arm-auto-compact.sh | Non-fatal warning (e.g., automation-probe-failed-or-timed-out) |
-| `abort` | auto-compact-after-pre-compact.sh | The Stop hook started nothing; sentinel kept for a later Stop. `reason=`: `sentinel-invalid`, `own-claude-unresolved`, `starttime-empty`, `argv-mismatch`, `tty-unresolved`, `not-foreground-leader` (the session's own claude could not be proven), `pane-fields-invalid`, `pane-panel-mismatch` (sentinel's panel id is not this session's `PANE_PANEL_ID`), `tool-missing` |
+| `abort` | auto-compact-after-pre-compact.sh | The Stop hook started nothing; sentinel kept for a later Stop. `reason=`: `lock-unavailable`, `sentinel-invalid`, `own-claude-unresolved`, `starttime-empty`, `argv-mismatch`, `tty-unresolved`, `not-foreground-leader` (the session's own claude could not be proven), `pane-fields-invalid`, `pane-panel-mismatch` (`PANE_PANEL_ID` is unset or not the sentinel's panel), `tool-missing` |
 | `deliver-dispatched` | auto-compact-after-pre-compact.sh | Detached delivery helper started; `helper_pid=` |
-| `deliver-skip` | auto-compact-after-pre-compact.sh | `reason=helper-in-flight`: this session's helper is still alive, so this Stop starts nothing |
-| `deliver-outcome-unknown` | auto-compact-after-pre-compact.sh | An earlier helper died after typing `/compact` (`.typed` marker left, no live helper). Sentinel retired, `notify` raised, nothing typed |
-| `deliver-helper` | auto-compact-deliver.sh | Progress: `start`; `wait=pre-compact screen=<ready\|maybe-ghost\|box-text\|busy> agent/composer/transcript=...` on every change (agent = Pane's state, `idle(screen)` when only Claude's screen says so, `idle(background)` when Pane says working only because of background work; composer = `empty\|text\|queued\|absent`; transcript = a turn running or a line queued; `-` = not read because the transcript already says no); `abort reason=`. `never-idle` and `box-not-empty` keep the sentinel and raise a `notify`; `identity-changed` (that claude is gone) and `superseded` (the lock names another helper) keep it silently; `disarmed`, `already-compacted`, `bad-args`, `bad-tunable`, `test-no-fire` |
+| `deliver-skip` | auto-compact-after-pre-compact.sh | `reason=helper-in-flight`: the session's delivery lock is held, so this Stop starts nothing |
+| `arm-skipped` | arm-auto-compact.sh | `reason=delivery-in-progress`: the delivery lock is held, so nothing was written; the skill is told `armed (already ...)` |
+| `deliver-helper` | auto-compact-deliver.sh | Progress: `start`; `wait=pre-compact screen=<ready\|maybe-ghost\|box-text\|busy> composer/transcript=...` on every change (composer = `empty\|text\|queued\|absent`, `-` when not read because the transcript already says no; transcript = `idle\|busy\|unknown`). Quiet endings: `abort reason=disarmed`, `already-compacted`, `bad-args`, `bad-tunable`, `test-no-fire` |
 | `deliver-suggestion-replaced` | auto-compact-deliver.sh | Pane: the text seen in the box was Claude's grey suggested prompt (it vanished when ours was typed), so delivery went ahead |
 | `deliver-draft-detected` | auto-compact-deliver.sh | Pane: the box held a real draft: our characters were removed and the draft verified unchanged; nothing submitted |
 | `deliver-type-failed` | auto-compact-deliver.sh | A write did not happen: `via=text\|enter`, `outcome=changed` (the box changed since we judged it: positively nothing written) or `failed` (unknown) |
-| `deliver-compact-accepted` | auto-compact-deliver.sh | Claude took `/compact`: `signal=screen-compacting` or `transcript-<started\|started-ended\|boundary>`; `try=<n>` |
-| `deliver-compact-not-accepted` | auto-compact-deliver.sh | No sign of compaction within `AUTO_COMPACT_ACCEPT_SEC`. Retried only if `deliver-clear result=cleared` follows |
+| `deliver-compact-accepted` | auto-compact-deliver.sh | Claude took `/compact`: `signal=screen-compacting` or `transcript-<started\|compacted\|resumed>` |
 | `deliver-clear` | auto-compact-deliver.sh | `result=cleared` (the box held exactly our text and we removed it), `nothing-to-clear`, `left-alone` (other text; never deleted) or `not-cleared` |
 | `deliver-resume-queued` | auto-compact-deliver.sh | `/post-compact-resume <sid>` submitted, once, after the accepted `/compact` |
 | `deliver-resume-skipped` | auto-compact-deliver.sh | `reason=box-not-empty\|not-idle`: the resume was not typed; raises a `notify` with the command |
-| `deliver-resume-confirmed` | auto-compact-deliver.sh | The resume appeared in the transcript after the `compact_boundary` |
+| `deliver-resume-confirmed` | auto-compact-deliver.sh | After the boundary the transcript records that Claude ran `/post-compact-resume` with this session id |
 | `deliver-resume-unconfirmed` | auto-compact-deliver.sh | Resume submitted but not seen in the transcript within the confirm window; raises a `notify` |
-| `deliver-compact-confirmed` | auto-compact-deliver.sh | Compaction finished: `signal=transcript-compact-boundary`, or `sentinel-retired` (no transcript: the primer retired it) |
-| `deliver-compact-unconfirmed` | auto-compact-deliver.sh | Still not finished at the timeout (`resume_queued=<0\|1\|2>`); raises a `notify`; never retyped |
-| `deliver-sentinel-retired` | auto-compact-deliver.sh | Compaction proven, sentinel removed by the helper (the primer only does so when a handoff file exists) |
-| `deliver-gave-up` | auto-compact-deliver.sh | Final: sentinel retired, `notify` raised. `reason=`: `compact-not-accepted-after-<n>-tries`, `compact-outcome-unknown`, `compaction-stopped-before-finishing` (cancelled or failed), `draft-in-the-box`, `draft-not-restored`, `identity-changed`, or `never-idle` / `box-not-empty` after a first try |
+| `deliver-compact-confirmed` | auto-compact-deliver.sh | A `compact_boundary` appeared in the transcript after our Enter |
+| `deliver-gave-up` | auto-compact-deliver.sh | This arming is spent, `notify` raised. Nothing typed: `reason=never-idle`, `box-not-empty`, `no-transcript`, `sentinel-not-consumed`, `draft-in-the-box`, `identity-changed` (also possible later). After typing: `compact-not-accepted`, `compaction-stopped-before-finishing` (cancelled or failed), `compaction-not-finished`, `sentinel-not-restored` |
 | `notify` | lib/auto-compact-sentinel.sh (`ac_notify`) | A failure the owner must see: the same text is shown as a macOS notification (log only under `AUTO_COMPACT_TEST_NO_FIRE`) |
-| `test-no-fire` | auto-compact-after-pre-compact.sh | AUTO_COMPACT_TEST_NO_FIRE was set and no stub (`AUTO_COMPACT_TEST_OSASCRIPT` / `AUTO_COMPACT_TEST_RUNPANE`) was given: every check ran, the helper was not started, no keystrokes. Never set by real Stop hooks |
+| `test-no-fire` | auto-compact-after-pre-compact.sh | AUTO_COMPACT_TEST_NO_FIRE was set and `AUTO_COMPACT_TEST_OSASCRIPT` / `AUTO_COMPACT_TEST_RUNPANE` names no stub inside a temp directory: every check ran, the helper was not started, no keystrokes. Never set by real Stop hooks |
 | `ac_write_sentinel` | lib/auto-compact-sentinel.sh | Sentinel write skipped in ac_write_sentinel; reason= appended (e.g., oversize) |
 | `invalid` | lib/auto-compact-sentinel.sh | Invalid TTY target detected during sentinel validation; raw value logged |
 | `test` | test-auto-compact.sh | Test harness log entry (not emitted by production scripts) |
@@ -117,7 +114,7 @@ Used by `ctx-gate-on-prompt-submit.sh`, `ctx-gate-precompact-safety.sh`, `post-c
 | `action=skip reason=handoff-oversize` | post-compact-primer.sh | Handoff exceeds HANDOFF_MAX_SIZE_BYTES |
 | `action=stat-failed-mtime-zero stale-check-skipped` | post-compact-primer.sh | stat returned 0; freshness unknown |
 | `action=skip-legacy-sentinel` | post-compact-primer.sh | Sentinel has no cwd field (legacy schema v1) |
-| `sentinel-consumed-on-confirmed-compaction` | post-compact-primer.sh | source=compact with the sentinel present - the normal path: a compaction demonstrably happened, so the sentinel and any `.typed` marker are retired here |
+| `sentinel-consumed-on-confirmed-compaction` | post-compact-primer.sh | source=compact with the sentinel present - the normal path: a compaction demonstrably happened, so the sentinel and any `.consumed` one are retired here |
 | `sentinel=true\|false marker=true\|false legacy=true\|false age=Ns stale=yes\|no` | post-compact-primer.sh | Final routing decision summary |
 | `primer skip reason=multi-hardlink` | post-compact-primer-helpers.sh / handoff-resolve.sh | Handoff candidate rejected: hardlink count > 1 (swap-attack defense); path + linkcount logged |
 | `primer skip reason=invalid-sentinel-basename` | post-compact-primer-helpers.sh | Sentinel SID contains characters outside `[A-Za-z0-9_-]`; path-traversal defense |

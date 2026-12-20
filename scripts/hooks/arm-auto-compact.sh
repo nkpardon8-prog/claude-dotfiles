@@ -48,7 +48,6 @@ case "$ARGS" in
     SID=$(ac_resolve_session_id)
     if [ -n "$SID" ]; then
       rm -f "$(ac_sentinel_path "$SID")" 2>/dev/null
-      ac_forget_delivery "$(ac_sentinel_path "$SID")"
       ac_log "disarmed sid=$SID"
     fi
     echo "skipped per request"
@@ -177,13 +176,22 @@ fi
 # Also normalize externally-passed nonces to lowercase for canonical comparison
 MARKER_NONCE=$(printf '%s' "$MARKER_NONCE" | tr 'A-F' 'a-f')
 
+# While a delivery helper holds the lock, this session already gets its one /compact and resume.
+if [ "$DRY_RUN" = "0" ]; then
+  ac_lock_delivery "$(ac_sentinel_path "$SID")"
+  if [ "$?" = "1" ]; then
+    ac_log "arm-skipped sid=$SID reason=delivery-in-progress"
+    echo "armed (already: a delivery for this session is in progress, nothing rewritten)"
+    exit 0
+  fi
+fi
+
 if [ "$PANE_MODE" = "1" ]; then
   if [ "$DRY_RUN" = "1" ]; then
     ac_log "dry-run sid=$SID delivery=pane panel=$PANE_PANEL_ID tty=${ORIG_TTY:-none} cwd=$CWD_CANON nonce=${MARKER_NONCE:0:8}"
     echo "DRY-RUN — would arm (pane panel $PANE_PANEL_ID via $PANE_RUNPANE, sid=$SID tty=${ORIG_TTY:-none} cwd=$CWD_CANON nonce_prefix=${MARKER_NONCE:0:8}); no sentinel written"
     exit 0
   fi
-  ac_forget_delivery "$(ac_sentinel_path "$SID")"
   if ac_write_sentinel_pane "$SID" "$ORIG_TTY" "$CWD_CANON" "$MARKER_NONCE" "$PANE_PANEL_ID" "$PANE_RUNPANE" "$PANE_DIR"; then
     ac_log "armed sid=$SID delivery=pane panel=$PANE_PANEL_ID tty=${ORIG_TTY:-none} cwd=$CWD_CANON nonce=${MARKER_NONCE:0:8}..."
     handoff_log "sentinel_armed sid=$(ac_compute_sid8 "$SID") delivery=pane panel=$PANE_PANEL_ID cwd=$CWD_CANON"
@@ -201,7 +209,6 @@ if [ "$DRY_RUN" = "1" ]; then
   exit 0
 fi
 
-ac_forget_delivery "$(ac_sentinel_path "$SID")"
 if ac_write_sentinel "$SID" "$ORIG_TTY" "$CWD_CANON" "$MARKER_NONCE"; then
   ac_log "armed sid=$SID tty=$ORIG_TTY cwd=$CWD_CANON nonce=${MARKER_NONCE:0:8}..."
   handoff_log "sentinel_armed sid=$(ac_compute_sid8 "$SID") tty=$ORIG_TTY cwd=$CWD_CANON"

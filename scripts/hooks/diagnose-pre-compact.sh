@@ -77,8 +77,8 @@ done
 [ "$SENTINEL_COUNT" = 0 ] && echo "(no sentinels — none armed)"
 echo
 
-echo "=== Delivery state (.pane-helper = helper in flight, .typed = /compact typed, outcome open) ==="
-for c in "$HOME/.claude/progress/"auto-compact-*.json.pane-helper "$HOME/.claude/progress/"auto-compact-*.json.typed; do
+echo "=== Delivery state (.consumed = a helper is typing, or died while typing) ==="
+for c in "$HOME/.claude/progress/"auto-compact-*.json.consumed; do
   [ -f "$c" ] && echo "  ${c##*/}"
 done
 echo

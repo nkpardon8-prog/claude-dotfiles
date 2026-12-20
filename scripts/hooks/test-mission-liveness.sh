@@ -174,7 +174,14 @@ if [ "$RC" = "0" ] && [ -z "$OUT" ]; then
 else
   fail "must yield to auto-compact" "rc=$RC out=$(printf '%s' "$OUT" | head -c 200)"
 fi
-rm -f "$(ac_sentinel_path "$SID")"
+mv "$(ac_sentinel_path "$SID")" "$(ac_sentinel_path "$SID").consumed"
+run_hook "$SID" "p2" "$T"
+if [ "$RC" = "0" ] && [ -z "$OUT" ]; then
+  pass "auto-compact sentinel consumed, delivery under way => silent"
+else
+  fail "must yield while auto-compact is delivering" "rc=$RC out=$(printf '%s' "$OUT" | head -c 200)"
+fi
+rm -f "$(ac_sentinel_path "$SID").consumed"
 
 # === 5 — Blocks a given prompt AT MOST ONCE. stop_hook_active is undocumented in 2.1.229, so
 # prompt_id is the loop bound; without it a stubborn turn traps the session in a block loop.

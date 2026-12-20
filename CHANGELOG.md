@@ -8,17 +8,21 @@ All notable changes to this Claude Code dotfiles repo. Most recent first.
   another pair at each following Stop (up to 3), with no look at the session: pairs piled up in a busy
   window's queue and could be joined to a draft.
 - Fix: the Terminal type-in-the-hook and retry-on-Stop code is gone. `auto-compact-pane-deliver.sh` is now
-  `auto-compact-deliver.sh`, the one helper for both transports. It types `/compact` once when the session
-  is idle, the resume once after proof of acceptance, retries only after proof of non-acceptance plus a
-  cleared box, and re-checks the claude process before every write. A cancelled compaction (which writes
-  nothing to the transcript) is recognised from the screen and not retried.
+  `auto-compact-deliver.sh`, the one helper for both transports. The sentinel is permission for ONE delivery:
+  the helper renames it right before its first write, so no crash, full disk or second Stop can repeat it.
+  `/compact` is typed once and never retried; the resume once, after proof that `/compact` was accepted. A
+  cancelled compaction (which writes nothing to the transcript) is recognised from the screen.
+- One helper per session through a kernel lock (`<sentinel>.lock`) instead of a pid file. Re-arming while it
+  is held writes nothing and reports `armed (already ...)`.
+- The transcript must say idle on both transports; a line queued during the last turn now counts as busy.
 - Terminal: text in the box other than Claude's placeholder counts as a draft. It waits 5 minutes, then
-  notifies with the commands; Claude's grey suggestion cannot be told from a draft there.
-- Renamed: tunables `AUTO_COMPACT_PANE_*` -> `AUTO_COMPACT_*`, log verbs `pane-*` -> `deliver-*`. The
-  `.attempts` counter is replaced by a `.typed` marker. Timeouts count awake time, not time with the lid shut.
+  gives up and notifies with the commands; Claude's grey suggestion cannot be told from a draft there.
+- Renamed: tunables `AUTO_COMPACT_PANE_*` -> `AUTO_COMPACT_*`, log verbs `pane-*` -> `deliver-*`. Gone: the
+  `.attempts` counter and the retry tunable. Timeouts count awake time, not time with the lid shut.
+- The primer, both ctx gates and mission-liveness also recognise a consumed sentinel (`.consumed`).
 - `line-codex-tab.py`: `claude_prompt` is now the one parser for Claude's prompt box; the helper uses it.
-- Proof: `test-auto-compact-terminal.sh` (new; 31 of its first 36 checks failed on the old hook), plus one
-  live run in a scratch Terminal window.
+- Proof: `test-auto-compact-terminal.sh` (new; 31 of its first 36 checks failed on the old hook). The
+  typing sequence was run live once in a scratch Terminal window, before the one-permission rework.
 
 ## 2026-12-18 - revert guard: fail-closed fixes; forward edits of a one-line foreign change stay refused
 

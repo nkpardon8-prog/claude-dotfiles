@@ -17,13 +17,13 @@ ROOT="${HOOKS_UNDER_TEST:-$(cd "$(dirname "$0")" && pwd)}"
 
 PASS=0
 FAIL=0
-expect() { if [ "$2" = "1" ]; then PASS=$((PASS+1)); printf '  PASS  %s\n' "$1"; else FAIL=$((FAIL+1)); printf '  FAIL  %s\n' "$1"; fi; }
+expect() { if [ "$2" = "1" ]; then PASS=$((PASS+1)); printf '  PASS  %s\n' "$1"; else FAIL=$((FAIL+1)); printf '  FAIL  %s\n' "$1"; sed 's/^/        /' "$LOG" "$STUB/writes"; fi; }
 
 T=$(mktemp -d)
 cleanup() {
   fake_claude_stop
-  local p; p=$(cat "${SP:-/nonexistent}.pane-helper" 2>/dev/null)
-  [ -n "$p" ] && kill "$p" 2>/dev/null
+  delivery_running "${SP:-/nonexistent}" && kill "$(delivery_pid "$LOG")" 2>/dev/null
+  chflags nouchg "${SP:-/nonexistent}" 2>/dev/null
   rm -rf "$T"
 }
 trap cleanup EXIT
@@ -49,6 +49,9 @@ def put(n, s): open(path(n), "w").write(s)
 def add(n, s): open(path(n), "a").write(s + "\n")
 def tx(**d): open(os.environ["TRANSCRIPT"], "a").write(json.dumps(d, separators=(",", ":")) + "\n")
 def user(s, **k): tx(type="user", message={"role": "user", "content": s}, **k)
+def ran(q):
+    name, _, args = q.partition(" ")
+    user("<command-message>%s</command-message>\n<command-name>%s</command-name>\n<command-args>%s</command-args>" % (name[1:], name, args))
 RULE = "─" * 40
 
 def shown():
@@ -64,16 +67,17 @@ def finish_compaction():
     time.sleep(float(os.environ.get("STUB_COMPACT_SEC", "1")))
     if not os.path.exists(path("compacting")): return
     os.remove(path("compacting"))
+    if get("boundary-first"): return
     if get("cancel"):
         put("box", "/compact  <optional custom summarization instructions>"); return
     tx(type="system", subtype="compact_boundary", content="Conversation compacted")
     user("This session is being continued from a previous conversation")
     user("<local-command-caveat>x</local-command-caveat>", isMeta=True)
     user("<command-name>/compact</command-name>")
+    if get("resume-lost"): user("Then run %s" % get("queue")); return
     for q in get("queue").splitlines():
         tx(type="queue-operation", operation="dequeue")
-        user("<command-message>x</command-message>\n<command-name>%s</command-name>" % q.split()[0])
-        add("ran", q)
+        ran(q)
     put("queue", "")
 
 def submit(text):
@@ -83,9 +87,10 @@ def submit(text):
         add("queue", text.strip()); tx(type="queue-operation", operation="enqueue", content=text.strip())
     elif text.strip() == "/compact":
         put("compacting", "1")
+        if get("boundary-first"): tx(type="system", subtype="compact_boundary", content="Conversation compacted")
         subprocess.Popen([sys.executable, __file__, "--finish"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-    else:
-        user(text.strip()); add("ran", text.strip())
+    elif text.startswith("/"): ran(text.strip())
+    else: user(text.strip())
 
 def do_script(payload):
     add("writes", json.dumps(payload))
@@ -99,6 +104,7 @@ def do_script(payload):
 if "--finish" in sys.argv: finish_compaction(); sys.exit()
 if not args or args[0] != get("tty") or os.path.exists(path("tab-gone")): print("no-tab"); sys.exit()
 if len(args) == 1: print(shown() + "."); sys.exit()
+if get("slow-write"): put("write-started", "1"); time.sleep(float(get("slow-write")))
 if os.path.exists(path("owner-types-first")):   # the owner's key lands between our look and our write
     put("box", get("box") + get("owner-types-first")); os.remove(path("owner-types-first"))
 if 'do script "/compact"' in script:            # the old hook: both lines, unconditionally
@@ -119,15 +125,16 @@ arm() { in_fake_claude "$ROOT/arm-auto-compact.sh" "" "nonce-$$" </dev/null; }
 stop_hook() { printf '{"session_id":"%s","transcript_path":"%s"}' "$SID" "$TRANSCRIPT" | in_fake_claude "$@" "$ROOT/auto-compact-after-pre-compact.sh"; }
 turn_starts() { printf '%s\n' '{"type":"user","message":{"role":"user","content":"next"}}' >> "$TRANSCRIPT"; }
 turn_ends() { printf '%s\n' '{"type":"assistant","message":{"role":"assistant","content":"done"}}' '{"type":"system","subtype":"turn_duration"}' >> "$TRANSCRIPT"; }
-helper_pid() { cat "${SP}.pane-helper" 2>/dev/null; }
+helper_pid() { delivery_pid "$LOG"; }
+dispatched() { grep -c deliver-dispatched "$LOG"; }
 wait_for() { local i=0; until eval "$1"; do i=$((i+1)); [ "$i" -ge "${WAIT_TRIES:-200}" ] && return 1; sleep 0.1; done; }
-wait_helper() { wait_for '[ ! -f "${SP}.pane-helper" ]'; wait_for '[ ! -f "$STUB/compacting" ]'; }
+wait_helper() { wait_for '! delivery_running "$SP"'; wait_for '[ ! -f "$STUB/compacting" ]'; }
 submitted() { grep -cxF -- "$1" "$SUBMITTED" 2>/dev/null; }
 pairs() { printf '%s+%s' "$(submitted /compact)" "$(submitted "/post-compact-resume $SID")"; }
 writes() { wc -l < "$STUB/writes" 2>/dev/null | tr -d ' '; }
 logged() { grep -qE -- "$1" "$LOG" 2>/dev/null && echo 1; }
 reset() {
-  fake_claude_stop; rm -rf "$STUB" "$SP" "$SP".*; mkdir -p "$STUB"
+  fake_claude_stop; chflags nouchg "$SP" 2>/dev/null; rm -rf "$STUB" "$SP" "$SP".*; mkdir -p "$STUB"
   touch "$SUBMITTED" "$STUB/writes"; : > "$LOG"; : > "$TRANSCRIPT"; turn_ends
   fake_claude_start "$T"; printf '%s' "$FAKE_CLAUDE_TTY" > "$STUB/tty"
 }
@@ -142,18 +149,18 @@ expect "one /compact, one resume" "$([ "$(pairs)" = 1+1 ] && echo 1)"
 expect "nothing else was submitted" "$([ "$(wc -l < "$SUBMITTED" | tr -d ' ')" = 2 ] && echo 1)"
 expect "/compact accepted before the resume was typed" "$(awk '/deliver-compact-accepted/{a=NR} /deliver-resume-queued/{r=NR} END{exit !(a && r && a<r)}' "$LOG" && echo 1)"
 expect "compaction and resume confirmed from the transcript" "$([ -n "$(logged deliver-compact-confirmed)" ] && logged deliver-resume-confirmed)"
-expect "sentinel retired, no marker or lock left" "$(ls "$SP"* >/dev/null 2>&1 || echo 1)"
+expect "nothing of this arming left, lock free" "$([ ! -e "$SP" ] && [ ! -e "$SP.consumed" ] && ! delivery_running "$SP" && echo 1)"
 stop_hook; wait_helper
 expect "the next Stop types nothing" "$([ "$(pairs)" = 1+1 ] && echo 1)"
 
 echo "== owner's draft in the box: untouched, bounded, owner told =="
 reset; arm; printf 'half-typed thought' > "$STUB/box"
-stop_hook; stop_hook; wait_helper
+stop_hook; wait_helper
 expect "nothing written at all" "$([ "$(writes)" = 0 ] && echo 1)"
 expect "draft exactly as it was" "$([ "$(cat "$STUB/box")" = "half-typed thought" ] && echo 1)"
 expect "notified with the exact commands" "$(logged "notify .*/compact .*/post-compact-resume $SID")"
-rm -f "$STUB/box"; turn_starts; turn_ends; stop_hook; wait_helper
-expect "draft gone: the next Stop delivers one pair" "$([ "$(pairs)" = 1+1 ] && echo 1)"
+rm -f "$STUB/box"; stop_hook; wait_helper
+expect "that arming is spent: a later Stop types nothing" "$([ "$(writes)" = 0 ] && [ "$(dispatched)" = 1 ] && echo 1)"
 
 echo "== Claude's grey suggestion reads like a draft: not typed over =="
 reset; arm; printf 'run the tests' > "$STUB/ghost"; stop_hook; wait_helper
@@ -178,13 +185,26 @@ printf '%s\n' '{"type":"queue-operation","operation":"dequeue"}' '{"type":"syste
 wait_helper
 expect "that compaction counts: nothing typed, sentinel retired" "$([ "$(writes)" = 0 ] && [ ! -f "$SP" ] && echo 1)"
 
-echo "== Stops and a re-arm while a pair is pending =="
-reset; arm; turn_starts; stop_hook; FIRST=$(helper_pid)
-stop_hook; arm; stop_hook
-expect "still the same single helper" "$([ -n "$FIRST" ] && [ "$(helper_pid)" = "$FIRST" ] && echo 1)"
+echo "== a line queued during the turn that just ended is still waiting: two end records, one turn =="
+reset; arm; turn_starts
+printf '%s\n' '{"type":"assistant","message":{"role":"assistant","content":"done"}}' '{"type":"queue-operation","operation":"enqueue","content":"next"}' \
+  '{"type":"system","subtype":"stop_hook_summary"}' '{"type":"system","subtype":"turn_duration"}' >> "$TRANSCRIPT"
+AUTO_COMPACT_READY_TIMEOUT_SEC=2 stop_hook; wait_helper
+expect "nothing typed" "$([ "$(writes)" = 0 ] && logged 'reason=never-idle')"
+
+echo "== a transcript that does not say idle: nothing typed =="
+reset; arm; : > "$TRANSCRIPT"; AUTO_COMPACT_READY_TIMEOUT_SEC=2 stop_hook; wait_helper
+expect "nothing typed" "$([ "$(writes)" = 0 ] && logged 'reason=never-idle')"
+
+echo "== Stops and a re-arm while a delivery is pending =="
+reset; arm; turn_starts; stop_hook; cp "$SP" "$T/armed.json"
+stop_hook; in_fake_claude bash -c '"$0" "" other-nonce > "$1"' "$ROOT/arm-auto-compact.sh" "$T/arm.out" </dev/null; stop_hook
+expect "still the same single helper" "$([ "$(dispatched)" = 1 ] && delivery_running "$SP" && echo 1)"
+expect "re-arm wrote nothing and says it is already armed" "$(cmp -s "$SP" "$T/armed.json" && grep -q '^armed (already' "$T/arm.out" && echo 1)"
 expect "nothing typed while the turn runs" "$([ "$(writes)" = 0 ] && echo 1)"
 turn_ends
 wait_for '[ -f "$STUB/compacting" ]'; stop_hook; arm; stop_hook
+expect "re-arm after /compact went in writes no new sentinel" "$([ ! -e "$SP" ] && echo 1)"
 wait_helper; stop_hook; wait_helper
 expect "one pair in total" "$([ "$(pairs)" = 1+1 ] && echo 1)"
 
@@ -196,22 +216,37 @@ expect "no resume typed" "$([ "$(pairs)" = 1+0 ] && echo 1)"
 stop_hook; wait_helper
 expect "later Stops do not retry" "$([ "$(pairs)" = 1+0 ] && echo 1)"
 
-echo "== Return lost: our text is cleared, then one retry =="
-reset; arm; STUB_RETURNS_LOST=1 stop_hook; wait_helper
-expect "not accepted, cleared, retyped, accepted" "$([ -n "$(logged 'deliver-compact-not-accepted')" ] && [ -n "$(logged 'deliver-clear .*result=cleared')" ] && logged 'deliver-compact-accepted .*try=2')"
-expect "one pair submitted" "$([ "$(pairs)" = 1+1 ] && echo 1)"
+echo "== Return lost: our text is cleared, /compact is never typed again =="
+reset; arm; STUB_RETURNS_LOST=1 stop_hook; wait_helper; stop_hook; wait_helper
+expect "typed once, box empty again" "$([ "$(grep -c '/compact' "$STUB/writes")" = 1 ] && [ ! -s "$STUB/box" ] && logged 'deliver-clear .*result=cleared')"
+expect "gave up, owner told" "$([ -n "$(logged 'deliver-gave-up .*reason=compact-not-accepted')" ] && logged 'notify ')"
+expect "nothing submitted" "$([ "$(pairs)" = 0+0 ] && echo 1)"
 
-echo "== Return never works: bounded, box left empty, owner told =="
-reset; arm; export STUB_RETURNS_LOST=99; stop_hook; wait_helper; unset STUB_RETURNS_LOST
-expect "nothing submitted, box not left with our text twice" "$([ "$(submitted "/compact/compact")" = 0 ] && logged 'notify ')"
-expect "sentinel retired" "$([ ! -f "$SP" ] && echo 1)"
+echo "== boundary written before the spinner was seen: still confirmed, still resumed =="
+reset; arm; echo 1 > "$STUB/boundary-first"; stop_hook; wait_helper
+expect "accepted, confirmed, one pair" "$([ "$(pairs)" = 1+1 ] && logged deliver-compact-confirmed)"
 
-echo "== helper dies after typing: the outcome is unknown, so never retyped =="
+echo "== the resume is only mentioned after the boundary, not run =="
+reset; arm; echo 1 > "$STUB/resume-lost"; AUTO_COMPACT_CONFIRM_SEC=2 STUB_COMPACT_SEC=4 stop_hook; wait_helper
+expect "not taken as proof, owner told" "$([ -z "$(logged deliver-resume-confirmed)" ] && [ -n "$(logged deliver-resume-unconfirmed)" ] && logged 'notify ')"
+
+echo "== the sentinel cannot be consumed (disk or permission): nothing typed =="
+reset; arm; chflags uchg "$SP"; stop_hook; wait_helper
+expect "nothing written" "$([ "$(writes)" = 0 ] && echo 1)"
+expect "owner told" "$([ -n "$(logged 'reason=sentinel-not-consumed')" ] && logged 'notify ')"
+chflags nouchg "$SP"
+
+echo "== helper killed right after consuming the sentinel: a later Stop types nothing =="
+reset; arm; echo 2 > "$STUB/slow-write"; stop_hook
+wait_for '[ -e "$STUB/write-started" ]'; kill -9 "$(helper_pid)"; wait_for '[ "$(writes)" != 0 ]'; rm -f "$STUB/slow-write"
+stop_hook; wait_helper
+expect "no second helper, only the write already under way, nothing submitted" "$([ "$(dispatched)" = 1 ] && [ "$(writes)" = 1 ] && [ ! -s "$SUBMITTED" ] && echo 1)"
+
+echo "== helper killed while compacting: a later Stop types nothing =="
 reset; arm; export STUB_COMPACT_SEC=4; stop_hook
 wait_for '[ -f "$STUB/compacting" ]'; kill -9 "$(helper_pid)"; wait_for '[ ! -f "$STUB/compacting" ]'; unset STUB_COMPACT_SEC
 stop_hook; wait_helper
-expect "no second /compact" "$([ "$(submitted /compact)" = 1 ] && echo 1)"
-expect "owner told, sentinel retired" "$([ ! -f "$SP" ] && logged 'notify ')"
+expect "no second /compact, no second helper" "$([ "$(submitted /compact)" = 1 ] && [ "$(dispatched)" = 1 ] && echo 1)"
 
 echo "== identity changed between Stop and typing =="
 reset; arm; turn_starts; stop_hook; wait_for '[ -n "$(logged "wait=")" ]'
@@ -228,11 +263,13 @@ reset; arm; turn_starts; stop_hook; in_fake_claude "$ROOT/arm-auto-compact.sh" n
 expect "nothing typed after the opt-out" "$([ "$(writes)" = 0 ] && echo 1)"
 
 echo "== two Stops at the same moment: one helper, one pair =="
-reset; arm
-printf '{"session_id":"%s","transcript_path":"%s"}' "$SID" "$TRANSCRIPT" > "$T/stop.json"
-in_fake_claude bash -c '"$0" < "$1" & "$0" < "$1" & wait' "$ROOT/auto-compact-after-pre-compact.sh" "$T/stop.json" </dev/null
-wait_helper
-expect "one pair" "$([ "$(pairs)" = 1+1 ] && echo 1)"
+for _round in 1 2 3; do
+  reset; arm
+  printf '{"session_id":"%s","transcript_path":"%s"}' "$SID" "$TRANSCRIPT" > "$T/stop.json"
+  in_fake_claude bash -c '"$0" < "$1" & "$0" < "$1" & wait' "$ROOT/auto-compact-after-pre-compact.sh" "$T/stop.json" </dev/null
+  wait_helper
+  expect "round $_round: one helper, one pair" "$([ "$(dispatched)" = 1 ] && [ "$(pairs)" = 1+1 ] && echo 1)"
+done
 
 echo "== a Stop hook that is not a child of any claude =="
 reset; arm
@@ -244,9 +281,13 @@ echo "== AUTO_COMPACT_TEST_NO_FIRE without a stub: no helper =="
 reset; arm; stop_hook env -u AUTO_COMPACT_TEST_OSASCRIPT
 expect "logged test-no-fire, sentinel kept, nothing written" "$([ -f "$SP" ] && [ "$(writes)" = 0 ] && logged "test-no-fire sid=$SID tty=$FAKE_CLAUDE_TTY")"
 
+echo "== AUTO_COMPACT_TEST_NO_FIRE with a stub that resolves outside the temp dirs: no helper =="
+reset; arm; ln -sf /usr/bin/true "$T/not-a-stub"; stop_hook env AUTO_COMPACT_TEST_OSASCRIPT="$T/not-a-stub"
+expect "refused, sentinel kept" "$([ -f "$SP" ] && [ "$(dispatched)" = 0 ] && logged test-no-fire)"
+
 echo "== AUTO_COMPACT_TEST_NO_FIRE: the helper itself refuses the real osascript =="
-reset; arm
-env -u AUTO_COMPACT_TEST_OSASCRIPT "$ROOT/auto-compact-deliver.sh" terminal "$FAKE_CLAUDE_TTY" /usr/bin/osascript "$SID" "$SP" "$TRANSCRIPT" \
+reset; arm; ln -sf /usr/bin/osascript "$T/real-osascript"
+env -u AUTO_COMPACT_TEST_OSASCRIPT "$ROOT/auto-compact-deliver.sh" terminal "$FAKE_CLAUDE_TTY" "$T/real-osascript" "$SID" "$SP" "$TRANSCRIPT" \
   "$FAKE_CLAUDE_PID" "$(ps -o lstart= -p "$FAKE_CLAUDE_PID")" "$FAKE_CLAUDE_TTY"
 expect "refused" "$(logged 'deliver-helper abort .*reason=test-no-fire')"
 

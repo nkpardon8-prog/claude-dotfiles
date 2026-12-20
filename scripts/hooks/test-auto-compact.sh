@@ -159,7 +159,7 @@ for _stop in 1 2 3; do
   check "stop $_stop: hook exit 0" "$?" "0"
 done
 if [ -f "$SENTINEL_PATH" ]; then check "three Stops, nothing delivered: sentinel still armed" 1 1; else check "sentinel still armed" 1 0; fi
-check "three Stops, nothing delivered: no marker or lock left" "$(ls "$SENTINEL_PATH".* 2>/dev/null)" ""
+check "three Stops, nothing delivered: nothing consumed" "$(ls "$SENTINEL_PATH.consumed" 2>/dev/null)" ""
 rm -f "$SENTINEL_PATH"
 
 # Idempotency: re-firing the hook with no sentinel should be a clean no-op
@@ -168,7 +168,7 @@ HOOK_EXIT2=$?
 if [ "$HOOK_EXIT2" = "0" ]; then check "no-sentinel hook re-fire is no-op" 1 1; else check "no-sentinel re-fire (got $HOOK_EXIT2)" 1 0; fi
 
 # The primer retires the sentinel on a compaction the helper did not see (typed by the owner).
-if grep -q 'rm -f "\$SENTINEL_PATH" "\${SENTINEL_PATH}.typed"' "$ROOT/post-compact-primer.sh" 2>/dev/null; then
+if grep -q 'rm -f "\$SENTINEL_PATH" "\${SENTINEL_PATH}.consumed"' "$ROOT/post-compact-primer.sh" 2>/dev/null; then
   check "primer consumes sentinel on confirmed compaction" 1 1
 else
   check "primer consumes sentinel (MISSING)" 1 0
@@ -496,28 +496,27 @@ GC_B_ORPHAN="${GC_B_BREADCRUMB}.tmp.12345"
 printf 'partial\n' > "$GC_B_ORPHAN"
 # touch -t requires YYYYMMDDHHMM.SS format; use a timestamp well in the past (>1h).
 touch -t "202601010000.00" "$GC_B_ORPHAN" 2>/dev/null || true
-# Also pre-age a stale .typed marker to exercise the cross-session GC (>24h).
-GC_B_TYPED="$GC_HOMEDIR/.claude/progress/auto-compact-${GC_SID_B}.json.typed"
-printf '\n' > "$GC_B_TYPED"
-touch -t "202601010000.00" "$GC_B_TYPED" 2>/dev/null || true
+# Also pre-age a stale .consumed sentinel to exercise the cross-session GC (>12h).
+GC_B_CONSUMED="$GC_HOMEDIR/.claude/progress/auto-compact-${GC_SID_B}.json.consumed"
+printf '\n' > "$GC_B_CONSUMED"
+touch -t "202601010000.00" "$GC_B_CONSUMED" 2>/dev/null || true
 # Simulate Session B's Stop hook D5 cleanup logic directly:
-# D5 only GCs session-B's own .tmp.* orphans (after sentinel consume) and stale .typed
-# markers (before sentinel check). It must NOT touch session-A's breadcrumb.
+# D5 only GCs session-B's own .tmp.* orphans. It must NOT touch session-A's breadcrumb.
 GC_STOP_HOOK="$ROOT/auto-compact-after-pre-compact.sh"
 GC_JSON_B=$(jq -c -n --arg sid "$GC_SID_B" '{session_id:$sid}')
 HOME="$GC_HOMEDIR" bash "$GC_STOP_HOOK" <<< "$GC_JSON_B" 2>/dev/null
+HOME="$GC_HOMEDIR" TMPDIR="$GC_HOMEDIR" bash "$ROOT/../progress/on-session-start-cleanup.sh" </dev/null >/dev/null 2>&1
 # Assert 1: A's breadcrumb still exists (cross-session isolation — must not be GC'd by B).
 if [ -f "$GC_A_BREADCRUMB" ]; then
   check "G6/D5: session B Stop hook did NOT GC session A's breadcrumb (cross-session isolation)" 1 1
 else
   check "G6/D5: session B Stop hook GC'd session A's breadcrumb (cross-session isolation BROKEN)" 1 0
 fi
-# Assert 2: stale .typed marker was GC'd by the stop hook's pre-sentinel GC.
-# That GC runs BEFORE the sentinel check so it fires even when B has no sentinel.
-if [ ! -f "$GC_B_TYPED" ]; then
-  check "G6/D5: stale .typed marker (>24h old) was GC'd by Stop hook pre-sentinel GC" 1 1
+# Assert 2: stale .consumed sentinel was GC'd by the SessionStart cleanup.
+if [ ! -f "$GC_B_CONSUMED" ]; then
+  check "G6/D5: stale .consumed sentinel (>12h old) was GC'd by the SessionStart cleanup" 1 1
 else
-  check "G6/D5: stale .typed marker NOT GC'd by Stop hook (time-based GC did not fire)" 1 0
+  check "G6/D5: stale .consumed sentinel NOT GC'd by the SessionStart cleanup" 1 0
 fi
 rm -rf "$GC_HOMEDIR"
 

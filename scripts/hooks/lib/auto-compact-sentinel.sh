@@ -17,8 +17,8 @@ _AC_LIB_LOADED=1
 #   _ac_resolve_tty_basename_via_ppid         → echoes TTY basename (e.g. ttys012) via PPID-walk; empty on failure
 #   ac_validate_tty <tty>                     → returns 0 if matches /dev/ttys[0-9]+, else 1
 #   ac_claude_is <pid> <start> <tty>          → rc 0 iff that exact claude still leads that tty
-#   ac_helper_in_flight <sentinel>            → echoes the live delivery helper's pid; rc 1 if none
-#   ac_forget_delivery <sentinel>             → drops a leftover `.typed` marker unless a helper is alive
+#   ac_lock_delivery <sentinel>               → takes this session's delivery lock on fd 9; rc 1 if held
+#   ac_is_test_stub <path>                    → rc 0 iff the path resolves inside a temp directory
 #   ac_canonicalize_path <path>               → echoes realpath via cd -P; returns 1 on failure
 #   _ac_validate_sentinel_path <path>         → shared preamble: symlink/size guard; returns 0 if OK
 #   ac_write_sentinel <sid> <tty> <cwd> <nonce> → writes JSON sentinel via jq+atomic mv, mode 600
@@ -98,7 +98,7 @@ ac_notify() {
   command -v osascript >/dev/null 2>&1 || return 0
   osascript -e 'on run argv' \
     -e 'display notification (item 1 of argv) with title "Auto-compact" sound name "Basso"' \
-    -e 'end run' "$1" >/dev/null 2>&1 &
+    -e 'end run' "$1" >/dev/null 2>&1 9>&- &
   return 0
 }
 
@@ -306,24 +306,28 @@ ac_claude_is() {
 }
 
 # ---------------------------------------------------------------------------
-# Delivery state next to a sentinel <s>: <s>.pane-helper holds the pid of the one delivery helper in
-# flight; <s>.typed exists from just before the first /compact write until the outcome is known.
+# A sentinel is permission for ONE delivery. The helper renames it to <sentinel>.consumed right before
+# its first write; only the Stop hook asks for permission, and only <sentinel> grants it. Readers that
+# ask "did /pre-compact run here?" accept either name.
 # ---------------------------------------------------------------------------
 
-# ac_helper_in_flight <sentinel> → echoes the live helper's pid, rc 1 when there is none.
-ac_helper_in_flight() {
-  local p
-  p=$(cat "$1.pane-helper" 2>/dev/null)
-  case "$p" in ''|*[!0-9]*) return 1 ;; esac
-  ps -ww -o args= -p "$p" 2>/dev/null | grep -q 'auto-compact' || return 1
-  printf '%s' "$p"
+# ac_lock_delivery <sentinel> → takes <sentinel>.lock on fd 9, without waiting. The kernel holds it
+# for as long as any process keeps that fd open, so the helper inherits it from the hook and a crash
+# releases it. rc 1 = another process holds it, 2 = the lock file cannot be opened.
+ac_lock_delivery() {
+  mkdir -p "$(dirname "$1")" 2>/dev/null
+  { exec 9>>"$1.lock"; } 2>/dev/null || return 2
+  perl -MFcntl=:flock -e 'open my $f, ">>&=9" or exit 2; exit(flock($f, LOCK_EX | LOCK_NB) ? 0 : 1)'
 }
 
-# ac_forget_delivery <sentinel> → a new arming (or an opt-out) starts clean. A live helper keeps its
-# marker: it already owns the one pair this session gets.
-ac_forget_delivery() {
-  ac_helper_in_flight "$1" >/dev/null || rm -f "$1.typed" 2>/dev/null
-  return 0
+# ac_is_test_stub <path> → under AUTO_COMPACT_TEST_NO_FIRE only such a tool may run: the real osascript
+# and runpane never live in a temp directory, and a symlink to them resolves outside it.
+ac_is_test_stub() {
+  [ -f "$1" ] || return 1
+  case "$(/usr/bin/perl -MCwd=realpath -e 'print realpath(shift) // ""' "$1")" in
+    /private/tmp/?*|/private/var/folders/?*) return 0 ;;
+  esac
+  return 1
 }
 
 # Returns canonical path via `cd -P` + `pwd -P`. Returns 1 on failure.
