@@ -72,7 +72,7 @@ def finish_compaction():
     if get("cancel"):
         put("box", "/compact  <optional custom summarization instructions>"); return
     tx(type="system", subtype="compact_boundary", content="Conversation compacted")
-    user("This session is being continued from a previous conversation")
+    user("This session is being continued from a previous conversation", isCompactSummary=True)
     user("<local-command-caveat>x</local-command-caveat>", isMeta=True)
     user("<command-name>/compact</command-name>")
     if get("resume-lost"): user("Then run %s" % get("queue")); return
@@ -254,6 +254,10 @@ expect "accepted, confirmed, one pair" "$([ "$(pairs)" = 1+1 ] && logged deliver
 echo "== the resume is only mentioned after the boundary, not run =="
 reset; arm; echo 1 > "$STUB/resume-lost"; AUTO_COMPACT_CONFIRM_SEC=2 STUB_COMPACT_SEC=4 stop_hook; wait_helper
 expect "not taken as proof, owner told" "$([ -z "$(logged deliver-resume-confirmed)" ] && [ -n "$(logged deliver-resume-unconfirmed)" ] && logged 'notify ')"
+
+echo "== compaction finishes before the resume is typed: it is typed at the idle prompt =="
+reset; arm; AUTO_COMPACT_RESUME_DELAY_SEC=2 STUB_COMPACT_SEC=0.5 stop_hook; wait_helper
+expect "one pair, resume seen running" "$([ "$(pairs)" = 1+1 ] && logged deliver-resume-confirmed)"
 
 echo "== consuming keeps the time the sentinel was armed =="
 reset; arm; touch -t 202601010000 "$SP"; STUB_COMPACT_SEC=2 stop_hook; wait_for '[ -f "$STUB/compacting" ]'

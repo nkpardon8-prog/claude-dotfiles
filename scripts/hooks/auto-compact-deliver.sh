@@ -232,7 +232,7 @@ for line in sys.stdin:
             queued = 0
     elif kind == "system" and sub in ("stop_hook_summary", "turn_duration", "compact_boundary"):
         state = "idle"
-    elif kind == "assistant" or (kind == "user" and not d.get("isMeta")):
+    elif kind == "assistant" or (kind == "user" and not d.get("isMeta") and not d.get("isCompactSummary")):
         c = (d.get("message") or {}).get("content")
         if isinstance(c, list):
             c = " ".join(str(x.get("text") or "") for x in c if isinstance(x, dict))
