@@ -189,7 +189,15 @@ if [ "$DRY_RUN" = "0" ]; then
        echo "NOT armed — the delivery lock $SENTINEL_PATH.lock could not be taken (permission or disk?); run /compact manually"
        exit 0 ;;
   esac
-  if [ "$(ac_read_sentinel_nonce "$SENTINEL_PATH.consumed" 2>/dev/null)" = "$MARKER_NONCE" ]; then
+  if [ -e "$SENTINEL_PATH.consumed" ]; then
+    SPENT_NONCE=$(ac_read_sentinel_nonce "$SENTINEL_PATH.consumed" 2>/dev/null)
+    if [ -z "$SPENT_NONCE" ]; then
+      ac_log "arm-failed sid=$SID reason=consumed-record-unreadable"
+      echo "NOT armed — $SENTINEL_PATH.consumed cannot be read, so a repeat cannot be ruled out; run /compact manually"
+      exit 0
+    fi
+  fi
+  if [ "${SPENT_NONCE:-}" = "$MARKER_NONCE" ]; then
     ac_log "arm-failed sid=$SID reason=nonce-already-consumed"
     echo "NOT armed — a delivery was already started for this handoff; run /pre-compact again for a new one, or /compact manually"
     exit 0

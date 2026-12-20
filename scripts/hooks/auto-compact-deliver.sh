@@ -33,6 +33,7 @@
 #
 # Accepted: an owner who types Claude's literal placeholder text reads as an empty box.
 # Accepted: a box holding only spaces reads as empty.
+# Accepted: a draft containing a pasted copy of Claude's own empty prompt box, at full width, reads as empty.
 # Accepted: a key pressed in the milliseconds between the last check and the write.
 # Accepted: an AppleScript call delayed so long that the tty went to another Claude tab with an identical box.
 # Accepted: someone pointing the no-fire test variables at a copy of the real binary.
@@ -208,14 +209,14 @@ ACTIVITY=unknown; COMPOSER=absent; HELD=""; BOX=""
 bare() { printf '%s' "$1" | tr -d '[:space:]'; }   # a narrow window wraps our text: ignore blanks
 box_is() { [ "$COMPOSER" = "text" ] && [ "$(bare "$HELD")" = "$(bare "$1")" ]; }
 
-# Session transcript (last 512KB): idle | busy | unknown.
+# Session transcript (last 8MB): idle | busy | unknown.
 #   busy = a turn is running, or a queued line was not taken yet, whichever turn it was queued in;
 #   idle = the last turn ended (turn end records, a compact_boundary or an interrupt) and nothing waits;
 #   unknown = no decisive record. Local commands and bookkeeping records are skipped.
 # Queue operations seen in real transcripts: enqueue; dequeue and remove (one line); popAll (all). The
 # queue lives in memory, so a restarted Claude (a SessionStart other than compact) begins with none.
 transcript_state() {
-  tail -c 524288 "$TRANSCRIPT" 2>/dev/null | python3 -I -c '
+  tail -c 8388608 "$TRANSCRIPT" 2>/dev/null | python3 -I -c '
 import json, sys
 state, queued = "unknown", 0
 for line in sys.stdin:
@@ -367,12 +368,12 @@ clear_ours() {  # clear_ours <text> <label>
 # nothing was written | 3 a draft got our text and is back as it was. INSERTED=1 once the box went from
 # <held-before>, which is never our text, to exactly our text.
 type_ours() {
-  local text="$1" label="$2" before="$3" start typed=0
+  local text="$1" label="$2" before="$3" start
   INSERTED=0
   if ! write type "$text"; then
     ac_log "deliver-type-failed sid=$SID $WHERE step=$label via=text outcome=$WROTE"
     [ "$WROTE" = "changed" ] && return 2
-    typed=1   # the tool failed, but the text may be there
+    return 1   # text that shows up now could be the owner's: never cleared
   fi
   start=$(now)
   while :; do
@@ -381,7 +382,7 @@ type_ours() {
     if box_is "$text"; then
       INSERTED=1
       [ -n "$before" ] && ac_log "deliver-suggestion-replaced sid=$SID $WHERE step=$label (the text in the box was Claude's grey suggestion)"
-      return "$typed"
+      return 0
     fi
     if [ -n "$before" ] && box_is "$before$text"; then
       write clear "$((${#text} - 1))"

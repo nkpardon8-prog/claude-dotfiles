@@ -259,6 +259,13 @@ echo "== compaction finishes before the resume is typed: it is typed at the idle
 reset; arm; AUTO_COMPACT_RESUME_DELAY_SEC=2 STUB_COMPACT_SEC=0.5 stop_hook; wait_helper
 expect "one pair, resume seen running" "$([ "$(pairs)" = 1+1 ] && logged deliver-resume-confirmed)"
 
+echo "== a queued line followed by 600 KB of transcript still counts =="
+reset; arm; printf '%s\n' '{"type":"queue-operation","operation":"enqueue","content":"later"}' >> "$TRANSCRIPT"
+python3 -c 'import json; print(json.dumps({"type":"assistant","message":{"role":"assistant","content":"x"*600000}}))' >> "$TRANSCRIPT"
+printf '%s\n' '{"type":"system","subtype":"turn_duration"}' >> "$TRANSCRIPT"
+AUTO_COMPACT_READY_TIMEOUT_SEC=2 stop_hook; wait_helper
+expect "nothing typed while it waits" "$([ "$(writes)" = 0 ] && echo 1)"
+
 echo "== consuming keeps the time the sentinel was armed =="
 reset; arm; touch -t 202601010000 "$SP"; STUB_COMPACT_SEC=2 stop_hook; wait_for '[ -f "$STUB/compacting" ]'
 expect "same mtime once consumed" "$([ "$(stat -f %Sm -t %Y%m%d%H%M "$SP.consumed")" = 202601010000 ] && echo 1)"
@@ -287,6 +294,10 @@ stop_hook; wait_helper
 expect "no second /compact, no second helper" "$([ "$(submitted /compact)" = 1 ] && [ "$(dispatched)" = 1 ] && echo 1)"
 in_fake_claude bash -c '"$0" "" "$2" > "$1"' "$ROOT/arm-auto-compact.sh" "$T/arm.out" "nonce-$$" </dev/null
 expect "the spent nonce cannot arm again" "$([ ! -e "$SP" ] && grep -q '^NOT armed' "$T/arm.out" && echo 1)"
+chmod 000 "$SP.consumed"
+in_fake_claude bash -c '"$0" "" fresh-nonce > "$1"' "$ROOT/arm-auto-compact.sh" "$T/arm.out" </dev/null
+expect "a consumed record that cannot be read refuses to arm" "$([ ! -e "$SP" ] && grep -q '^NOT armed' "$T/arm.out" && echo 1)"
+chmod 600 "$SP.consumed"
 in_fake_claude bash -c '"$0" "" fresh-nonce > "$1"' "$ROOT/arm-auto-compact.sh" "$T/arm.out" </dev/null
 expect "a fresh nonce can" "$([ -f "$SP" ] && grep -q '^armed' "$T/arm.out" && echo 1)"
 

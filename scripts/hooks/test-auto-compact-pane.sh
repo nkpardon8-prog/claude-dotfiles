@@ -500,11 +500,11 @@ STUB_TYPE=fails AUTO_COMPACT_LOOK_SEC=1 hook "test-panel_1"
 wait_helper
 expect "draft intact, no key sent, owner told" "$([ "$(cat "$STUB_HELD_FILE")" = "half-typed thought" ] && ! grep -q -- '--keys' "$STUB_LOG" && grep -q "notify " "$LOG" && echo 1)"
 
-echo "== typing reported failed but our text is there: cleared, not submitted =="
+echo "== typing reported failed: text that appears may be the owner's, so it is left and not submitted =="
 reset; write_pane_sentinel
 STUB_TYPE=reply-lost hook "test-panel_1"
 wait_helper
-expect "box empty again, Enter never pressed" "$([ -z "$(cat "$STUB_HELD_FILE")" ] && [ "$(enters)" = "0" ] && grep -q "deliver-clear .*result=cleared" "$LOG" && echo 1)"
+expect "box left alone, no key sent, owner told" "$([ "$(cat "$STUB_HELD_FILE")" = "/compact" ] && ! grep -q -- '--keys' "$STUB_LOG" && grep -q "notify " "$LOG" && echo 1)"
 
 echo "== the owner typed the resume command themselves while compacting: not cleared =="
 reset; write_pane_sentinel
