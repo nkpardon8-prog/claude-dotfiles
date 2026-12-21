@@ -212,7 +212,7 @@ instructions such as "run tests".
 - **Defense-in-depth gates** (the orchestrator checks these first; check them again anyway):
   `context_pct` null or > 60 means `SERIAL_CORRECT`; a tracked-dirty `repo_root`, an in-progress
   merge or rebase, or an unresolvable `base_ref` means `SERIAL_CORRECT`.
-- **Sonnet at medium effort, by design.** Scheduling is bounded work - read the items, map their
+- **Sonnet, by design.** Scheduling is bounded work - read the items, map their
   file and resource overlap, emit a wave plan - and a wrong plan cannot slip through silently:
   every wave plan is machine-validated by `verify-parallel-wave.mjs` before anything runs, so a
   larger model here would buy tokens, not safety.

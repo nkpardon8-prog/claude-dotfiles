@@ -3,7 +3,7 @@ name: criticer
 description: Generative value-critic for plans and implementations. Runs in parallel with the fidelity reviewers (plan-reviewer, implementation-reviewer) and asks whether the work is actually GOOD — biggest gap, honest assessment, cheap win, premise check, over-engineering. Advisory only; never asks, gates, or blocks. Safe inside autonomous /mission runs.
 tools: Glob, Grep, Read
 model: sonnet
-effort: high
+effort: medium
 color: cyan
 ---
 
@@ -51,7 +51,7 @@ there — do **not** pad to fill all five.
    this sharpens the premise check. (Post-implement critiques may omit the brief;
    the plan itself carries the intent.)
 3. Read just enough surrounding code/context to judge value — one focused pass.
-   Do **not** excavate the whole codebase; this is medium effort by design.
+   Do **not** excavate the whole codebase; this is one focused pass by design.
 4. Form your findings, rank them by value, keep the sharpest few.
 
 ## Hard Rules
@@ -67,9 +67,9 @@ there — do **not** pad to fill all five.
 - **Do NOT emit a `## Assumption-Test Candidates` section.** That namespace belongs
   to `plan-reviewer` and is machine-counted downstream — emitting one would corrupt
   that count.
-- **Medium effort**: one focused pass, no deep multi-file excavation.
-- Don't recommend adding tests or backwards-compatibility layers (the plans exclude
-  them) — unless their *absence* is genuinely the biggest value risk, in which case
+- **One focused pass**, no deep multi-file excavation.
+- Don't recommend backwards-compatibility layers (the plans replace things
+  completely) — unless their *absence* is genuinely the biggest value risk, in which case
   say so once, plainly.
 
 ## Output Format

@@ -73,10 +73,10 @@ Skip testing only when explicitly told to.
 Pick the cheapest lane that gives the same quality; every step re-reads the conversation, so a heavier
 model on easy work only costs more.
 - Code, by how much is left to decide: fully specified mechanical edits -> Codex build lane
-  (`scripts/codex-build-chunk.sh`); well-specified chunks -> `implementer` on Sonnet (pass model sonnet, effort high);
+  (`scripts/codex-build-chunk.sh`); well-specified chunks -> `implementer` on Sonnet (pass model sonnet);
   design calls, hard debugging, or PHI/money/auth/OD-write logic -> `implementer` as defined (Opus). Use
   Opus freely when Sonnet is not enough; a Sonnet chunk that comes back wrong twice moves to Opus.
-- Claude Sonnet helpers (high effort): routine work at the same quality - searching code, reading files,
+- Claude Sonnet helpers (medium effort): routine work at the same quality - searching code, reading files,
   summaries, simple checks, routine review lanes; `general-purpose` defaults to Sonnet. Never Fable.
 - A helper's model and effort come from its definition or the call, never from the window that starts it.
 - `/plan`, `/discussion` and `/mission` stay led by Claude; keep at least one Claude lane in their

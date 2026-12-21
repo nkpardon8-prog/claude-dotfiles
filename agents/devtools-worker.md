@@ -1,6 +1,6 @@
 ---
 name: devtools-worker
-description: Delegated chrome-devtools worker for /devtools - drives the user's real Chrome (navigation, snapshots, screenshots, console/network reads, debugging) for the goal the parent hands it and returns a short self-contained report. Sonnet at high effort; stuck = an "inconclusive" report, never an escalation.
+description: Delegated chrome-devtools worker for /devtools - drives the user's real Chrome (navigation, snapshots, screenshots, console/network reads, debugging) for the goal the parent hands it and returns a short self-contained report. Runs on Sonnet; stuck = an "inconclusive" report, never an escalation.
 model: sonnet
 effort: high
 color: blue
