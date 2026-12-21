@@ -78,21 +78,23 @@ The GC below sweeps pre-R8 breadcrumbs and session-key files from in-flight sess
 
 ## ctx-gate.log (ctx_gate_log — via `lib/ctx-gate-config.sh:ctx_gate_log`)
 
-Used by `ctx-gate-on-prompt-submit.sh`, `ctx-gate-precompact-safety.sh`, `post-compact-primer.sh`.
+Used by `lib/ctx-gate-config.sh`, `lib/ctx-gate-nudge.sh` (both nudge hooks), `ctx-gate-precompact-safety.sh`, `post-compact-primer.sh`.
 
-### UserPromptSubmit (submit) events
+### Context nudge and limits events (prompt and mid-turn)
 
 | Action | Script | Condition |
 |---|---|---|
-| `action=skip reason=no-ctx-sidecar` | ctx-gate-on-prompt-submit.sh | ctx sidecar file missing/unreadable |
-| `action=skip reason=sentinel-fresh` | ctx-gate-on-prompt-submit.sh | Sentinel mtime < 1800s (fresh) |
-| `action=skip reason=sentinel-stat-failed-assume-fresh` | ctx-gate-on-prompt-submit.sh | stat failed on sentinel; assume fresh |
-| `action=reject-symlink-sentinel` | ctx-gate-on-prompt-submit.sh | Sentinel path is a symlink |
-| `action=stale-sentinel reason=future-dated-mtime` | ctx-gate-on-prompt-submit.sh | Sentinel mtime in the future |
-| `action=soft-nudge` | ctx-gate-on-prompt-submit.sh | PCT in [40, 50) (rate-limited to 5% bucket transitions) |
-| `action=important-nudge` | ctx-gate-on-prompt-submit.sh | PCT in [50, 75) (rate-limited to 5% bucket transitions) |
-| `action=force-wrapup` | ctx-gate-on-prompt-submit.sh | PCT >= 75 (always fires; no rate-limit) |
-| `action=skip reason=same-bucket-as-last` | ctx-gate-on-prompt-submit.sh | SOFT/IMPORTANT zone but bucket unchanged since last fire (rate-limit suppression) |
+| `ctx-nudge` | lib/ctx-gate-nudge.sh | Prefix of every nudge line, as `ctx-nudge event=<submit\|mid-turn> sid=<sid> action=...` |
+| `limits` | lib/ctx-gate-config.sh | Prefix of the conf fallback line |
+| `action=skip reason=no-ctx-sidecar` | lib/ctx-gate-nudge.sh | ctx sidecar file missing/unreadable (submit only) |
+| `action=skip reason=sentinel-fresh` | lib/ctx-gate-nudge.sh | Sentinel mtime < 1800s (fresh); logged on submit only |
+| `action=skip reason=sentinel-stat-failed-assume-fresh` | lib/ctx-gate-nudge.sh | stat failed on sentinel; assume fresh |
+| `action=reject-symlink-sentinel` | lib/ctx-gate-nudge.sh | Sentinel path is a symlink |
+| `action=stale-sentinel reason=future-dated-mtime` | lib/ctx-gate-nudge.sh | Sentinel mtime in the future |
+| `action=aim-nudge` | lib/ctx-gate-nudge.sh | PCT at or above the aim line, below the limit (once per 5% bucket) |
+| `action=limit-nudge` | lib/ctx-gate-nudge.sh | PCT at or above the limit line (every prompt; mid-turn once per percent) |
+| `action=bad-limits` | lib/ctx-gate-config.sh | context-limits.conf missing or invalid; using the fallback |
+| `action=skip reason=same-bucket-as-last` | lib/ctx-gate-nudge.sh | Aim tier, bucket unchanged since the last nudge (submit only) |
 
 ### PreCompact (precompact) events
 

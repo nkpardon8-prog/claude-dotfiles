@@ -86,7 +86,7 @@ handoff_log "session_started sid=${SID:-unknown} source=${SOURCE:-unknown}"
 # when the harness value is briefly empty (so transient render glitches don't dark the gate). /compact
 # preserves the session_id, so post-compaction the same-named sidecar still holds the PRE-compaction
 # value until the statusline's next render. The first post-compact UserPromptSubmit reads that stale-high
-# value DETERMINISTICALLY and fires a false IMPORTANT/FORCE nudge → premature /pre-compact with most of
+# value DETERMINISTICALLY and fires a false limit nudge → premature /pre-compact with most of
 # the budget free. Invalidate the sidecar here so the reader fails open (silent) until a fresh value is
 # written. Only compact|clear — the two sources where context drops sharply while the sidecar persists;
 # resume/startup keep their sidecar (it reflects real current context, or the SID is new so no stale file).

@@ -46,8 +46,9 @@ add a new violation.
   are signal: extract intent, don't expect a clean spec, ask when the core ask is ambiguous.
 - Watch your own context budget. The statusline brokers live context-used % to
   `~/.claude/progress/ctx-<sid>.txt` (0–100; `<sid>` = this session's id, the basename of its
-  transcript `.jsonl`). Checkpoint with `/pre-compact` around 400-450k tokens (40-45% of a 1M
-  window), at a natural stopping point, never mid-edit; the forced line stays at 75%.
+  transcript `.jsonl`). Aim to checkpoint with `/pre-compact` at the aim line and have it done by
+  the limit line, at a natural stopping point, never mid-edit. Both are percents of the full context window,
+  set in `~/.claude-dotfiles/scripts/hooks/lib/context-limits.conf`.
   Note: the sidecar is intentionally invalidated at a compact/clear boundary, and a missing value means "context unknown," NOT high —
   right after a compaction your real context is genuinely low, so distrust any high reading on the
   first post-compact turn.

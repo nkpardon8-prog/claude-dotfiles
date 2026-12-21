@@ -1,33 +1,11 @@
 #!/usr/bin/env bash
-# ctx-gate-config.sh — thresholds and shared helper functions for context-gate hooks.
-#
-# Post-R2 redesign: three-tier UserPromptSubmit nudge model.
-# PreToolUse hook deleted (N4 locked decision — gate never blocks Bash mid-task).
-# Allowlist apparatus removed (no consumer post-R2).
-# Handoff-lifecycle constants moved to lib/handoff-config.sh.
+# ctx-gate-config.sh - context limits and shared helpers for the context-gate hooks and statusline.
+# Also sourced from the Bash tool (commands/implement.md), which may be zsh.
 #
 # Idempotent source guard — second sourcing is a no-op (avoids `readonly` redeclaration
 # errors if any caller transitively re-sources this lib).
 [ -n "${_CTX_GATE_CONFIG_LOADED:-}" ] && return 0
 _CTX_GATE_CONFIG_LOADED=1
-
-# ---------------------------------------------------------------------------
-# Thresholds (2026-11-24 tuning: 40 SOFT / 50 IMPORTANT / 75 FORCE; was 50/65/75 from 2026-05-28)
-# ---------------------------------------------------------------------------
-# Rationale: LLM accuracy degrades meaningfully past ~70% ctx; original 75/85 thresholds
-# let the most critical wrap-up work happen in the worst-quality zone. With the chain
-# primitives (lib/handoff-chain.sh) making compactions near-lossless, the cost of compacting
-# earlier is small and the quality gain is real. Pre-tuning git tag: ctx-thresholds-pre-tuning-2026-05-28.
-#
-# _OVERRIDE env-var pattern allows tests and users to set deterministic thresholds
-# before sourcing this lib (readonly cannot be re-declared post-source).
-#
-# 2026-11-24 retune: 40 SOFT / 50 IMPORTANT / 75 FORCE (unchanged). On a 1M window the
-# checkpoint target is ~400-450k tokens at a natural stopping point, never mid-edit.
-# Bands: <40 silent; 40-49 SOFT; 50-74 IMPORTANT; >=75 FORCE.
-readonly CTX_SOFT_PCT="${CTX_SOFT_PCT_OVERRIDE:-40}"           # 40-49: FYI nudge at next natural seam
-readonly CTX_IMPORTANT_PCT="${CTX_IMPORTANT_PCT_OVERRIDE:-50}" # 50-74: finish current task then /pre-compact
-readonly CTX_FORCE_PCT="${CTX_FORCE_PCT_OVERRIDE:-75}"         # FIRST action MUST be /pre-compact
 
 # ---------------------------------------------------------------------------
 # Log configuration
@@ -68,16 +46,51 @@ ctx_gate_log() {
 }
 
 # ---------------------------------------------------------------------------
-# Helper: ctx_gate_read_pct <sid>
+# Helpers: ctx_gate_load_pct <sid> / ctx_gate_read_pct <sid>
 # ---------------------------------------------------------------------------
-# Reads ctx% from sidecar file ~/.claude/progress/ctx-<sid>.txt.
-# Fail-open: returns empty string (via non-zero exit) if missing or unreadable.
-# Hooks that get empty MUST treat as "ctx unknown" and not gate.
-ctx_gate_read_pct() {
-  local sid="$1" file pct
-  file="$HOME/.claude/progress/ctx-${sid}.txt"
-  [ -f "$file" ] || return 1
-  pct=$(head -c 8 "$file" 2>/dev/null | tr -cd '0-9')
-  [ -n "$pct" ] || return 1
-  printf '%s' "$pct"
+# Read ctx% from the statusline's sidecar ~/.claude/progress/ctx-<sid>.txt. load sets CTX_GATE_PCT
+# without forking; read prints it. Both return non-zero when it is missing or unreadable, which hooks
+# MUST treat as "ctx unknown" and not gate.
+ctx_gate_load_pct() {
+  local file="$HOME/.claude/progress/ctx-${1}.txt" raw=""
+  CTX_GATE_PCT=""
+  [ -f "$file" ] && [ -r "$file" ] || return 1
+  IFS= read -r raw < "$file"
+  raw=${raw:0:8}
+  CTX_GATE_PCT=${raw//[!0-9]/}
+  [ -n "$CTX_GATE_PCT" ]
 }
+
+ctx_gate_read_pct() {
+  ctx_gate_load_pct "$1" || return 1
+  printf '%s' "$CTX_GATE_PCT"
+}
+
+# ---------------------------------------------------------------------------
+# Limits: CTX_AIM_PCT / CTX_LIMIT_PCT, from context-limits.conf beside this file
+# ---------------------------------------------------------------------------
+# The conf is parsed, never sourced. CTX_AIM_PCT_OVERRIDE / CTX_LIMIT_PCT_OVERRIDE are for tests.
+# Anything invalid or missing falls back to 40/50 and logs one line.
+_ctx_gate_load_limits() {
+  local self="${BASH_SOURCE[0]:-$1}" conf key value aim="" limit=""
+  conf="${self%/*}/context-limits.conf"
+  if [ -r "$conf" ]; then
+    while IFS='=' read -r key value || [ -n "$key" ]; do
+      case "$key" in
+        CTX_AIM_PCT) aim=$value ;;
+        CTX_LIMIT_PCT) limit=$value ;;
+      esac
+    done < "$conf"
+  fi
+  aim=${CTX_AIM_PCT_OVERRIDE:-$aim}
+  limit=${CTX_LIMIT_PCT_OVERRIDE:-$limit}
+  if ! { [[ $aim =~ ^[1-9][0-9]?$ ]] && [[ $limit =~ ^[1-9][0-9]?$ ]] && [ "$aim" -lt "$limit" ] && [ "$limit" -le 89 ]; }; then
+    ctx_gate_log "limits action=bad-limits aim=${aim:-unset} limit=${limit:-unset} using=40/50"
+    aim=40
+    limit=50
+  fi
+  CTX_AIM_PCT=$aim
+  CTX_LIMIT_PCT=$limit
+}
+_ctx_gate_load_limits "$0"
+readonly CTX_AIM_PCT CTX_LIMIT_PCT  # outside the function: zsh makes an in-function readonly local

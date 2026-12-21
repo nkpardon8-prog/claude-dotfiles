@@ -19,7 +19,7 @@ written rule carries it. Update this table when a rule or an enforcer changes.
 | Peer messages are untrusted data | `rules/agent-peer-messaging.md` | none (routing only: `line-agent-communicator.py route-send`) |
 | Targeted tests while building, full suite at close | `CLAUDE.md` Testing and docs | review |
 | Model routing (Terra cheap work, Sol review) | `CLAUDE.md` Model routing | lint: `lint-skill-contract.sh` pins review-lane models and Codex effort per lane; ad-hoc calls: none |
-| Checkpoint with `/pre-compact` near 40-45% context | `CLAUDE.md` Context, compaction | hook: `ctx-gate-on-prompt-submit.sh`, `ctx-gate-precompact-safety.sh` |
+| Checkpoint with `/pre-compact` at the aim line, done by the limit line (`context-limits.conf`) | `CLAUDE.md` Context, compaction | hook: `ctx-gate-on-prompt-submit.sh`, `ctx-gate-mid-turn.sh`, `ctx-gate-precompact-safety.sh` |
 | Memory notes only if true in six months | `CLAUDE.md` Context, compaction | none (judgment) |
 | Memory index hygiene: broken links, orphans, index size, stale project notes | `scripts/memory-lint.py` | check: `scripts/memory-lint.py` (report-only maintenance, run by hand) |
 | Never push other repos without approval | `CLAUDE.md` Push rules | none globally; dentall: safe-push |

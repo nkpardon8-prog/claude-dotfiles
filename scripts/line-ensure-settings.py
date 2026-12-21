@@ -22,7 +22,9 @@ What it ensures (adds what is missing, never reorders or touches anything else):
                                        a stale checkout gets the base branch's copy, a rule edit
                                        reaches open windows as a diff; added 2026-11-17)
 and REMOVES the hook entries listed in RETIRED.
-Once per Mac (done-marker ~/.claude/progress/settings-once.json, so a hand undo stays undone): hides
+Also PostToolUse (no matcher): hooks/ctx-gate-mid-turn.sh (context nudge during a long turn).
+Once per Mac per id (done-marker ~/.claude/progress/settings-once.json, so a hand undo stays undone):
+blocks the Gmail and Claude Docs connectors (connectors-off-2026-12-21); and hides
 internal sub-files and owner-only commands from agents (skillOverrides "user-invocable-only", still
 typeable), sets skillListingBudgetFraction 0.01 and blocks the Apollo/Google Drive/Google Calendar
 connectors (deniedMcpServers). Owner-approved 2026-11-21. Tests: scripts/test-line-ensure-settings.sh.
@@ -49,6 +51,7 @@ REASSERT_CMD = "bash $HOME/.claude-dotfiles/scripts/hooks/line-reassert-identity
 PUBLISH_CMD = f"{LAC} publish --background --delay 3"
 ROUTE_CMD = f"{LAC} route-send"
 HEAL_CMD = "python3 $HOME/.claude-dotfiles/scripts/relink.py --heal"
+MID_TURN_CMD = "$HOME/.claude-dotfiles/scripts/hooks/ctx-gate-mid-turn.sh"
 # Not a /line feature: this script is the one place each Mac converges its own settings.json, so every
 # hook that must exist on every machine is listed here.
 RIF = "python3 $HOME/.claude-dotfiles/scripts/hooks/rules-in-force.py"
@@ -65,6 +68,7 @@ REQUIRED = [
      {"type": "command", "command": f"{RIF} session-start", "timeout": 15}),
     ("UserPromptSubmit", None, {"type": "command", "command": f"{RIF} prompt", "timeout": 5}),
     ("SubagentStart", None, {"type": "command", "command": f"{RIF} subagent", "timeout": 5}),
+    ("PostToolUse", None, {"type": "command", "command": MID_TURN_CMD, "timeout": 5}),
 ]
 REQUIRED_KEYS = {"remoteControlAtStartup": True, "crossSessionInbound": "accept"}
 # Commands whose hook entries are removed wherever they appear.
@@ -78,8 +82,7 @@ RETIRED = [
 ]
 
 
-# Applied ONCE per Mac (owner-approved 2026-11-21, context trim Phase 1), then never re-applied, so the owner
-# can undo any of it by hand and it stays undone. Done-marker: ~/.claude/progress/settings-once.json.
+# Context trim Phase 1 (owner-approved 2026-11-21). Applied once per Mac, so a hand undo stays undone.
 # Hidden skills stay typeable by the owner ("user-invocable-only"); agents stop seeing them in the list.
 #   - internal sub-files their parent reads by PATH (god-review, ui-audit, database-audit, macmini, windows...)
 #   - commands only the owner starts. Never hide pre-compact, post-compact-resume or mission.
@@ -119,32 +122,18 @@ HIDE_OWNER_ONLY = [
     "claudemd", "dockersetup", "simple-plan", "commit", "investigate", "prepare-pr",
 ]
 # Connectors kept off unless the owner turns one back on (remove its entry from deniedMcpServers).
-DENY_SERVERS = ["claude.ai Apollo.io", "claude.ai Google Drive", "claude.ai Google Calendar"]
-ONCE_ID = "context-trim-phase1-2026-11-21"
-ONCE_MARKER = HOME / ".claude" / "progress" / "settings-once.json"
+def deny_servers(d: dict, names: list[str]) -> list[str]:
+    deny = d.get("deniedMcpServers")
+    deny = list(deny) if isinstance(deny, list) else []
+    have = {e.get("serverName") for e in deny if isinstance(e, dict)}
+    new = [{"serverName": n} for n in names if n not in have]
+    if not new:
+        return []
+    d["deniedMcpServers"] = deny + new
+    return [f"deniedMcpServers +{len(new)}"]
 
 
-def once_done() -> bool:
-    try:
-        return ONCE_ID in json.loads(ONCE_MARKER.read_text())
-    except Exception:
-        return False
-
-
-def mark_once() -> None:
-    try:
-        d = json.loads(ONCE_MARKER.read_text()) if ONCE_MARKER.exists() else {}
-    except Exception:
-        d = {}
-    d[ONCE_ID] = int(time.time())
-    ONCE_MARKER.parent.mkdir(parents=True, exist_ok=True)
-    tmp = ONCE_MARKER.with_suffix(".tmp")
-    tmp.write_text(json.dumps(d, indent=1))
-    os.replace(tmp, ONCE_MARKER)
-
-
-def apply_once(d: dict) -> list[str]:
-    """The one-time context-trim settings. Merges; never removes anything the owner set."""
+def apply_context_trim(d: dict) -> list[str]:
     changed = []
     ov = d.get("skillOverrides")
     ov = dict(ov) if isinstance(ov, dict) else {}
@@ -157,14 +146,38 @@ def apply_once(d: dict) -> list[str]:
     if d.get("skillListingBudgetFraction", 0.01) != 0.01:
         d["skillListingBudgetFraction"] = 0.01
         changed.append("skillListingBudgetFraction 0.01")
-    deny = d.get("deniedMcpServers")
-    deny = list(deny) if isinstance(deny, list) else []
-    have = {e.get("serverName") for e in deny if isinstance(e, dict)}
-    new = [{"serverName": n} for n in DENY_SERVERS if n not in have]
-    if new:
-        d["deniedMcpServers"] = deny + new
-        changed.append(f"deniedMcpServers +{len(new)}")
-    return changed
+    return changed + deny_servers(d, ["claude.ai Apollo.io", "claude.ai Google Drive", "claude.ai Google Calendar"])
+
+
+def apply_connectors_off(d: dict) -> list[str]:
+    return deny_servers(d, ["claude.ai Gmail", "claude.ai Claude Docs"])
+
+
+# Each id is applied ONCE per Mac and merged, never removing anything the owner set.
+ONCE_STEPS = {
+    "context-trim-phase1-2026-11-21": apply_context_trim,
+    "connectors-off-2026-12-21": apply_connectors_off,
+}
+ONCE_MARKER = HOME / ".claude" / "progress" / "settings-once.json"
+
+
+def done_ids() -> dict:
+    try:
+        d = json.loads(ONCE_MARKER.read_text())
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def mark_once(ids: list[str]) -> None:
+    if not ids:
+        return
+    d = done_ids()
+    d.update({i: int(time.time()) for i in ids})
+    ONCE_MARKER.parent.mkdir(parents=True, exist_ok=True)
+    tmp = ONCE_MARKER.with_suffix(".tmp")
+    tmp.write_text(json.dumps(d, indent=1))
+    os.replace(tmp, ONCE_MARKER)
 
 
 def log(msg: str) -> None:
@@ -243,15 +256,17 @@ def main() -> int:
                 if not isinstance(d, dict):
                     raise ValueError("top level is not an object")
                 changed = converge(d)
-                once = [] if once_done() else apply_once(d)
-                changed += once
+                done = done_ids()
+                pending = [i for i in ONCE_STEPS if i not in done]
+                for i in pending:
+                    changed += ONCE_STEPS[i](d)
             except ValueError as e:
                 say(f"{SETTINGS} could not be read as settings ({e}) - changed nothing.", True)
                 log(f"refused unparseable settings: {e}")
                 return 0
             if not changed:
-                if not once_done() and not dry:
-                    mark_once()
+                if not dry:
+                    mark_once(pending)
                 say("already configured")
                 return 0
             if dry:
@@ -265,8 +280,7 @@ def main() -> int:
             tmp.write_text(json.dumps(d, indent=2) + "\n")
             os.chmod(tmp, mode)
             os.replace(tmp, SETTINGS)
-            if not once_done():
-                mark_once()
+            mark_once(pending)
             say("updated: " + ", ".join(changed) + f" (backup {backup.name})", True)
             log("updated: " + ", ".join(changed) + f" backup={backup.name}")
     except OSError as e:
