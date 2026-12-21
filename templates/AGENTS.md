@@ -57,7 +57,7 @@ worker/event → `trigger → queue → handler`. Wire it in: point `## Structur
 - **No `git push` or external deploy without explicit approval** — all branches, all remotes, every time.
 - Never log or commit secrets. <Project-specific safety invariants here.>
 - No `git add -A`; no emojis.
-- Commit trailer: `Co-Authored-By: Claude Opus 4.7 (1M context) <noreply@anthropic.com>`.
+- Commit trailer: `Co-Authored-By: <model that wrote it> <noreply@anthropic.com>`.
 
 ## Read-on-demand (progressive disclosure)
 - <Area> → `docs/<file>.md`

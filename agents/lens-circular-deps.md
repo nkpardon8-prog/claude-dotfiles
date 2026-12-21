@@ -2,7 +2,7 @@
 name: lens-circular-deps
 description: Reviews a code diff for circular dependencies and late imports. Always-on lens for master-review.
 tools: Read, Grep, Glob, Bash
-model: claude-opus-5-5
+model: opus
 effort: medium
 color: red
 ---

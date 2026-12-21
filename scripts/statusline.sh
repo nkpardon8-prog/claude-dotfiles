@@ -33,8 +33,9 @@ MODEL_ID=$(jq_get '.model.id')
 # Derive context window size from model if not provided
 if [ -z "$CTX_SIZE" ] || [ "$CTX_SIZE" = "0" ]; then
   case "$MODEL_ID" in
-    *opus-4-7*|*opus-4.7*|*opus4-7*) CTX_SIZE=1000000 ;;
-    *) CTX_SIZE=200000 ;;
+    *'[1m]'*) CTX_SIZE=1000000 ;;
+    *haiku-4*|*claude-3*|*sonnet-4|*sonnet-4-5*|*sonnet-4-2025*|*opus-4|*opus-4-[015]*|*opus-4-2025*) CTX_SIZE=200000 ;;
+    *) CTX_SIZE=1000000 ;;
   esac
 fi
 
@@ -369,7 +370,7 @@ fi
 REPO_FIELD="${BOLD}${REPO_NAME}${RESET}"
 
 # ── Assemble status line ──────────────────────────────────────────────────────
-# Format: ctx 42%  3h12m left  72% sess  85% wk  Opus 4.8 [hi]  wk→6th 4pm  my-repo
+# Format: ctx 42%  3h12m left  72% sess  85% wk  Opus [hi]  wk→6th 4pm  my-repo
 printf "%b  %b  %b  %b  %b  %b  %b\n" \
   "$CTX_FIELD" \
   "$SESSION_FIELD" \

@@ -1,5 +1,5 @@
 ---
-description: Fire-and-forget long-running code review. /afk [hours] (default 3, 0=infinite). Single-agent Opus 4.7 medium effort. Walk away, come back to a useful report.
+description: Fire-and-forget long-running code review. /afk [hours] (default 3, 0=infinite). Single-agent Opus medium effort. Walk away, come back to a useful report.
 argument-hint: "[hours] [--force|--takeover]"
 expected_subagents: 1
 ---
@@ -8,7 +8,7 @@ expected_subagents: 1
 
 You are running the `/afk` command. The user invoked this because they are **leaving their computer**. They will not answer questions. Every default is baked in below.
 
-**Model: Opus 4.7, medium effort. Single-agent. NO sub-agent fanout. NO calls to other review skills.**
+**Model: Opus, medium effort. Single-agent. NO sub-agent fanout. NO calls to other review skills.**
 
 Arguments: `$ARGUMENTS`
 
@@ -296,7 +296,7 @@ HARD RULES (re-stated each tick — never violate):
 - No commits, no pushes.
 - Single-agent. Do NOT spawn sub-agents. Do NOT invoke other review skills.
 - Conservative fix gate (see below). When in doubt, write a finding instead.
-- Model: Opus 4.7, medium effort.
+- Model: Opus, medium effort.
 
 PROCEDURE:
 

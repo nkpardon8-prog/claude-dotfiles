@@ -2,6 +2,15 @@
 
 All notable changes to this Claude Code dotfiles repo. Most recent first.
 
+## 2026-12-21 - Claude 5.6: agents follow the model family, not a pinned version
+
+- `agents/*.md` name `opus` / `sonnet`. Pinned IDs kept definitions on 5.5 while per-call `model:`
+  overrides already ran 5.6. Effort values are unchanged.
+- `lint-skill-contract.sh` rejects a pinned ID unless a `#` comment on the next frontmatter line says why.
+- The statusline's window-size fallback treats Haiku 4.5 and pre-4.6 models as 200k and everything else
+  as 1M.
+- Live docs and commands name the family where the version is not the point.
+
 ## 2026-12-21 - /pre-compact and /post-compact-resume are short starters
 
 - Claude Code re-injects every used command after each compaction. Both commands are now short starters;

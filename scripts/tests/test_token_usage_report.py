@@ -183,6 +183,18 @@ class TokenUsageReport(unittest.TestCase):
         self.assertEqual(tur.prompt_kind(injected(0, "please continue")), "human")
         self.assertIsNone(tur.prompt_kind(result(0)))
 
+    def test_model_mix_lists_current_models_by_id(self):
+        with tempfile.TemporaryDirectory() as d:
+            rows = []
+            for i, model in enumerate(("claude-opus-5-6", "claude-sonnet-5-6")):
+                row = asst(i, "n%d" % i, 1000, 100)
+                row["message"]["model"] = model
+                rows.append(row)
+            write_jsonl(Path(d) / ".claude" / "projects" / "-p" / "s.jsonl", rows)
+            mix = section(run(Path(d), "--all-projects", "--days", "1"), "Model mix")
+        self.assertRegex(mix, r"claude-opus-5-6\s+1\s")
+        self.assertRegex(mix, r"claude-sonnet-5-6\s+1\s")
+
 
 if __name__ == "__main__":
     unittest.main()

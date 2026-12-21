@@ -6,7 +6,7 @@ A 7-field status line that shows authoritative usage info pulled directly from A
 
 **Line 1** — usage info (always on):
 ```
-ctx 42%   2h 58m left   31% sess   53% wk   Opus 4.8 [hi]   wk→6th 4pm   my-repo
+ctx 42%   2h 58m left   31% sess   53% wk   Opus [hi]   wk→6th 4pm   my-repo
 ```
 
 **Line 2** — a per-window label, **never blank**:
@@ -97,7 +97,7 @@ To verify:
 
 ```bash
 ~/.claude/refresh-ratelimit.sh && cat ~/.claude/ratelimit.json
-bash ~/.claude/statusline.sh < <(echo '{"model":{"display_name":"Opus 4.7"},"workspace":{"current_dir":"'"$PWD"'"}}')
+bash ~/.claude/statusline.sh < <(echo '{"model":{"display_name":"Opus"},"workspace":{"current_dir":"'"$PWD"'"}}')
 ```
 
 ## Install via Claude Code (one-shot prompt)
@@ -109,7 +109,7 @@ Paste this into a fresh Claude Code session on a machine where Claude Code is al
 > 1. Copy both scripts to `~/.claude/` and `chmod +x` them.
 > 2. Add `"statusLine": { "type": "command", "command": "~/.claude/statusline.sh" }` to the top-level object in `~/.claude/settings.json`. Don't clobber existing keys — merge it in. If the file doesn't exist, create it with just that key.
 > 3. Run `~/.claude/refresh-ratelimit.sh` to prime the rate-limit cache. If it fails because the keychain entry `Claude Code-credentials` isn't there yet, skip this step and tell me to run `claude` once first to populate the keychain, then re-run.
-> 4. Test by piping a sample blob into the script and showing me the output: `bash ~/.claude/statusline.sh < <(echo '{"model":{"display_name":"Opus 4.7"},"workspace":{"current_dir":"'"$PWD"'"}}')`.
+> 4. Test by piping a sample blob into the script and showing me the output: `bash ~/.claude/statusline.sh < <(echo '{"model":{"display_name":"Opus"},"workspace":{"current_dir":"'"$PWD"'"}}')`.
 > 5. Tell me to reload Claude Code (Ctrl+R or restart) to see it live.
 >
 > The status line shows: context %, 5h-window time left, 5h usage left, weekly usage left, model + effort, weekly-reset time (`wk→6th 4pm`), repo name. Rate-limit data comes from Anthropic API response headers via a 1-token Haiku call refreshed every 5 minutes in the background.

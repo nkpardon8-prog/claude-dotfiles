@@ -37,6 +37,7 @@ TESTS=(
   "06-linked-worktree-staged-set.sh"
   "07-staged-blob-not-worktree.sh"
   "08-mission-rework-pins.sh"
+  "09-agent-model-alias.sh"
 )
 PASS=0; START=$(date +%s)
 for t in "${TESTS[@]}"; do

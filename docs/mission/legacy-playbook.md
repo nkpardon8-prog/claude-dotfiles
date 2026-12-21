@@ -275,9 +275,9 @@ The conductor is the window YOU are running in, and its model is set by the owne
 say what it is actually running as, so the owner sees the real setting instead of assuming one.
 
 At mission start, state the model you are actually running as — ONCE, one line. The owner chooses
-the conductor model at launch (Opus 5.5 or Opus 4.8); either is a valid conductor, so there is no
-"expected" model to warn against. Subagents are not the conductor: they follow their agent
-definitions (`claude-opus-5-5` at `medium` effort unless a definition says otherwise). The conductor
+the conductor model at launch; any Opus is a valid conductor, so there is no
+"expected" version to warn against. Subagents are not the conductor: they follow their agent
+definitions (`opus` at `medium` effort unless a definition says otherwise). The conductor
 is the one thing that has to remember everything across compactions, which is why it is set at
 launch and never re-routed per call.
 

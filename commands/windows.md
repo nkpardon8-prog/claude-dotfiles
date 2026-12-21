@@ -447,7 +447,7 @@ Match the request to its row; use the listed channel; don't improvise.
 > → loupe → crosshair-confirm → clear → `click_at` → verify. Delegating the entire loop
 > to one agent satisfies "never SPLIT a click→screenshot→verify loop" (it's wholly
 > delegated, not split); the main thread only orchestrates and recovers — it does NOT
-> drive the canvas itself. Spawn with `subagent_type: "crd-clicker"` (Sonnet 5.5, medium
+> drive the canvas itself. Spawn with `subagent_type: "crd-clicker"` (Sonnet, medium
 > effort from `agents/crd-clicker.md`; no per-call model). **There is no Opus
 > escalation path**: a sub-agent that gets stuck returns an "inconclusive" report
 > after ~2 attempts, and that report goes to the USER — never
