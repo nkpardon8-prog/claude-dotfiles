@@ -114,9 +114,9 @@ rc=$(cd "$ROOT" && HOME="$FAKE_HOME" bash "$LINT_COPY" --staged >/dev/null 2>&1;
 check "staged mode with nothing staged passes" 0 "$rc"
 
 # Fixture 6: --staged mode catches a staged violation
-git -C "$ROOT" add commands/post-compact-resume.md 2>/dev/null
-rc=$(cd "$ROOT" && HOME="$FAKE_HOME" bash "$LINT_COPY" --staged >/dev/null 2>&1; echo $?)
-check "staged oversize fails" 1 "$rc"
+git -C "$ROOT" add commands/post-compact-resume.md command-steps/post-compact-resume.md 2>/dev/null
+_sout=$(cd "$ROOT" && HOME="$FAKE_HOME" bash "$LINT_COPY" --staged 2>&1 >/dev/null); rc=$?
+check "staged oversize fails, for its size" "1:1" "$rc:$(printf '%s\n' "$_sout" | grep -c 'starter limit')"
 
 # Fixture 7 (P4): the lint must FAIL CLOSED when ROOT does not resolve to a command tree.
 # Run from outside its own tree, ROOT lands on an unrelated ancestor with no commands/, the

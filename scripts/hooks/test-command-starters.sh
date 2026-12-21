@@ -37,6 +37,20 @@ printf '%s' \"\$$var\""
 done
 check "typed text is never executed" "no" "$([ -e "$TMP/pwned" ] && echo yes || echo no)"
 
+# A window that opens a starter from disk sees the placeholder unfilled; both must say what to do then.
+for name in pre-compact post-compact-resume; do
+    check "$name starter covers an unfilled placeholder" "1" \
+        "$(grep -c 'unfilled placeholder.*carry them over exactly' "$REPO/commands/$name.md")"
+done
+
+# --- the resume block hands step2.sh exactly the typed id --------------------------------------
+STUB="$TMP/stubhome/.claude-dotfiles/scripts/hooks"; mkdir -p "$STUB"
+printf 'printf "got=[%%s] n=%%s" "$1" "$#"\n' > "$STUB/post-compact-resume-step2.sh"
+id="aaaabbbb-1111-2222-3333-444455556666"
+script="$(fill "$(block "$PCR" __TYPED_SESSION_ID__)" __TYPED_SESSION_ID__ "$id")
+$(block "$PCR" 'bash "$HOME/.claude-dotfiles/scripts/hooks/post-compact-resume-step2.sh"')"
+check "step2.sh receives the exact id" "got=[$id] n=1" "$(HOME="$TMP/stubhome" bash -c "$script")"
+
 # --- Step 3.B, run as written ----------------------------------------------------------------
 FAKE="$TMP/home"; WORK="$TMP/work"; SID="11111111-2222-3333-4444-555555555555"
 mkdir -p "$FAKE/.claude/chains" "$WORK"; ln -s "$REPO" "$FAKE/.claude-dotfiles"
@@ -52,6 +66,11 @@ check "Step 3.B without the typed arguments refuses" "nonzero:0" \
 step9="$(block "$PC" 'ARM_SCRIPT=')"
 check "Step 9.0 without the typed arguments refuses" "nonzero" \
     "$(HOME="$FAKE" bash -c "$step9" >/dev/null 2>&1 && echo zero || echo nonzero)"
+
+out=$( SID=99999999-2222-3333-4444-555555555555; run3b "$(fill "$ARGS_BLOCK" __TYPED_ARGUMENTS__ "")
+$STEP3B" ); rc=$?
+check "no typed arguments: Step 3.B runs, first link, no north star" "0:1:" \
+    "$rc:$(field "$out" CHAIN_SEQ):$(field "$out" CHAIN_NORTH_STAR)"
 
 out=$(run3b "$(fill "$ARGS_BLOCK" __TYPED_ARGUMENTS__ "quick no-mission Next: say \"it's \$5 \`now\`\"")
 $STEP3B")

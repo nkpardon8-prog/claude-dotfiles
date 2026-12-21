@@ -15,4 +15,6 @@ Writes the handoff that lets post-compact Claude pick up this thread, then arms 
 $ARGUMENTS
 </typed-arguments>
 
+If the text between the tags is an unfilled placeholder (you opened this file yourself), the typed arguments are the ones in the command text you are already running; carry them over exactly.
+
 Read ALL of `$HOME/.claude-dotfiles/command-steps/pre-compact.md` with the Read tool, paging until you see its last line `<!-- END-OF-COMMAND-STEPS pre-compact -->`, before doing anything; then carry out every step. Do this on every run, even if you read it before a compaction. If the file is missing or you cannot reach its last line, say so and stop: never improvise a handoff.

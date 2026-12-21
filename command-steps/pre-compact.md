@@ -40,7 +40,7 @@ Tokens are standalone (whitespace-fenced) or flag-form; everything else in `$ARG
 
 ### How a Bash block gets the arguments
 
-Each Bash call is a new process. Every block that reads `ARGUMENTS` (Steps 3.B and 9.0) refuses to run without it, so start that Bash call with these lines, unindented, replacing the one placeholder line with the typed arguments exactly (several lines if they had several, one empty line if none were typed). The quoted delimiter keeps quotes, `$` and backticks as typed:
+Each Bash call is a new process. Every block that reads `ARGUMENTS` (Steps 3.B and 9.0) refuses to run without it, so start that Bash call with these lines, unindented, replacing the one placeholder line with the typed arguments exactly (several lines if they had several, one empty line if none were typed). The quoted delimiter keeps quotes, `$` and backticks as typed. If a typed line equals the delimiter word, use a different delimiter word in both places:
 
 ```bash
 IFS= read -r -d '' ARGUMENTS <<'PRECOMPACT_TYPED_ARGS' || true
