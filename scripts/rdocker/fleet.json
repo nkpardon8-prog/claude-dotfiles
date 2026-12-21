@@ -238,7 +238,7 @@
         "normal",
         "heavy",
         "build"
-      ]
+      , "db"]
     },
     {
       "alias": "rd-dell2",
