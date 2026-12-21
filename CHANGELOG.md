@@ -6,7 +6,7 @@ All notable changes to this Claude Code dotfiles repo. Most recent first.
 
 - `agents/*.md` name `opus` / `sonnet`. Pinned IDs kept definitions on 5.5 while per-call `model:`
   overrides already ran 5.6.
-- `lint-skill-contract.sh` rejects a pinned ID unless a `#` comment on the next frontmatter line says why.
+- `lint-skill-contract.sh` rejects a pinned ID.
 - The statusline's window-size fallback treats Haiku 4.5 and pre-4.6 models as 200k and everything else
   as 1M.
 - Sonnet definitions drop to `medium` effort (devtools-worker stays `high`, untested): in 16 blind-graded

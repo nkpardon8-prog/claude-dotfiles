@@ -143,7 +143,7 @@ PASS/FAIL
 
 ### Schema Changes
 [Run against the discovered base branch (triple-dot diff to scope to this branch only): git diff "$BASE"...HEAD --name-only | grep -E 'schema\.(ts|prisma|sql|py|rb|kt|swift)$|models?/.*\.(py|rb)$|migrations/|db/schema/|alembic/versions/']
-- If the schema changed and the same diff has no migration for it: flag it as blocking.
+- If a DATABASE schema changed (tables, columns, indexes; not a validation or form schema that shares the file name) and the same diff has no migration for it: say so here as "Schema change without a migration", and list it under Code Quality Issues only if the project keeps migrations in the repo.
 - If the schema did not change: omit this section entirely.
 
 ### Code Quality Issues

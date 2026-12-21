@@ -33,6 +33,7 @@ MODEL_ID=$(jq_get '.model.id')
 # Derive context window size from model if not provided
 if [ -z "$CTX_SIZE" ] || [ "$CTX_SIZE" = "0" ]; then
   case "$MODEL_ID" in
+    '') CTX_SIZE=200000 ;;  # unknown model: too early a checkpoint beats a silent one
     *'[1m]'*) CTX_SIZE=1000000 ;;
     *haiku-4*|*claude-3*|*sonnet-4|*sonnet-4-5*|*sonnet-4-2025*|*opus-4|*opus-4-[015]*|*opus-4-2025*) CTX_SIZE=200000 ;;
     *) CTX_SIZE=1000000 ;;

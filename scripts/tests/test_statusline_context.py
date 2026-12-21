@@ -42,6 +42,9 @@ class ContextWindowFallback(unittest.TestCase):
             with self.subTest(model=model):
                 self.assertEqual(percent(model), 50)
 
+    def test_unknown_model_uses_the_smaller_window(self):
+        self.assertEqual(percent(""), 50)
+
 
 if __name__ == "__main__":
     unittest.main()

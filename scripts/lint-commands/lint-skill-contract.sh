@@ -413,16 +413,11 @@ if [ -d "$_agents_dir" ]; then
         _fm="$(awk 'NR==1 && $0=="---"{inb=1;next} inb && $0=="---"{exit} inb' "$_af")"
         _am="$(printf '%s\n' "$_fm" | sed -n 's/^model: *//p' | head -1)"
         _ae="$(printf '%s\n' "$_fm" | sed -n 's/^effort: *//p' | head -1)"
-        # An alias follows the current model; a pinned ID silently stays on an old one. A pin needs its
-        # reason as a '#' comment on the line right after 'model:'.
-        _why="$(printf '%s\n' "$_fm" | awk 'f{print; exit} /^model:/{f=1}')"
+        # An alias follows the current model; a pinned ID silently stays on an old one.
         case "$_am" in
             opus|sonnet|haiku|fable) ;;
             "") echo "lint-skill-contract: FAIL agents/$_an.md has no 'model:' in frontmatter (it would inherit the session silently)" >&2; fail=1 ;;
-            claude-*) case "$_why" in
-                    "#"*) ;;
-                    *) echo "lint-skill-contract: FAIL agents/$_an.md pins model '$_am': use an alias (opus|sonnet|haiku|fable), or explain the pin in a '# ...' comment on the next line" >&2; fail=1 ;;
-                esac ;;
+            claude-*) echo "lint-skill-contract: FAIL agents/$_an.md pins model '$_am': use an alias (opus|sonnet|haiku|fable)" >&2; fail=1 ;;
             *)  echo "lint-skill-contract: FAIL agents/$_an.md model '$_am' is not a model: use opus|sonnet|haiku|fable" >&2; fail=1 ;;
         esac
         case "$_ae" in
