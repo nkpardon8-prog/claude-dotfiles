@@ -3,8 +3,7 @@
 #
 # Baseline (R2 redesign): ~31 tests after PreToolUse deletion + 7 new nudge-threshold tests.
 # PreToolUse hook deleted (N4 locked decision) — all pretooluse.sh tests removed.
-# UserPromptSubmit nudge thresholds (2026-11-24 tuning): 40 SOFT / 50 IMPORTANT / 75 FORCE.
-# SOFT and IMPORTANT are rate-limited to 5% bucket transitions; FORCE fires every turn.
+# Two tiers, aim and limit (lib/context-limits.conf): prompt and mid-turn nudges, conf loading, statusline.
 #
 # Usage:
 #   bash test-ctx-gate.sh                   # run all tests
@@ -43,273 +42,205 @@ fail() {
 # ---------------------------------------------------------------------------
 # §3 canned-input tests — UserPromptSubmit nudge thresholds
 # ---------------------------------------------------------------------------
-echo "== §3 UserPromptSubmit nudge threshold tests =="
+echo "== §3 UserPromptSubmit nudge tests =="
 
 # Each test creates a fresh TMPHOME, sets up sidecar / sentinel as needed,
 # invokes the hook via here-string redirect (NOT pipe — HOME=val in `HOME=$TMPHOME
 # echo X | hook.sh` goes to echo, not to hook.sh; <<< here-string applies HOME only
 # to the hook subprocess).
 
-# 3a — UserPromptSubmit, ctx=39 (below SOFT=40): expect empty output
-TMPHOME=$(mktemp -d)
-mkdir -p "$TMPHOME/.claude/progress" && chmod 700 "$TMPHOME/.claude/progress"
-printf '39\n' > "$TMPHOME/.claude/progress/ctx-foo.txt"
-OUT=$(HOME="$TMPHOME" ./ctx-gate-on-prompt-submit.sh <<< '{"session_id":"foo","prompt":"hi","hook_event_name":"UserPromptSubmit"}' 2>/dev/null)
-if [ -z "$OUT" ]; then pass "3a: submit ctx=39 → empty (below soft=40)"; else fail "3a: submit ctx=39 → expected empty, got: $OUT"; fi
-rm -rf "$TMPHOME"
+# Shared helpers: ctx_new makes a throwaway HOME, ctx_at sets the sidecar, run_prompt / run_mid run the
+# two hooks (from $1 if a different hooks dir is given). Message kinds are told apart by the phrase
+# only that tier carries: aim = "natural stopping point", limit = "start nothing new".
+ctx_new() { TMPHOME=$(mktemp -d); mkdir -p "$TMPHOME/.claude/progress" && chmod 700 "$TMPHOME/.claude/progress"; }
+ctx_at() { printf '%s\n' "$1" > "$TMPHOME/.claude/progress/ctx-foo.txt"; }
+run_prompt() { HOME="$TMPHOME" "${1:-$_SELFDIR}/ctx-gate-on-prompt-submit.sh" <<< '{"session_id":"foo","prompt":"hi","hook_event_name":"UserPromptSubmit"}' 2>/dev/null; }
+run_mid() { HOME="$TMPHOME" "${1:-$_SELFDIR}/ctx-gate-mid-turn.sh" <<< '{"session_id":"foo","hook_event_name":"PostToolUse","tool_name":"Bash","tool_response":{"stdout":"ok"}}' 2>/dev/null; }
+kind() {  # <hook output> -> silent | aim | limit | other
+  [ -n "$1" ] || { echo silent; return; }
+  case "$(printf '%s' "$1" | jq -r '.hookSpecificOutput.additionalContext // empty' 2>/dev/null)" in
+    *"start nothing new"*) echo limit ;;
+    *"natural stopping point"*) echo aim ;;
+    *) echo other ;;
+  esac
+}
+expect() {  # <name> <want> <got>
+  if [ "$2" = "$3" ]; then pass "$1"; else fail "$1" "expected $2, got $3"; fi
+}
 
-# 3a-bis — UserPromptSubmit, ctx=40 (AT SOFT boundary): expect soft advisory
-# >= semantics: ctx=40 fires; ctx=39 does not.
-TMPHOME=$(mktemp -d)
-mkdir -p "$TMPHOME/.claude/progress" && chmod 700 "$TMPHOME/.claude/progress"
-printf '40\n' > "$TMPHOME/.claude/progress/ctx-foo.txt"
-OUT=$(HOME="$TMPHOME" ./ctx-gate-on-prompt-submit.sh <<< '{"session_id":"foo","prompt":"hi","hook_event_name":"UserPromptSubmit"}' 2>/dev/null)
-if printf '%s' "$OUT" | jq -e '.hookSpecificOutput.additionalContext | contains("Context at 40%")' >/dev/null 2>&1; then
-  pass "3a-bis: submit ctx=40 → soft advisory fires at exact SOFT boundary (>= semantics)"
+# 3a — tier boundaries on a user prompt (defaults: aim 40, limit 50)
+for CASE in 39:silent 40:aim 45:aim 49:aim 50:limit 74:limit 95:limit; do
+  ctx_new; ctx_at "${CASE%:*}"
+  expect "3a: submit ctx=${CASE%:*} → ${CASE#*:}" "${CASE#*:}" "$(kind "$(run_prompt)")"
+  rm -rf "$TMPHOME"
+done
+
+# 3b — the limit nudge never tells the agent to ignore the user's prompt; it keeps the skill guidance
+ctx_new; ctx_at 63; OUT=$(run_prompt)
+if printf '%s' "$OUT" | jq -e '.hookSpecificOutput.additionalContext
+      | contains("Context at 63%") and contains("Skill(pre-compact)") and contains("answer the user")
+        and contains("memory directory") and (contains("Do not engage") | not)' >/dev/null 2>&1; then
+  pass "3b: limit wording — answer the user, run the skill, names durable state, no 'do not engage'"
 else
-  fail "3a-bis: submit ctx=40 → expected soft advisory at boundary, got: $OUT"
+  fail "3b: limit wording" "got: $OUT"
 fi
 rm -rf "$TMPHOME"
 
-# 3b — UserPromptSubmit, ctx=45 (soft zone 40-49%): expect soft advisory
-TMPHOME=$(mktemp -d)
-mkdir -p "$TMPHOME/.claude/progress" && chmod 700 "$TMPHOME/.claude/progress"
-printf '45\n' > "$TMPHOME/.claude/progress/ctx-foo.txt"
-OUT=$(HOME="$TMPHOME" ./ctx-gate-on-prompt-submit.sh <<< '{"session_id":"foo","prompt":"hi","hook_event_name":"UserPromptSubmit"}' 2>/dev/null)
-if printf '%s' "$OUT" | jq -e '.hookSpecificOutput.additionalContext | contains("Context at 45%")' >/dev/null 2>&1; then
-  pass "3b: submit ctx=45 → soft advisory"
+# 3c-9 — aim: once per 5-point bucket
+ctx_new; ctx_at 41; O1=$(run_prompt); ctx_at 43; O2=$(run_prompt); ctx_at 45; O3=$(run_prompt)
+expect "3c-9: aim once per 5-point bucket (41, 43, 45)" "aim silent aim" "$(kind "$O1") $(kind "$O2") $(kind "$O3")"
+rm -rf "$TMPHOME"
+
+# 3c-12 — limit fires on every prompt and leaves the aim bucket marker alone
+ctx_new; ctx_at 60; O1=$(run_prompt); O2=$(run_prompt); ctx_at 62; O3=$(run_prompt)
+M=$([ -e "$TMPHOME/.claude/progress/.ctx-zone-bucket-foo" ] && echo marker || echo none)
+expect "3c-12: limit fires every prompt" "limit limit limit none" "$(kind "$O1") $(kind "$O2") $(kind "$O3") $M"
+rm -rf "$TMPHOME"
+
+# 3c-13 — a drop below aim leaves the marker stale; a different bucket re-fires on the next climb
+ctx_new; ctx_at 46; O1=$(run_prompt); ctx_at 20; O2=$(run_prompt); ctx_at 41; O3=$(run_prompt)
+expect "3c-13: aim re-fires after a compaction drop" "aim silent aim" "$(kind "$O1") $(kind "$O2") $(kind "$O3")"
+rm -rf "$TMPHOME"
+
+# 3c-7/8 — a fresh auto-compact sentinel silences both tiers, on both hooks
+for CASE in 45 85; do
+  ctx_new; ctx_at "$CASE"
+  printf '{"schema_version":3}\n' > "$TMPHOME/.claude/progress/auto-compact-foo.json"
+  expect "3c-7: ctx=$CASE fresh sentinel → both hooks silent" "silent silent" "$(kind "$(run_prompt)") $(kind "$(run_mid)")"
+  rm -rf "$TMPHOME"
+done
+
+echo ""
+echo "== §MT mid-turn (PostToolUse) nudge =="
+
+# MT1 — a long turn with no user prompt is told at aim and at the limit
+ctx_new; ctx_at 39; O0=$(run_mid); W=$(ls -A "$TMPHOME/.claude/progress" | tr '\n' ' ')
+ctx_at 42; O1=$(run_mid); ctx_at 44; O2=$(run_mid); ctx_at 50; O3=$(run_mid)
+expect "MT1: mid-turn silent, aim, silent, limit" "silent aim silent limit" "$(kind "$O0") $(kind "$O1") $(kind "$O2") $(kind "$O3")"
+expect "MT1b: below aim writes nothing (no marker, no log)" "ctx-foo.txt " "$W"
+if printf '%s' "$O3" | jq -e '.hookSpecificOutput.hookEventName == "PostToolUse" and (has("decision") | not)
+      and (.hookSpecificOutput | has("permissionDecision") | not)' >/dev/null 2>&1; then
+  pass "MT2: PostToolUse additionalContext shape, never blocks"
 else
-  fail "3b: submit ctx=45 → expected soft advisory, got: $OUT"
+  fail "MT2: output shape" "got: $O3"
 fi
 rm -rf "$TMPHOME"
 
-# 3b-2 — UserPromptSubmit, ctx=49 (highest SOFT value): expect soft advisory, NOT IMPORTANT
-TMPHOME=$(mktemp -d)
-mkdir -p "$TMPHOME/.claude/progress" && chmod 700 "$TMPHOME/.claude/progress"
-printf '49\n' > "$TMPHOME/.claude/progress/ctx-foo.txt"
-OUT=$(HOME="$TMPHOME" ./ctx-gate-on-prompt-submit.sh <<< '{"session_id":"foo","prompt":"hi","hook_event_name":"UserPromptSubmit"}' 2>/dev/null)
-if printf '%s' "$OUT" | jq -e '.hookSpecificOutput.additionalContext | contains("soft-zone")' >/dev/null 2>&1 \
-   && ! printf '%s' "$OUT" | jq -e '.hookSpecificOutput.additionalContext | contains("IMPORTANT zone")' >/dev/null 2>&1; then
-  pass "3b-2: submit ctx=49 → SOFT (highest SOFT, boundary: 49 < 50 IMPORTANT)"
-else
-  fail "3b-2: submit ctx=49 → expected soft advisory, got: $OUT"
-fi
+# MT3 — at the limit: at most once per percentage point
+ctx_new; ctx_at 51; O1=$(run_mid); O2=$(run_mid); ctx_at 52; O3=$(run_mid); ctx_at 51; O4=$(run_mid)
+expect "MT3: once per percent" "limit silent limit silent" "$(kind "$O1") $(kind "$O2") $(kind "$O3") $(kind "$O4")"
+# after a compaction the climb passes through the aim zone, which re-arms the limit nudge
+ctx_at 42; run_mid >/dev/null; ctx_at 51; O5=$(run_mid)
+expect "MT3b: limit re-arms after dropping under the limit" "limit" "$(kind "$O5")"
 rm -rf "$TMPHOME"
 
-# 3c — UserPromptSubmit, ctx=50 (AT IMPORTANT boundary under 2026-11-24 tuning): expect IMPORTANT nudge
-# Threshold model: 40 SOFT / 50 IMPORTANT / 75 FORCE. ctx=50 is the FIRST value in the IMPORTANT
-# zone. Older commentary that said "50 = SOFT" was for the 50/65/75 model and is obsolete.
-TMPHOME=$(mktemp -d)
-mkdir -p "$TMPHOME/.claude/progress" && chmod 700 "$TMPHOME/.claude/progress"
-printf '50\n' > "$TMPHOME/.claude/progress/ctx-foo.txt"
-OUT=$(HOME="$TMPHOME" ./ctx-gate-on-prompt-submit.sh <<< '{"session_id":"foo","prompt":"hi","hook_event_name":"UserPromptSubmit"}' 2>/dev/null)
-if printf '%s' "$OUT" | jq -e '.hookSpecificOutput.additionalContext | contains("IMPORTANT zone")' >/dev/null 2>&1; then
-  pass "3c: submit ctx=50 → IMPORTANT nudge (2026-11-24 tuning: 50-74% = IMPORTANT)"
-else
-  fail "3c: submit ctx=50 → expected IMPORTANT zone, got: $OUT"
-fi
+# MT4 — neither hook swallows the other's limit nudge
+ctx_new; ctx_at 55; O1=$(run_mid); O2=$(run_prompt)
+expect "MT4a: prompt after a mid-turn limit nudge still fires" "limit limit" "$(kind "$O1") $(kind "$O2")"
+rm -rf "$TMPHOME"
+ctx_new; ctx_at 55; O1=$(run_prompt); O2=$(run_mid)
+expect "MT4b: mid-turn after a prompt limit nudge still fires" "limit limit" "$(kind "$O1") $(kind "$O2")"
 rm -rf "$TMPHOME"
 
-# 3c-2 — UserPromptSubmit, ctx=74 (highest IMPORTANT value): expect IMPORTANT nudge
-TMPHOME=$(mktemp -d)
-mkdir -p "$TMPHOME/.claude/progress" && chmod 700 "$TMPHOME/.claude/progress"
-printf '74\n' > "$TMPHOME/.claude/progress/ctx-foo.txt"
-OUT=$(HOME="$TMPHOME" ./ctx-gate-on-prompt-submit.sh <<< '{"session_id":"foo","prompt":"hi","hook_event_name":"UserPromptSubmit"}' 2>/dev/null)
-if printf '%s' "$OUT" | jq -e '.hookSpecificOutput.additionalContext | contains("IMPORTANT zone")' >/dev/null 2>&1; then
-  pass "3c-2: submit ctx=74 → IMPORTANT (highest IMPORTANT, boundary: 74 < 75 FORCE)"
-else
-  fail "3c-2: submit ctx=74 → expected IMPORTANT zone, got: $OUT"
-fi
+# MT5 — the aim bucket is shared: told once, by whichever hook comes first
+ctx_new; ctx_at 42; O1=$(run_mid); O2=$(run_prompt)
+expect "MT5: aim bucket shared between hooks" "aim silent" "$(kind "$O1") $(kind "$O2")"
 rm -rf "$TMPHOME"
 
-# 3c-3 — UserPromptSubmit, ctx=75 (AT FORCE boundary under 2026-05-28 tuning): expect FORCE nudge
-TMPHOME=$(mktemp -d)
-mkdir -p "$TMPHOME/.claude/progress" && chmod 700 "$TMPHOME/.claude/progress"
-printf '75\n' > "$TMPHOME/.claude/progress/ctx-foo.txt"
-OUT=$(HOME="$TMPHOME" ./ctx-gate-on-prompt-submit.sh <<< '{"session_id":"foo","prompt":"hi","hook_event_name":"UserPromptSubmit"}' 2>/dev/null)
-if printf '%s' "$OUT" | jq -e '.hookSpecificOutput.additionalContext | contains("WRAP-UP")' >/dev/null 2>&1; then
-  pass "3c-3: submit ctx=75 → FORCE nudge at exact FORCE boundary"
-else
-  fail "3c-3: submit ctx=75 → expected FORCE nudge (WRAP-UP), got: $OUT"
-fi
+# MT6 — subagent events are silent and do not consume the main window's nudge
+ctx_new; ctx_at 60
+O1=$(HOME="$TMPHOME" ./ctx-gate-mid-turn.sh <<< '{"session_id":"foo","agent_id":"a1","hook_event_name":"PostToolUse"}' 2>/dev/null)
+expect "MT6: subagent event silent, main window still told" "silent limit" "$(kind "$O1") $(kind "$(run_mid)")"
 rm -rf "$TMPHOME"
 
-# 3c-4 — UserPromptSubmit, ctx=84 (well into FORCE zone under 2026-05-28 tuning): expect FORCE nudge
-TMPHOME=$(mktemp -d)
-mkdir -p "$TMPHOME/.claude/progress" && chmod 700 "$TMPHOME/.claude/progress"
-printf '84\n' > "$TMPHOME/.claude/progress/ctx-foo.txt"
-OUT=$(HOME="$TMPHOME" ./ctx-gate-on-prompt-submit.sh <<< '{"session_id":"foo","prompt":"hi","hook_event_name":"UserPromptSubmit"}' 2>/dev/null)
-if printf '%s' "$OUT" | jq -e '.hookSpecificOutput.additionalContext | contains("WRAP-UP")' >/dev/null 2>&1; then
-  pass "3c-4: submit ctx=84 → FORCE nudge (well into FORCE zone)"
-else
-  fail "3c-4: submit ctx=84 → expected FORCE nudge (WRAP-UP), got: $OUT"
-fi
+# MT7 — a multi-megabyte tool payload, session_id AFTER the big field, still resolves
+ctx_new; ctx_at 60
+BIG="$TMPHOME/big.json"
+{ printf '{"tool_response":{"stdout":"'; head -c 3000000 /dev/zero | tr '\0' a; printf '"},"session_id":"foo"}'; } > "$BIG"
+expect "MT7: 3MB payload" "limit" "$(kind "$(HOME="$TMPHOME" ./ctx-gate-mid-turn.sh < "$BIG" 2>/dev/null)")"
 rm -rf "$TMPHOME"
 
-# 3c-5 — UserPromptSubmit, ctx=85 (AT FORCE boundary): expect FORCE nudge + WRAP-UP text
-TMPHOME=$(mktemp -d)
-mkdir -p "$TMPHOME/.claude/progress" && chmod 700 "$TMPHOME/.claude/progress"
-printf '85\n' > "$TMPHOME/.claude/progress/ctx-foo.txt"
-OUT=$(HOME="$TMPHOME" ./ctx-gate-on-prompt-submit.sh <<< '{"session_id":"foo","prompt":"hi","hook_event_name":"UserPromptSubmit"}' 2>/dev/null)
-if printf '%s' "$OUT" | jq -e '.hookSpecificOutput.additionalContext | contains("WRAP-UP")' >/dev/null 2>&1 && \
-   printf '%s' "$OUT" | jq -e '.hookSpecificOutput.additionalContext | contains("Skill(pre-compact)")' >/dev/null 2>&1; then
-  pass "3c-5: submit ctx=85 → FORCE nudge with WRAP-UP + Skill(pre-compact)"
-else
-  fail "3c-5: submit ctx=85 → expected FORCE nudge, got: $OUT"
-fi
+# MT8 — fail open: garbage, empty stdin, no sidecar, kill switch: exit 0 and nothing on stdout
+ctx_new; ctx_at 60
+for CASE in 'not json' '' '{"session_id":"nosidecar"}'; do
+  OUT=$(HOME="$TMPHOME" ./ctx-gate-mid-turn.sh <<< "$CASE" 2>/dev/null); RC=$?
+  expect "MT8: '${CASE}' → silent exit 0" "0:" "$RC:$OUT"
+done
+OUT=$(CLAUDE_CTX_GATE_DISABLED=1 HOME="$TMPHOME" ./ctx-gate-mid-turn.sh <<< '{"session_id":"foo"}' 2>/dev/null); RC=$?
+expect "MT8: kill switch" "0:" "$RC:$OUT"
 rm -rf "$TMPHOME"
 
-# 3c-6 — UserPromptSubmit, ctx=95 (deep FORCE zone): expect FORCE nudge
-TMPHOME=$(mktemp -d)
-mkdir -p "$TMPHOME/.claude/progress" && chmod 700 "$TMPHOME/.claude/progress"
-printf '95\n' > "$TMPHOME/.claude/progress/ctx-foo.txt"
-OUT=$(HOME="$TMPHOME" ./ctx-gate-on-prompt-submit.sh <<< '{"session_id":"foo","prompt":"hi","hook_event_name":"UserPromptSubmit"}' 2>/dev/null)
-if printf '%s' "$OUT" | jq -e '.hookSpecificOutput.additionalContext | contains("WRAP-UP")' >/dev/null 2>&1; then
-  pass "3c-6: submit ctx=95 → FORCE nudge"
-else
-  fail "3c-6: submit ctx=95 → expected FORCE nudge, got: $OUT"
-fi
-rm -rf "$TMPHOME"
+echo ""
+# MT9 — a real compaction clears the nudge markers with the sidecar; a worker compaction does not
+for CASE in 'main||limit' 'worker|,"agent_id":"a1"|silent'; do
+  IFS='|' read -r WHO EXTRA WANT <<< "$CASE"
+  ctx_new; ctx_at 65; run_mid >/dev/null
+  ctx_at 45; run_prompt >/dev/null; ctx_at 65; run_mid >/dev/null   # both marker files now exist
+  HOME="$TMPHOME" ./post-compact-primer.sh <<< '{"session_id":"foo","source":"compact","cwd":"'"$TMPHOME"'","hook_event_name":"SessionStart"'"$EXTRA"'}' >/dev/null 2>&1
+  LEFT=$(ls -A "$TMPHOME/.claude/progress" | grep -c '^\.ctx-zone-bucket-foo')
+  ctx_at 55; O=$(run_mid)
+  expect "MT9: $WHO compaction, then mid-turn at 55" "$WANT $([ "$WHO" = main ] && echo 0 || echo 2)" "$(kind "$O") $LEFT"
+  rm -rf "$TMPHOME"
+done
 
-# 3c-7 — UserPromptSubmit, ctx=85, sentinel ARMED and fresh: FORCE still fires (overrides sentinel-fresh skip)
-# R1-B23: FORCE threshold overrides sentinel-fresh skip.
-TMPHOME=$(mktemp -d)
-mkdir -p "$TMPHOME/.claude/progress" && chmod 700 "$TMPHOME/.claude/progress"
-printf '85\n' > "$TMPHOME/.claude/progress/ctx-foo.txt"
-printf '{"schema_version":3,"target_tty":"/dev/ttys001","originating_command":"pre-compact","cwd":"/tmp","marker_nonce":"fresh"}\n' \
-  > "$TMPHOME/.claude/progress/auto-compact-foo.json"
-OUT=$(HOME="$TMPHOME" ./ctx-gate-on-prompt-submit.sh <<< '{"session_id":"foo","prompt":"hi","hook_event_name":"UserPromptSubmit"}' 2>/dev/null)
-if printf '%s' "$OUT" | jq -e '.hookSpecificOutput.additionalContext | contains("WRAP-UP")' >/dev/null 2>&1; then
-  pass "3c-7: submit ctx=85 sentinel-fresh → FORCE still fires (overrides sentinel-fresh skip)"
-else
-  fail "3c-7: submit ctx=85 sentinel-fresh → expected FORCE to override skip, got: $OUT"
-fi
-rm -rf "$TMPHOME"
+echo "== §CL context-limits.conf =="
 
-# 3c-8 — UserPromptSubmit, ctx=65, sentinel ARMED and fresh: IMPORTANT is SUPPRESSED by sentinel-fresh skip
-# ctx=65 is IMPORTANT (50-74 under 2026-11-24 tuning); sentinel-fresh suppresses both SOFT and
-# IMPORTANT alike (FORCE is the only nudge that overrides sentinel-fresh skip).
-TMPHOME=$(mktemp -d)
-mkdir -p "$TMPHOME/.claude/progress" && chmod 700 "$TMPHOME/.claude/progress"
-printf '65\n' > "$TMPHOME/.claude/progress/ctx-foo.txt"
-printf '{"schema_version":3,"target_tty":"/dev/ttys001","originating_command":"pre-compact","cwd":"/tmp","marker_nonce":"fresh"}\n' \
-  > "$TMPHOME/.claude/progress/auto-compact-foo.json"
-OUT=$(HOME="$TMPHOME" ./ctx-gate-on-prompt-submit.sh <<< '{"session_id":"foo","prompt":"hi","hook_event_name":"UserPromptSubmit"}' 2>/dev/null)
-if [ -z "$OUT" ]; then
-  pass "3c-8: submit ctx=65 sentinel-fresh → IMPORTANT suppressed by sentinel-fresh skip"
-else
-  fail "3c-8: submit ctx=65 sentinel-fresh → expected empty (skip), got: $OUT"
-fi
-rm -rf "$TMPHOME"
+# A private copy of the hooks, so the conf can be rewritten.
+CL=$(mktemp -d); cp ./ctx-gate-*.sh "$CL/"; cp -R ./lib "$CL/lib"
 
-# ---------------------------------------------------------------------------
-# §3c-9..3c-13 — Bucket rate-limit regression tests (2026-05-28 tuning)
-# ---------------------------------------------------------------------------
-# The hook rate-limits SOFT and IMPORTANT nudges by 5% bucket transitions to avoid the noise of
-# firing on every UserPromptSubmit while the agent is steadily in one zone. FORCE bypasses the
-# rate-limit (it's an action-required interrupt; persistent reminder is correct).
-# Marker file: $HOME/.claude/progress/.ctx-zone-bucket-<sid>.
+# CL1 — the conf file moves both hooks
+printf 'CTX_AIM_PCT=10\nCTX_LIMIT_PCT=20\n' > "$CL/lib/context-limits.conf"
+for CASE in 9:silent 15:aim 25:limit; do
+  ctx_new; ctx_at "${CASE%:*}"; O1=$(run_mid "$CL")
+  rm -f "$TMPHOME"/.claude/progress/.ctx-zone-bucket-*
+  expect "CL1: conf 10/20, ctx=${CASE%:*} → ${CASE#*:} on both hooks" "${CASE#*:} ${CASE#*:}" "$(kind "$O1") $(kind "$(run_prompt "$CL")")"
+  rm -rf "$TMPHOME"
+done
 
-# 3c-9 (bucket-skip-same, SOFT): two invocations same-bucket → first fires SOFT, second silent.
-TMPHOME=$(mktemp -d)
-mkdir -p "$TMPHOME/.claude/progress" && chmod 700 "$TMPHOME/.claude/progress"
-printf '41\n' > "$TMPHOME/.claude/progress/ctx-foo.txt"
-OUT1=$(HOME="$TMPHOME" ./ctx-gate-on-prompt-submit.sh <<< '{"session_id":"foo","prompt":"hi","hook_event_name":"UserPromptSubmit"}' 2>/dev/null)
-printf '43\n' > "$TMPHOME/.claude/progress/ctx-foo.txt"
-OUT2=$(HOME="$TMPHOME" ./ctx-gate-on-prompt-submit.sh <<< '{"session_id":"foo","prompt":"hi","hook_event_name":"UserPromptSubmit"}' 2>/dev/null)
-if printf '%s' "$OUT1" | jq -e '.hookSpecificOutput.additionalContext | contains("soft-zone")' >/dev/null 2>&1 \
-   && [ -z "$OUT2" ]; then
-  pass "3c-9: bucket-skip-same (SOFT) — first fires, same-bucket second silent"
-else
-  fail "3c-9: bucket-skip-same (SOFT)" "OUT1='$OUT1' OUT2='$OUT2'"
-fi
-rm -rf "$TMPHOME"
+# CL2 — a bad or missing conf falls back to 40/50 and logs one line
+for CASE in 'CTX_AIM_PCT=30\nCTX_LIMIT_PCT=20\n' 'CTX_AIM_PCT=20\nCTX_LIMIT_PCT=20\n' 'CTX_AIM_PCT=abc\nCTX_LIMIT_PCT=20\n' \
+            'CTX_AIM_PCT=10\nCTX_LIMIT_PCT=90\n' 'CTX_AIM_PCT=0\nCTX_LIMIT_PCT=20\n' 'CTX_AIM_PCT=10\n' MISSING; do
+  if [ "$CASE" = MISSING ]; then rm -f "$CL/lib/context-limits.conf"; else printf "$CASE" > "$CL/lib/context-limits.conf"; fi
+  ctx_new; ctx_at 45; O1=$(run_mid "$CL")
+  N=$(grep -c 'action=bad-limits' "$TMPHOME/.claude/logs/ctx-gate.log" 2>/dev/null)
+  ctx_at 39; O2=$(run_prompt "$CL")
+  expect "CL2: ${CASE} → 40/50, one log line" "aim silent 1" "$(kind "$O1") $(kind "$O2") $N"
+  rm -rf "$TMPHOME"
+done
 
-# 3c-10 (bucket-fire-on-transition, SOFT): ctx=41 (bucket 8) then ctx=45 (bucket 9) both fire SOFT.
-TMPHOME=$(mktemp -d)
-mkdir -p "$TMPHOME/.claude/progress" && chmod 700 "$TMPHOME/.claude/progress"
-printf '41\n' > "$TMPHOME/.claude/progress/ctx-foo.txt"
-OUT1=$(HOME="$TMPHOME" ./ctx-gate-on-prompt-submit.sh <<< '{"session_id":"foo","prompt":"hi","hook_event_name":"UserPromptSubmit"}' 2>/dev/null)
-printf '45\n' > "$TMPHOME/.claude/progress/ctx-foo.txt"
-OUT2=$(HOME="$TMPHOME" ./ctx-gate-on-prompt-submit.sh <<< '{"session_id":"foo","prompt":"hi","hook_event_name":"UserPromptSubmit"}' 2>/dev/null)
-# Seam-opportunistic SOFT regression lock (2026-05-28): OUT1 must (a) be a SOFT message,
-# (b) contain the new seam-checkpointing guidance ("act at the next seam"), and (c) NOT contain
-# the removed over-constraint "Act only on" (IMPORTANT/FORCE). (c) is the load-bearing assertion —
-# it fails if a future change re-introduces "Act only on IMPORTANT or FORCE", which silently killed
-# seam-checkpointing in the field.
-if printf '%s' "$OUT1" | jq -e '.hookSpecificOutput.additionalContext | contains("soft-zone")' >/dev/null 2>&1 \
-   && printf '%s' "$OUT2" | jq -e '.hookSpecificOutput.additionalContext | contains("soft-zone")' >/dev/null 2>&1 \
-   && printf '%s' "$OUT1" | jq -e '.hookSpecificOutput.additionalContext | contains("act at the next seam")' >/dev/null 2>&1 \
-   && ! printf '%s' "$OUT1" | jq -e '.hookSpecificOutput.additionalContext | contains("Act only on")' >/dev/null 2>&1; then
-  pass "3c-10: bucket-fire-on-transition (SOFT) — both fire; seam guidance present; 'Act only on' over-constraint absent"
-else
-  fail "3c-10: bucket-fire-on-transition (SOFT)" "OUT1='$OUT1' OUT2='$OUT2'"
-fi
-rm -rf "$TMPHOME"
+# CL3 — the shipped conf is valid: loading it logs nothing
+ctx_new
+OUT=$(HOME="$TMPHOME" bash -c '. ./lib/ctx-gate-config.sh; echo "$CTX_AIM_PCT $CTX_LIMIT_PCT"')
+expect "CL3: shipped conf loads cleanly" "40 50 nolog" "$OUT $([ -e "$TMPHOME/.claude/logs/ctx-gate.log" ] && echo log || echo nolog)"
+# CL4 — env overrides still win for tests
+OUT=$(CTX_AIM_PCT_OVERRIDE=5 CTX_LIMIT_PCT_OVERRIDE=6 HOME="$TMPHOME" bash -c '. ./lib/ctx-gate-config.sh; echo "$CTX_AIM_PCT $CTX_LIMIT_PCT"')
+expect "CL4: env override" "5 6" "$OUT"
+rm -rf "$TMPHOME" "$CL"
 
-# 3c-11 (bucket-fire-on-transition, IMPORTANT): ctx=66 (bucket 13) then ctx=71 (bucket 14) both IMPORTANT.
-TMPHOME=$(mktemp -d)
-mkdir -p "$TMPHOME/.claude/progress" && chmod 700 "$TMPHOME/.claude/progress"
-printf '66\n' > "$TMPHOME/.claude/progress/ctx-foo.txt"
-OUT1=$(HOME="$TMPHOME" ./ctx-gate-on-prompt-submit.sh <<< '{"session_id":"foo","prompt":"hi","hook_event_name":"UserPromptSubmit"}' 2>/dev/null)
-printf '71\n' > "$TMPHOME/.claude/progress/ctx-foo.txt"
-OUT2=$(HOME="$TMPHOME" ./ctx-gate-on-prompt-submit.sh <<< '{"session_id":"foo","prompt":"hi","hook_event_name":"UserPromptSubmit"}' 2>/dev/null)
-if printf '%s' "$OUT1" | jq -e '.hookSpecificOutput.additionalContext | contains("IMPORTANT zone")' >/dev/null 2>&1 \
-   && printf '%s' "$OUT2" | jq -e '.hookSpecificOutput.additionalContext | contains("IMPORTANT zone")' >/dev/null 2>&1; then
-  pass "3c-11: bucket-fire-on-transition (IMPORTANT) — both 66 (bucket 13) and 71 (bucket 14) emit IMPORTANT"
-else
-  fail "3c-11: bucket-fire-on-transition (IMPORTANT)" "OUT1='$OUT1' OUT2='$OUT2'"
-fi
-rm -rf "$TMPHOME"
-
-# 3c-12 (FORCE-bypass-bucket): three invocations at same bucket (80, 80, 82 — all bucket 16) all
-# fire FORCE; marker file does NOT exist after (proves FORCE took early-exit, never touched marker).
-TMPHOME=$(mktemp -d)
-mkdir -p "$TMPHOME/.claude/progress" && chmod 700 "$TMPHOME/.claude/progress"
-printf '80\n' > "$TMPHOME/.claude/progress/ctx-foo.txt"
-OUT1=$(HOME="$TMPHOME" ./ctx-gate-on-prompt-submit.sh <<< '{"session_id":"foo","prompt":"hi","hook_event_name":"UserPromptSubmit"}' 2>/dev/null)
-OUT2=$(HOME="$TMPHOME" ./ctx-gate-on-prompt-submit.sh <<< '{"session_id":"foo","prompt":"hi","hook_event_name":"UserPromptSubmit"}' 2>/dev/null)
-printf '82\n' > "$TMPHOME/.claude/progress/ctx-foo.txt"
-OUT3=$(HOME="$TMPHOME" ./ctx-gate-on-prompt-submit.sh <<< '{"session_id":"foo","prompt":"hi","hook_event_name":"UserPromptSubmit"}' 2>/dev/null)
-F1=$(printf '%s' "$OUT1" | jq -e '.hookSpecificOutput.additionalContext | contains("WRAP-UP")' >/dev/null 2>&1 && echo 1 || echo 0)
-F2=$(printf '%s' "$OUT2" | jq -e '.hookSpecificOutput.additionalContext | contains("WRAP-UP")' >/dev/null 2>&1 && echo 1 || echo 0)
-F3=$(printf '%s' "$OUT3" | jq -e '.hookSpecificOutput.additionalContext | contains("WRAP-UP")' >/dev/null 2>&1 && echo 1 || echo 0)
-MARKER_EXISTS=$([ -e "$TMPHOME/.claude/progress/.ctx-zone-bucket-foo" ] && echo 1 || echo 0)
-if [ "$F1" = "1" ] && [ "$F2" = "1" ] && [ "$F3" = "1" ] && [ "$MARKER_EXISTS" = "0" ]; then
-  pass "3c-12: FORCE-bypass-bucket — 3 same-bucket invocations all FORCE; marker untouched"
-else
-  fail "3c-12: FORCE-bypass-bucket" "F1=$F1 F2=$F2 F3=$F3 marker_exists=$MARKER_EXISTS"
-fi
-rm -rf "$TMPHOME"
-
-# 3c-13 (bucket-reset-after-silent-exit): ctx=70 → IMPORTANT (writes bucket=14); ctx=35 → silent
-# (silent-zone exit at line 82-84 BEFORE bucket-write at line 91+ — marker stays at 14); ctx=41 →
-# SOFT (BUCKET=8 != LAST=14 → fires). The intermediate marker assertion is the load-bearing part.
-TMPHOME=$(mktemp -d)
-mkdir -p "$TMPHOME/.claude/progress" && chmod 700 "$TMPHOME/.claude/progress"
-BUCKET_FILE="$TMPHOME/.claude/progress/.ctx-zone-bucket-foo"
-printf '70\n' > "$TMPHOME/.claude/progress/ctx-foo.txt"
-OUT1=$(HOME="$TMPHOME" ./ctx-gate-on-prompt-submit.sh <<< '{"session_id":"foo","prompt":"hi","hook_event_name":"UserPromptSubmit"}' 2>/dev/null)
-MARKER_AFTER1=$(tr -cd '0-9' < "$BUCKET_FILE" 2>/dev/null | head -c 4)
-printf '35\n' > "$TMPHOME/.claude/progress/ctx-foo.txt"
-OUT2=$(HOME="$TMPHOME" ./ctx-gate-on-prompt-submit.sh <<< '{"session_id":"foo","prompt":"hi","hook_event_name":"UserPromptSubmit"}' 2>/dev/null)
-MARKER_AFTER2=$(tr -cd '0-9' < "$BUCKET_FILE" 2>/dev/null | head -c 4)
-printf '41\n' > "$TMPHOME/.claude/progress/ctx-foo.txt"
-OUT3=$(HOME="$TMPHOME" ./ctx-gate-on-prompt-submit.sh <<< '{"session_id":"foo","prompt":"hi","hook_event_name":"UserPromptSubmit"}' 2>/dev/null)
-F1=$(printf '%s' "$OUT1" | jq -e '.hookSpecificOutput.additionalContext | contains("IMPORTANT zone")' >/dev/null 2>&1 && echo 1 || echo 0)
-F3=$(printf '%s' "$OUT3" | jq -e '.hookSpecificOutput.additionalContext | contains("soft-zone")' >/dev/null 2>&1 && echo 1 || echo 0)
-if [ "$F1" = "1" ] && [ "$MARKER_AFTER1" = "14" ] && [ -z "$OUT2" ] && [ "$MARKER_AFTER2" = "14" ] && [ "$F3" = "1" ]; then
-  pass "3c-13: bucket-reset-after-silent-exit — silent exit leaves marker stale; lower bucket re-fires"
-else
-  fail "3c-13: bucket-reset" "F1=$F1 marker1=$MARKER_AFTER1 OUT2='$OUT2' marker2=$MARKER_AFTER2 F3=$F3"
-fi
-rm -rf "$TMPHOME"
+echo ""
+echo "== §SL statusline percent is of the FULL window =="
+SL="$_SELFDIR/../statusline.sh"
+sl_run() {  # <context_window json> -> sidecar value (call ctx_new first: $() is a subshell)
+  mkdir -p "$TMPHOME/.claude"; printf '{}' > "$TMPHOME/.claude/ratelimit.json"
+  HOME="$TMPHOME" bash "$SL" <<< '{"session_id":"foo","context_window":'"$1"'}' > "$TMPHOME/out" 2>/dev/null
+  cat "$TMPHOME/.claude/progress/ctx-foo.txt" 2>/dev/null
+}
+ctx_new; expect "SL1: 400k auto-compact window (used 78) on a 1M model → 31" "31" \
+  "$(sl_run '{"used_percentage":78,"total_input_tokens":313000,"context_window_size":1000000}')"; rm -rf "$TMPHOME"
+ctx_new; expect "SL2: no token total → used_percentage" "78" "$(sl_run '{"used_percentage":78,"context_window_size":1000000}')"; rm -rf "$TMPHOME"
+ctx_new; expect "SL3: zero token total → used_percentage" "7" "$(sl_run '{"used_percentage":7,"total_input_tokens":0,"context_window_size":1000000}')"; rm -rf "$TMPHOME"
+for CASE in 39:32 40:33 49:33 50:31; do
+  ctx_new; GOT=$(sl_run '{"total_input_tokens":'"${CASE%:*}"'0,"context_window_size":1000}')
+  ESC=$(head -1 "$TMPHOME/out" | LC_ALL=C sed -n 's/^.\[0;\(3[123]\)m.*/\1/p')
+  expect "SL4: ctx=${CASE%:*} colour ${CASE#*:}" "${CASE%:*} ${CASE#*:}" "$GOT $ESC"
+  rm -rf "$TMPHOME"
+done
 
 # ---------------------------------------------------------------------------
 # §3d — stale-broker invalidation at compact boundary (post-compact-primer.sh)
 # Bug (2026-05-28): /compact preserves session_id, so the ctx-<sid>.txt sidecar holds the
 # PRE-compaction % until the statusline re-renders. The first post-compact UserPromptSubmit reads
-# that stale-high value → false IMPORTANT/FORCE nudge → premature /pre-compact. The primer now
+# that stale-high value → false limit nudge → premature /pre-compact. The primer now
 # deletes the sidecar on source=compact|clear so the reader fails open (silent) until a fresh write.
 # ---------------------------------------------------------------------------
 echo ""
@@ -972,35 +903,19 @@ mkdir -p "$TMPHOME/.claude/progress" && chmod 700 "$TMPHOME/.claude/progress"
 printf '91\n' > "$TMPHOME/.claude/progress/ctx-fakesid.txt"
 ARM_PATH="$TMPHOME/.claude/progress/auto-compact-fakesid.json"
 
-# Step 1: UserPromptSubmit at 91% → expect FORCE advisory (>=75 per 2026-05-28 tuning)
+# Step 1: UserPromptSubmit at 91% → limit nudge
 OUT=$(HOME="$TMPHOME" ./ctx-gate-on-prompt-submit.sh <<< '{"session_id":"fakesid","prompt":"do thing","cwd":"/tmp","hook_event_name":"UserPromptSubmit"}' 2>/dev/null)
-if printf '%s' "$OUT" | jq -e '.hookSpecificOutput.additionalContext | contains("WRAP-UP")' >/dev/null 2>&1; then
-  pass "§2.5 step 1: submit hook injects FORCE advisory at 91%"
-else
-  fail "§2.5 step 1: submit hook FORCE advisory" "submit hook didn't inject FORCE advisory, got: $OUT"
-fi
+expect "§2.5 step 1: submit hook injects the limit nudge at 91%" limit "$(kind "$OUT")"
 
 # Step 4: Simulate /pre-compact arming the sentinel (schema v3 with nonce)
 printf '{"schema_version":3,"target_tty":"/dev/ttys001","originating_command":"pre-compact","cwd":"/tmp","marker_nonce":"test-nonce-1"}\n' > "$ARM_PATH"
 
-# Step 6: UserPromptSubmit at 65% after sentinel armed → IMPORTANT suppressed by sentinel-fresh skip
-# (Under 2026-05-28 tuning ctx=65 is IMPORTANT; sentinel-fresh suppresses both SOFT and IMPORTANT.)
-printf '65\n' > "$TMPHOME/.claude/progress/ctx-fakesid.txt"
-OUT=$(HOME="$TMPHOME" ./ctx-gate-on-prompt-submit.sh <<< '{"session_id":"fakesid","prompt":"do thing","hook_event_name":"UserPromptSubmit"}' 2>/dev/null)
-if [ -z "$OUT" ]; then
-  pass "§2.5 step 6: submit hook silent for IMPORTANT after sentinel armed (sentinel-fresh skip)"
-else
-  fail "§2.5 step 6: submit hook silence post-sentinel (IMPORTANT)" "submit hook should not advise IMPORTANT after sentinel armed, got: $OUT"
-fi
-
-# Step 6b: UserPromptSubmit at 91% after sentinel armed → FORCE still fires
-printf '91\n' > "$TMPHOME/.claude/progress/ctx-fakesid.txt"
-OUT=$(HOME="$TMPHOME" ./ctx-gate-on-prompt-submit.sh <<< '{"session_id":"fakesid","prompt":"do thing","hook_event_name":"UserPromptSubmit"}' 2>/dev/null)
-if printf '%s' "$OUT" | jq -e '.hookSpecificOutput.additionalContext | contains("WRAP-UP")' >/dev/null 2>&1; then
-  pass "§2.5 step 6b: submit hook FORCE still fires at 91% even with fresh sentinel"
-else
-  fail "§2.5 step 6b: FORCE overrides sentinel-fresh skip" "FORCE should fire even with sentinel armed, got: $OUT"
-fi
+# Step 6: UserPromptSubmit after the sentinel is armed → silent at any percent
+for P in 45 91; do
+  printf '%s\n' "$P" > "$TMPHOME/.claude/progress/ctx-fakesid.txt"
+  OUT=$(HOME="$TMPHOME" ./ctx-gate-on-prompt-submit.sh <<< '{"session_id":"fakesid","prompt":"do thing","hook_event_name":"UserPromptSubmit"}' 2>/dev/null)
+  expect "§2.5 step 6: submit hook silent at $P% with a fresh sentinel" "" "$OUT"
+done
 
 # Step 7: PreCompact trigger=auto, ctx=68 (BLOCK zone: PCT < RELEASE=90%), no sentinel → should block
 rm -f "$ARM_PATH"

@@ -38,8 +38,15 @@ if [ -z "$CTX_SIZE" ] || [ "$CTX_SIZE" = "0" ]; then
   esac
 fi
 
-# Try pre-calculated percentage first, then fall back to transcript counting
-if [ -n "$CTX_USED_PCT" ] && [ "$CTX_USED_PCT" != "null" ]; then
+# used_percentage is measured against the auto-compact window (400k by default on some models), so
+# prefer the full-window figure; then used_percentage, then transcript counting.
+CTX_FULL_PCT=$(jq_get '.context_window
+  | if (.total_input_tokens | type) == "number" and .total_input_tokens > 0
+       and (.context_window_size | type) == "number" and .context_window_size > 0
+    then .total_input_tokens * 100 / .context_window_size else empty end')
+if [ -n "$CTX_FULL_PCT" ]; then
+  CTX_PCT=$(printf '%.0f' "$CTX_FULL_PCT" 2>/dev/null || echo "")
+elif [ -n "$CTX_USED_PCT" ] && [ "$CTX_USED_PCT" != "null" ]; then
   CTX_PCT=$(printf '%.0f' "$CTX_USED_PCT" 2>/dev/null || echo "")
 else
   CTX_PCT=""
@@ -66,11 +73,16 @@ else
   fi
 fi
 
-# Format context field with color
+# Format context field with color. ~/.claude/statusline.sh is a symlink into the dotfiles checkout.
+_SELF="${BASH_SOURCE[0]}"
+[ -L "$_SELF" ] && _SELF=$(readlink "$_SELF")
+# shellcheck source=hooks/lib/ctx-gate-config.sh
+[ -f "${_SELF%/*}/hooks/lib/ctx-gate-config.sh" ] && . "${_SELF%/*}/hooks/lib/ctx-gate-config.sh"
+
 if [ -n "$CTX_PCT" ]; then
-  if [ "$CTX_PCT" -gt 80 ] 2>/dev/null; then
+  if [ "$CTX_PCT" -ge "${CTX_LIMIT_PCT:-101}" ] 2>/dev/null; then
     CTX_FIELD="${RED}${BOLD}ctx ${CTX_PCT}%${RESET}"
-  elif [ "$CTX_PCT" -gt 60 ] 2>/dev/null; then
+  elif [ "$CTX_PCT" -ge "${CTX_AIM_PCT:-101}" ] 2>/dev/null; then
     CTX_FIELD="${YELLOW}ctx ${CTX_PCT}%${RESET}"
   else
     CTX_FIELD="${GREEN}ctx ${CTX_PCT}%${RESET}"

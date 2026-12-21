@@ -32,9 +32,8 @@ fi
 echo
 
 echo "=== Thresholds (ctx-gate-config + handoff-config) ==="
-echo "CTX_SOFT_PCT=${CTX_SOFT_PCT:-unset}"
-echo "CTX_IMPORTANT_PCT=${CTX_IMPORTANT_PCT:-unset}"
-echo "CTX_FORCE_PCT=${CTX_FORCE_PCT:-unset}"
+echo "CTX_AIM_PCT=${CTX_AIM_PCT:-unset}"
+echo "CTX_LIMIT_PCT=${CTX_LIMIT_PCT:-unset}"
 echo "HANDOFF_STALE_SECS=${HANDOFF_STALE_SECS:-unset}"
 CUTOFF_EPOCH="${HANDOFF_LEGACY_CUTOFF_EPOCH:-0}"
 CUTOFF_DATE=$(date -u -r "$CUTOFF_EPOCH" +'%Y-%m-%d %H:%M UTC' 2>/dev/null || echo "date-failed")

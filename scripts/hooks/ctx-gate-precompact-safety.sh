@@ -14,7 +14,7 @@
 # Trade-off: blocking native auto-compact below HANDOFF_AUTOCOMPACT_BYPASS_PCT (90%) leaves
 # the session at that level. But the alternative — letting native run with no handoff
 # — is exactly what the user said is unacceptable. Blocking gives the model one more
-# chance to invoke /pre-compact via the next-turn UserPromptSubmit FORCE nudge.
+# chance to invoke /pre-compact via the context-limit nudge (ctx-gate-mid-turn / on-prompt-submit).
 #
 # Only fires when trigger is "auto" — manual /compact (user explicit) is NEVER blocked.
 # Fail-open on any error (exits 0, no block output) so a buggy gate never bricks the session.
@@ -79,8 +79,7 @@ fi
 # Do NOT block unconditionally — at extreme contexts, blocking native compact leaves a
 # worst-of-both state. Decision matrix:
 #   - PCT below HANDOFF_AUTOCOMPACT_BYPASS_PCT (90%): BLOCK native compact, advise /pre-compact.
-#     The model still has plenty of context to run /pre-compact via the UserPromptSubmit
-#     FORCE nudge which fires at 75% (2026-05-28 tuning — lowered from 85% for code-quality-first).
+#     The model still has context to run /pre-compact; the limit nudge tells it to.
 #   - PCT >= HANDOFF_AUTOCOMPACT_BYPASS_PCT (90%+): RELEASE — let native auto-compact happen
 #     as a degraded fallback. Yes, the handoff is lost, but this is preferable to a bricked
 #     session that cannot make any forward progress.

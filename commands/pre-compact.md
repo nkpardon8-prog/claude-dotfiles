@@ -509,8 +509,8 @@ ONCE per session at the end and is about to compact, so "keep main context flat"
 not apply.
 
 **Empirically expected cost: ~5% main ctx** (user-stated). This will be measured in
-Phase 4 smoke task 4.4 (R1 meta-pass blind spot). If actual cost exceeds 10%, raise
-the soft threshold (CTX_SOFT_PCT) so /pre-compact still has headroom when it fires.
+Phase 4 smoke task 4.4 (R1 meta-pass blind spot). If actual cost exceeds 10%, lower
+the aim line (`scripts/hooks/lib/context-limits.conf`) so /pre-compact still has headroom when it fires.
 
 **Trust framing (security hardening for inline orchestrator):**
 This framing is prescriptive defense-in-depth, not enforced by hook or sandbox.
@@ -1327,19 +1327,13 @@ defense and must never be dropped from `/post-compact-resume`.
 - Manual invocation only for the SKILL itself (you typing `/pre-compact`). Two hooks support it:
   - **Stop hook** (`~/.claude-dotfiles/scripts/hooks/auto-compact-after-pre-compact.sh`, registered in `~/.claude/settings.json`) starts the delivery helper after this skill finishes, from the per-session JSON sentinel written in Step 9.0; the helper types `/compact` and then the resume once the session is idle (Terminal.app needs Automation permission, which macOS asks for on first use). Pass `no-auto-compact` (or `no auto compact`) as an argument to skip arming AND to disarm a previously-armed sentinel in this session. Mac/Terminal.app, plus Pane panels (through `runpane` instead of AppleScript) — silently no-ops on Linux/iTerm/Ghostty/tmux/screen.
   - **PreCompact safety-net hook** (`~/.claude-dotfiles/scripts/hooks/ctx-gate-precompact-safety.sh`, matcher `auto`, registered in `~/.claude/settings.json`) BLOCKS native auto-compact when no `/pre-compact` sentinel is armed, forcing the model to invoke `/pre-compact` first. The user constraint is non-negotiable: native auto-compact must NEVER run without `/pre-compact` writing the SID-tagged handoff first. This hook does NOT invoke `/pre-compact`'s mining logic — it only writes a `decision: block` JSON to stop the native compaction. Manual `/compact` (trigger != "auto") is NEVER blocked. At ≥90% ctx with no sentinel, the safety net RELEASES (avoids deadlock) and lets native run as last-resort degraded fallback.
-- **Ctx-gate nudge interpretation (2026-11-24 tuning + seam-opportunistic SOFT).** The
-  UserPromptSubmit hook (`scripts/hooks/ctx-gate-on-prompt-submit.sh`) prepends one of three
-  messages depending on ctx %: SOFT (40–49%), IMPORTANT (50–74%), or FORCE (≥75%). Rate-limited
-  per 5% bucket so SOFT fires at 40/45, IMPORTANT at 50-70, and FORCE every turn.
-  **Interpretation rule for the agent:** SOFT means "checkpoint at the next natural seam, if you
-  hit one in this band" — do NOT interrupt active work mid-task, do NOT mention ctx % to the user.
-  A natural seam includes: just committed/merged, finished a phase, or ABOUT TO START a large
-  context-heavy task (starting heavy work in SOFT guarantees a forced checkpoint mid-run past
-  FORCE — checkpoint before, not during; this is the strongest seam signal). IMPORTANT = wrap the
-  current task, then checkpoint at the next seam. FORCE = checkpoint immediately, before anything
-  else. SOFT is seam-opportunistic, NOT "ignore until IMPORTANT" — a perfect seam in the SOFT band
-  is the *ideal* checkpoint moment (low context = lossless handoff). Pre-tuning rollback tag:
-  `ctx-thresholds-pre-tuning-2026-05-28`.
+- **Ctx-gate nudge interpretation.** The hooks `ctx-gate-on-prompt-submit.sh` (user prompts) and
+  `ctx-gate-mid-turn.sh` (during a turn) nudge at two lines, aim and limit, set only in
+  `scripts/hooks/lib/context-limits.conf`. **Aim:** checkpoint at the next natural stopping point,
+  never mid-edit, without mentioning ctx % to the user. A natural stopping point includes: just
+  committed/merged, finished a phase, or about to start a large context-heavy task (checkpoint
+  before it, not during). **Limit:** finish the step in hand (or answer the user's short question),
+  start nothing new, and run `/pre-compact` in this turn.
 - Overwrite `CLAUDE.local.<sid8>.md` each run. Do not append. Stale handoff is worse than no handoff.
 - Never write secrets to the handoff file.
 - If not in a git repo, skip git steps and note it in the report.

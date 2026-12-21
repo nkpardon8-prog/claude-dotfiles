@@ -2,6 +2,18 @@
 
 All notable changes to this Claude Code dotfiles repo. Most recent first.
 
+## 2026-12-21 - context limits: two numbers in one file, told mid-turn, measured on the full window
+
+- `scripts/hooks/lib/context-limits.conf` holds `CTX_AIM_PCT` and `CTX_LIMIT_PCT`, the only place to change
+  them. It replaces the SOFT/IMPORTANT/FORCE tiers (40/50/75) and their `CTX_*_PCT` names.
+- New `ctx-gate-mid-turn.sh` (PostToolUse, no matcher) nudges during long turns; before, only a user prompt
+  did. Both hooks share `lib/ctx-gate-nudge.sh`. The limit nudge no longer tells the agent to ignore the
+  user's prompt, and a fresh auto-compact sentinel now silences it too.
+- The statusline computes the percent from `total_input_tokens / context_window_size`; `used_percentage` is
+  measured against the auto-compact window, so 40% could mean 160k. It turns yellow at aim, red at limit.
+- `line-ensure-settings.py` adds the PostToolUse hook and, once per Mac (`connectors-off-2026-12-21`),
+  blocks the Gmail and Claude Docs connectors.
+
 ## 2026-12-19 - auto-compact: one delivery engine, so Terminal windows get one /compact, not three
 
 - Bug: in Terminal.app the Stop hook typed `/compact` and the resume itself, kept the sentinel, and typed

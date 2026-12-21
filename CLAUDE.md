@@ -97,9 +97,9 @@ net, never piecemeal across unrelated work. Surface the timing call.
 
 ## Context, compaction and /mission
 - Main windows: the statusline writes your live context-used % to `~/.claude/progress/ctx-<sid>.txt` (`<sid>` = the
-  basename of this session's transcript `.jsonl`). Checkpoint with `/pre-compact` around 400-450k
-  tokens (40-45% of a 1M window), at a natural stopping point, never mid-edit; the forced line stays
-  at 75%.
+  basename of this session's transcript `.jsonl`). Aim to checkpoint with `/pre-compact` at the aim line
+  and have it done by the limit line, at a natural stopping point, never mid-edit; both numbers live in
+  `scripts/hooks/lib/context-limits.conf` (currently 40 and 50% of the full window).
 - Main windows: any handoff or state dump before compaction goes through `/pre-compact`, never a
   freeform document. A subagent never runs `/pre-compact`.
 - `implementer` workers compact on their own near 270k tokens and keep their own note file in
