@@ -13,8 +13,8 @@ ROOT="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=lib/ctx-gate-nudge.sh
 . "$ROOT/lib/ctx-gate-nudge.sh" || exit 0
 
-INPUT=$(cat)  # whole document: a truncated one cannot be parsed for the session id
-SID=$(printf '%s' "$INPUT" | jq -r '.session_id // empty' 2>/dev/null | tr -cd 'A-Za-z0-9_-' | head -c 128)
+# jq reads stdin whole: a truncated document cannot be parsed for the session id
+SID=$(jq -r '.session_id // empty' 2>/dev/null | tr -cd 'A-Za-z0-9_-' | head -c 128)
 [ -z "$SID" ] && exit 0  # fail-open
 
 ctx_gate_nudge "$SID" submit

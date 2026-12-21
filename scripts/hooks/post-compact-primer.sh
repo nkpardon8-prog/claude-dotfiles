@@ -90,13 +90,15 @@ handoff_log "session_started sid=${SID:-unknown} source=${SOURCE:-unknown}"
 # the budget free. Invalidate the sidecar here so the reader fails open (silent) until a fresh value is
 # written. Only compact|clear — the two sources where context drops sharply while the sidecar persists;
 # resume/startup keep their sidecar (it reflects real current context, or the SID is new so no stale file).
+# The nudge markers go with it: they describe the context that was just dropped.
 # Placed BEFORE the chain-banner and CWD-validation early-exits (lines 50+/115+) so invalidation is
 # unconditional. Staleness here is SEMANTIC not temporal — a fast compact yields a young-but-stale
 # sidecar an mtime check would miss — so deletion (age-independent) is the correct mechanism, not mtime.
 if [ -n "${SID:-}" ]; then
   case "${SOURCE:-}" in
     compact|clear)
-      rm -f "$HOME/.claude/progress/ctx-${SID}.txt" 2>/dev/null || true
+      rm -f "$HOME/.claude/progress/ctx-${SID}.txt" "$HOME/.claude/progress/.ctx-zone-bucket-${SID}" \
+        "$HOME/.claude/progress/.ctx-zone-bucket-${SID}.limit" 2>/dev/null || true
       handoff_log "ctx_broker_invalidated sid=${SID} source=${SOURCE}"
       ;;
   esac

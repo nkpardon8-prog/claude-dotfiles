@@ -21,7 +21,7 @@ Set it with `/line` (see `commands/line.md`); rendered by `scripts/statusline.sh
 
 | Field | Source | Notes |
 |---|---|---|
-| `ctx N%` | Token count from current transcript ÷ context window size | Green ≤60%, yellow ≤80%, red >80% |
+| `ctx N%` | Input tokens ÷ full context window size | Green below the aim line, yellow from it, red from the limit line (`scripts/hooks/lib/context-limits.conf`) |
 | `Xh Ym left` | `anthropic-ratelimit-unified-5h-reset` header | Cyan; red <30 min; green if `rate_limited` status |
 | `N% sess` | `1 - anthropic-ratelimit-unified-5h-utilization` | Green / yellow >75% / red >90% |
 | `N% wk` | `1 - anthropic-ratelimit-unified-7d-utilization` | Same thresholds |

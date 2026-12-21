@@ -171,6 +171,18 @@ expect "MT8: kill switch" "0:" "$RC:$OUT"
 rm -rf "$TMPHOME"
 
 echo ""
+# MT9 — a real compaction clears the nudge markers with the sidecar; a worker compaction does not
+for CASE in 'main||limit' 'worker|,"agent_id":"a1"|silent'; do
+  IFS='|' read -r WHO EXTRA WANT <<< "$CASE"
+  ctx_new; ctx_at 65; run_mid >/dev/null
+  ctx_at 45; run_prompt >/dev/null; ctx_at 65; run_mid >/dev/null   # both marker files now exist
+  HOME="$TMPHOME" ./post-compact-primer.sh <<< '{"session_id":"foo","source":"compact","cwd":"'"$TMPHOME"'","hook_event_name":"SessionStart"'"$EXTRA"'}' >/dev/null 2>&1
+  LEFT=$(ls -A "$TMPHOME/.claude/progress" | grep -c '^\.ctx-zone-bucket-foo')
+  ctx_at 55; O=$(run_mid)
+  expect "MT9: $WHO compaction, then mid-turn at 55" "$WANT $([ "$WHO" = main ] && echo 0 || echo 2)" "$(kind "$O") $LEFT"
+  rm -rf "$TMPHOME"
+done
+
 echo "== §CL context-limits.conf =="
 
 # A private copy of the hooks, so the conf can be rewritten.
