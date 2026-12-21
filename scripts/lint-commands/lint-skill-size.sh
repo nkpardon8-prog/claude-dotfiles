@@ -5,9 +5,11 @@
 # characters - chars, not bytes).
 #
 # Rules (FAIL = exit 1):
-#   commands/post-compact-resume.md        total chars <= 20000 (must fit whole)
+#   commands/pre-compact.md                short starters: under 2000 chars, pass $ARGUMENTS on, no
+#   commands/post-compact-resume.md        positional $N, name command-steps/<same>.md, whose last
+#                                          line is <!-- END-OF-COMMAND-STEPS <name> -->
 #   commands/mission.md                    '<!-- CONTRACT-CORE-END -->' marker
-#   commands/pre-compact.md                present at char index <= 19500
+#                                          present at char index <= 19500
 #   commands/codex-review.md
 #   commands/implement.md
 #   mission playbook + reference files     whole-file byte caps (mission rework, 2026-11-11):
@@ -95,6 +97,9 @@ if [ "$MODE" = "--all" ]; then
     for _g in post-compact-resume.md mission.md pre-compact.md codex-review.md implement.md; do
         [ -f "$ROOT/commands/$_g" ] || _missing="$_missing commands/$_g"
     done
+    for _g in pre-compact.md post-compact-resume.md; do
+        [ -f "$ROOT/command-steps/$_g" ] || _missing="$_missing command-steps/$_g"
+    done
     for _g in wake.md reference.md planted-bugs.md; do
         [ -f "$ROOT/docs/mission/$_g" ] || _missing="$_missing docs/mission/$_g"
     done
@@ -177,22 +182,36 @@ staged_has() {
     git -C "$GITROOT" diff --cached --name-only 2>/dev/null | grep -qxF -- "$1"
 }
 
-# Rule 1: post-compact-resume must fit the ceiling whole
-F="commands/post-compact-resume.md"
-if staged_has "$F"; then
-    cf="$(resolve_content "$F")"
-    if [ -n "$cf" ]; then
-        n=$(chars_of "$cf")
-        case "$n" in ''|*[!0-9-]*) n=-1 ;; esac      # non-numeric == unmeasurable
-        if [ "$n" -lt 0 ]; then
-            echo "lint-skill-size: FAIL $F could not be measured (unreadable or undecodable). Refusing to pass a file the lint could not read." >&2
-            fail=1
-        elif [ "$n" -gt 20000 ]; then
-            echo "lint-skill-size: FAIL $F is $n chars (> 20000). Its body is re-injected head-truncated at 20,000 chars after every compaction - it must fit whole." >&2
-            fail=1
-        fi
+# Rule 1: every command used in a session is re-injected after each compaction, so these two are
+# short starters that send the reader to command-steps/ (not re-injected, and not itself a command).
+# A starter that grows, loses its pointer, or points at a cut-off file fails silently at run time.
+for name in pre-compact post-compact-resume; do
+    F="commands/$name.md"; S="command-steps/$name.md"
+    staged_has "$F" || staged_has "$S" || continue
+    cf="$(resolve_content "$F")"; sf="$(resolve_content "$S")"
+    if [ -z "$cf" ] || [ -z "$sf" ]; then
+        echo "lint-skill-size: FAIL $F or $S is missing (the starter needs both)." >&2; fail=1; continue
     fi
-fi
+    n=$(chars_of "$cf")
+    case "$n" in ''|*[!0-9-]*) n=-1 ;; esac      # non-numeric == unmeasurable
+    if [ "$n" -lt 0 ]; then
+        echo "lint-skill-size: FAIL $F could not be measured (unreadable or undecodable). Refusing to pass a file the lint could not read." >&2
+        fail=1; continue
+    fi
+    if [ "$n" -ge 2000 ]; then
+        echo "lint-skill-size: FAIL $F is $n chars (starter limit 2000). Put the text in $S." >&2; fail=1
+    fi
+    for lit in '$ARGUMENTS' "\$HOME/.claude-dotfiles/$S" "<!-- END-OF-COMMAND-STEPS $name -->"; do
+        grep -qF -- "$lit" "$cf" || { echo "lint-skill-size: FAIL $F lacks: $lit" >&2; fail=1; }
+    done
+    # Claude Code replaces $0, $1, ... in a command body with argument words.
+    if grep -qE '\$[0-9]' "$cf"; then
+        echo "lint-skill-size: FAIL $F has a positional \$N, which Claude Code would overwrite." >&2; fail=1
+    fi
+    if [ "$(tail -n 1 "$sf")" != "<!-- END-OF-COMMAND-STEPS $name -->" ]; then
+        echo "lint-skill-size: FAIL the last line of $S is not <!-- END-OF-COMMAND-STEPS $name -->." >&2; fail=1
+    fi
+done
 
 # Rule 2: contract-core marker position for the large skills. codex-review.md and
 # implement.md joined 2026-08-02 (parallelizer v1): both now exceed the 20,000-char
@@ -209,7 +228,7 @@ fi
 # that LOSES its marker still FAILS. A purely derived set would silently drop that file out
 # of the guard - the same fail-open shape, one level in.
 _rule2_targets() {
-    printf '%s\n' commands/mission.md commands/pre-compact.md commands/codex-review.md commands/implement.md
+    printf '%s\n' commands/mission.md commands/codex-review.md commands/implement.md
     for _f in "$ROOT"/commands/*.md; do
         [ -f "$_f" ] || continue
         # grep -a: a single NUL byte makes plain grep skip a file SILENTLY, which here would

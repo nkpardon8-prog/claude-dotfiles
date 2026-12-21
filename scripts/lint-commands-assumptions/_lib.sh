@@ -7,6 +7,7 @@
 # throwaway git repo under `mktemp -d` shaped like the dotfiles repo:
 #
 #     <sandbox>/commands/*.md              copies of the live command files
+#     <sandbox>/command-steps/*.md         copies of the live steps files
 #     <sandbox>/scripts/lint-commands/*.sh copies of the live lint scripts
 #
 # and invokes the SANDBOX COPY of the lint. Because the lint now derives ROOT from its own
@@ -68,6 +69,8 @@ lc_setup() {  # lc_setup <case-name>
   FIX="${BASE}/repo"
   mkdir -p "${FIX}/commands" "${FIX}/scripts/lint-commands" || { echo "INFRA: cannot build fixture" >&2; exit 3; }
   cp "${REPO_SRC}/commands/"*.md "${FIX}/commands/" 2>/dev/null || { echo "INFRA: cannot copy commands/*.md" >&2; exit 3; }
+  mkdir -p "${FIX}/command-steps" && cp "${REPO_SRC}/command-steps/"*.md "${FIX}/command-steps/" 2>/dev/null \
+    || { echo "INFRA: cannot copy command-steps/*.md" >&2; exit 3; }
   # The mission playbook's reference files (docs/mission/*.md, mission rework 2026-11-11) are linted too.
   if [ -d "${REPO_SRC}/docs/mission" ]; then
     mkdir -p "${FIX}/docs/mission" && cp "${REPO_SRC}/docs/mission/"*.md "${FIX}/docs/mission/" 2>/dev/null \

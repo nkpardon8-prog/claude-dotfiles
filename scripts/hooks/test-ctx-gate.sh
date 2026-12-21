@@ -1495,7 +1495,7 @@ echo ""
 echo "== §G7 alias-clobber regression (post-D1) =="
 # Verify pre-compact.md NO LONGER writes CLAUDE.local.md (alias).
 # R4 D1 deleted Step 6D step 4 (Copy primary to alias). Assert absence via grep.
-SKILL_FILE="$HOME/.claude-dotfiles/commands/pre-compact.md"
+SKILL_FILE="$_SELFDIR/../../command-steps/pre-compact.md"
 if [ -f "$SKILL_FILE" ]; then
   # The alias clobber code was: cp "$HANDOFF_FILE" "$ALIAS_FILE" or similar.
   # After D1, no cp to CLAUDE.local.md (without sid8 suffix) should remain in Step 6D.

@@ -256,7 +256,7 @@ _write_atomic() {
 }
 
 # _mission_nonce -> stdout a lowercase hex nonce. Ported BYTE-EXACT from
-# commands/pre-compact.md:792-803, with the final failure changed from `exit 1` to `return 1`
+# command-steps/pre-compact.md Step 3.B, with the final failure changed from `exit 1` to `return 1`
 # (this is a sourced lib and must never exit the caller).
 _mission_nonce() {
   NONCE=$(uuidgen 2>/dev/null | tr -d '\n' | tr 'A-F' 'a-f')

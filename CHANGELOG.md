@@ -2,6 +2,16 @@
 
 All notable changes to this Claude Code dotfiles repo. Most recent first.
 
+## 2026-12-21 - /pre-compact and /post-compact-resume are short starters
+
+- Claude Code re-injects every used command after each compaction. Both commands are now short starters;
+  their steps moved to `command-steps/`, which is read with the Read tool and not re-injected.
+- The starters hand over the typed arguments. Bash blocks take them from a quoted heredoc and refuse to run
+  without it. This also ends Claude Code overwriting awk `$0`/`$1` in Step 3.B's ledger recovery with
+  argument words.
+- `lint-skill-size.sh` checks the starters (under 2000 chars, pointer, steps end marker) in place of the
+  20,000-char rules for these two. New `scripts/hooks/test-command-starters.sh`.
+
 ## 2026-12-21 - context limits: two numbers in one file, told mid-turn, measured on the full window
 
 - `scripts/hooks/lib/context-limits.conf` holds `CTX_AIM_PCT` and `CTX_LIMIT_PCT`, the only place to change

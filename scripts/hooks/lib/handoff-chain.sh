@@ -3,7 +3,7 @@
 # overnight-autonomy story.
 #
 # Single authority used by THREE callers:
-#   - commands/pre-compact.md     (writer:  Step 3.B reads/writes manifest, appends ledger)
+#   - command-steps/pre-compact.md     (writer:  Step 3.B reads/writes manifest, appends ledger)
 #   - scripts/hooks/post-compact-primer.sh  (reader: prepends chain banner to SessionStart advisory)
 #   - (future) any consumer that wants to inspect chain state
 #
@@ -31,7 +31,7 @@ readonly _HANDOFF_CHAIN_LOADED=1
 
 # ---------------------------------------------------------------------------
 # Internal: sanitize a sid argument to the platform-safe form (defense-in-depth).
-# Mirrors the sanitization at commands/pre-compact.md Step 3.B and post-compact-primer.sh.
+# Mirrors the sanitization at command-steps/pre-compact.md Step 3.B and post-compact-primer.sh.
 # ---------------------------------------------------------------------------
 _chain_sanitize_sid() {
   printf '%s' "${1:-}" | tr -cd 'A-Za-z0-9_-' | head -c 128
@@ -126,7 +126,7 @@ chain_manifest_read() {
     # a live seq=47 chain into `rc=0 current_seq:1 north_star:"<unrecoverable>"` - and because
     # that came back through the SUCCESS branch, none of the rc=2 machinery fired and the caller
     # cheerfully rewrote the manifest at seq 2. Measured; found by the round-7 adversarial lens.
-    # The identical whole-ledger scan already existed in commands/pre-compact.md's rc=2 path, so
+    # The identical whole-ledger scan already existed in command-steps/pre-compact.md's rc=2 path, so
     # the bug was fixed in the consumer and left in the producer - it belongs HERE, at the source,
     # where every caller gets it.
     # Locked field positions: 1=ts  2=seq=  3=ctx_pct=  4=elapsed=  5=status=  6=next=  7=files=  8=commits=  9=north_star_first_120=

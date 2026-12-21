@@ -66,15 +66,26 @@ mk "$ROOT/docs/mission/wake.md"         5000 0 0
 mk "$ROOT/docs/mission/reference.md"    5000 0 0
 mk "$ROOT/docs/mission/planted-bugs.md" 1000 0 0
 
-# Fixture 1: post-compact-resume over the ceiling -> FAIL
-mk "$ROOT/commands/post-compact-resume.md" 20500 0 0
+# mk_starter <name> [pad-chars] - a valid starter + steps file pair, the starter padded on request.
+mkdir -p "$ROOT/command-steps"
+mk_starter() {
+    python3 -c "
+import sys
+root,name,pad=sys.argv[1],sys.argv[2],int(sys.argv[3])
+end='<!-- END-OF-COMMAND-STEPS %s -->' % name
+open(root+'/commands/%s.md' % name,'w').write('\$ARGUMENTS\n\$HOME/.claude-dotfiles/command-steps/%s.md\n%s\n' % (name,end)+'y'*pad)
+open(root+'/command-steps/%s.md' % name,'w').write('steps\n'+end+'\n')
+" "$ROOT" "$1" "${2:-0}"; }
+
+# Fixture 1: an over-long starter -> FAIL
+mk_starter post-compact-resume 2000
 mk "$ROOT/commands/mission.md" 30000 1 1000
-mk "$ROOT/commands/pre-compact.md" 30000 1 1000
+mk_starter pre-compact
 rc=$(HOME="$FAKE_HOME" bash "$LINT_COPY" --all >/dev/null 2>&1; echo $?)
-check "oversize post-compact-resume fails" 1 "$rc"
+check "oversize starter fails" 1 "$rc"
 
 # Fixture 2: everything within limits -> PASS
-mk "$ROOT/commands/post-compact-resume.md" 19000 0 0
+mk_starter post-compact-resume
 rc=$(HOME="$FAKE_HOME" bash "$LINT_COPY" --all >/dev/null 2>&1; echo $?)
 check "all-good passes" 0 "$rc"
 
@@ -89,7 +100,7 @@ rc=$(HOME="$FAKE_HOME" bash "$LINT_COPY" --all >/dev/null 2>&1; echo $?)
 check "missing marker fails" 1 "$rc"
 
 # Fixture 5: --staged mode ignores unstaged violations (empty staged set)
-mk "$ROOT/commands/post-compact-resume.md" 25000 0 0
+mk_starter post-compact-resume 5000
 mk "$ROOT/commands/mission.md" 30000 1 1000
 git -C "$ROOT" init -q 2>/dev/null
 # --staged is run WITH CWD INSIDE THE FIXTURE REPO. The lint reads the index via GITROOT
@@ -103,9 +114,9 @@ rc=$(cd "$ROOT" && HOME="$FAKE_HOME" bash "$LINT_COPY" --staged >/dev/null 2>&1;
 check "staged mode with nothing staged passes" 0 "$rc"
 
 # Fixture 6: --staged mode catches a staged violation
-git -C "$ROOT" add commands/post-compact-resume.md 2>/dev/null
-rc=$(cd "$ROOT" && HOME="$FAKE_HOME" bash "$LINT_COPY" --staged >/dev/null 2>&1; echo $?)
-check "staged oversize fails" 1 "$rc"
+git -C "$ROOT" add commands/post-compact-resume.md command-steps/post-compact-resume.md 2>/dev/null
+_sout=$(cd "$ROOT" && HOME="$FAKE_HOME" bash "$LINT_COPY" --staged 2>&1 >/dev/null); rc=$?
+check "staged oversize fails, for its size" "1:1" "$rc:$(printf '%s\n' "$_sout" | grep -c 'starter limit')"
 
 # Fixture 7 (P4): the lint must FAIL CLOSED when ROOT does not resolve to a command tree.
 # Run from outside its own tree, ROOT lands on an unrelated ancestor with no commands/, the
@@ -138,8 +149,8 @@ check "unknown argument is refused, not silently accepted" 2 "$rc"
 # second time that masking silently produced a vacuous case here; the baseline assertion below
 # is what makes it impossible a third time, because a dirty fixture now fails loudly and
 # immediately rather than quietly propping up the case that follows.
-mk "$ROOT/commands/post-compact-resume.md" 19000 0 0
-for _g in mission pre-compact codex-review implement; do
+mk_starter post-compact-resume; mk_starter pre-compact
+for _g in mission codex-review implement; do
     mk "$ROOT/commands/$_g.md" 5000 1 1000
 done
 _base=$(HOME="$FAKE_HOME" bash "$LINT_COPY" --all >/dev/null 2>&1; echo $?)
@@ -170,7 +181,7 @@ check "--staged does NOT fail for a missing ROOT/commands (guard is --all scoped
 # #101/#102: a PER-FILE measurement failure (unreadable/undecodable) left `n` empty, so
 # `[ "$n" -gt 20000 ]` errored with "integer expression expected" and the lint exited 0.
 # The preflight only covers a MISSING python3, not a file it cannot read.
-mk "$ROOT/commands/post-compact-resume.md" 25000 0 0
+mk_starter post-compact-resume 5000
 mk "$ROOT/commands/mission.md" 30000 1 1000
 chmod 000 "$ROOT/commands/post-compact-resume.md"
 if [ "$(id -u)" -eq 0 ]; then
@@ -199,7 +210,7 @@ else
     #     and passed under every mutation, proving nothing.
     #  2. It asserts the specific stderr MESSAGE, not the rc. rc=1 is reachable by many
     #     routes; only this message means "the marker rule could not measure its file".
-    mk "$ROOT/commands/post-compact-resume.md" 19000 0 0
+    mk_starter post-compact-resume
     chmod 000 "$ROOT/commands/mission.md"
     _mout=$(HOME="$FAKE_HOME" bash "$LINT_COPY" --all 2>&1 >/dev/null)
     _mrc=$(HOME="$FAKE_HOME" bash "$LINT_COPY" --all >/dev/null 2>&1; echo $?)
@@ -217,7 +228,7 @@ fi
 # inside resolve_content, the exit ran in a command substitution's subshell and was swallowed.
 MKBIN="$TMP/mkbin"; mkdir -p "$MKBIN"
 printf '#!/bin/sh\nexit 1\n' > "$MKBIN/mktemp"; chmod +x "$MKBIN/mktemp"
-mk "$ROOT/commands/post-compact-resume.md" 25000 0 0
+mk_starter post-compact-resume 5000
 git -C "$ROOT" add commands/post-compact-resume.md 2>/dev/null
 rc=$(cd "$ROOT" && HOME="$FAKE_HOME" PATH="$MKBIN:$PATH" bash "$LINT_COPY" --staged >/dev/null 2>&1; echo $?)
 check "an unusable staging tempdir fails closed, not 'nothing staged'" 3 "$rc"
@@ -231,8 +242,8 @@ check "an unusable staging tempdir fails closed, not 'nothing staged'" 3 "$rc"
 # Baseline first (same discipline as the renamed-target case): earlier fixtures leave files
 # broken, and without a reset --all exits 1 for an unrelated reason and this case cannot
 # discriminate.
-mk "$ROOT/commands/post-compact-resume.md" 19000 0 0
-for _g in mission pre-compact codex-review implement; do
+mk_starter post-compact-resume; mk_starter pre-compact
+for _g in mission codex-review implement; do
     mk "$ROOT/commands/$_g.md" 5000 1 1000
 done
 rm -f "$ROOT/commands/adopter.md"
@@ -264,8 +275,8 @@ mk "$ROOT/commands/mission.md" 5000 1 1000
 # rationale is deleted rather than moved, and a cap nobody enforces drifts back to 178 KB.
 # Each case asserts the REASON and a non-zero exit, from a CLEAN baseline.
 _reset_mission() {
-    mk "$ROOT/commands/post-compact-resume.md" 19000 0 0
-    for _g in mission pre-compact codex-review implement; do mk "$ROOT/commands/$_g.md" 5000 1 1000; done
+    mk_starter post-compact-resume; mk_starter pre-compact
+    for _g in mission codex-review implement; do mk "$ROOT/commands/$_g.md" 5000 1 1000; done
     mk "$ROOT/docs/mission/wake.md" 5000 0 0
     mk "$ROOT/docs/mission/reference.md" 5000 0 0
     mk "$ROOT/docs/mission/planted-bugs.md" 1000 0 0
@@ -309,6 +320,27 @@ _reset_mission
 rm -f "$ROOT/docs/mission/reference.md"
 _cap_case "a missing mission reference file fails closed" "guarded file(s) absent.*docs/mission/reference\.md"
 _reset_mission
+
+# --- short starters: each way a pair can break, from a clean baseline.
+_starter_case() { # _starter_case <desc> <reason-pattern>
+    local out rc
+    out=$(HOME="$FAKE_HOME" bash "$LINT_COPY" --all 2>&1 >/dev/null); rc=$?
+    check "$1" "reason=1 rc=nonzero" \
+          "reason=$(printf '%s\n' "$out" | grep -c -- "$2" | tr -d ' ') rc=$([ "$rc" -ne 0 ] && echo nonzero || echo zero)"
+    mk_starter pre-compact
+}
+mk_starter pre-compact; printf 'steps cut off\n' > "$ROOT/command-steps/pre-compact.md"
+_starter_case "a truncated steps file fails" "last line of command-steps/pre-compact.md"
+printf '\nawk $1\n' >> "$ROOT/commands/pre-compact.md"
+_starter_case "a positional token in a starter fails" "has a positional"
+printf 'no pointer\n' > "$ROOT/commands/pre-compact.md"
+_starter_case "a starter without the steps path fails" "lacks: \$HOME/.claude-dotfiles/command-steps/pre-compact.md"
+rm -f "$ROOT/command-steps/pre-compact.md"
+_starter_case "a missing steps file fails" "guarded file(s) absent.*command-steps/pre-compact.md"
+git -C "$ROOT" add -A >/dev/null 2>&1; git -C "$ROOT" -c user.email=t@t -c user.name=t commit -qm base
+printf 'steps cut off\n' > "$ROOT/command-steps/pre-compact.md"; git -C "$ROOT" add command-steps/pre-compact.md
+rc=$(cd "$ROOT" && HOME="$FAKE_HOME" bash "$LINT_COPY" --staged >/dev/null 2>&1; echo $?)
+check "--staged catches a broken steps file when only it is staged" 1 "$rc"
 
 echo "test-lint-skill-size: $pass passed, $fail failed"
 exit $([ $fail -eq 0 ] && echo 0 || echo 1)

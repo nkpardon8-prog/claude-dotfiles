@@ -148,6 +148,10 @@ Assumption suites proving these: `scripts/parallel-stats-assumptions/`,
 
 ---
 
+`/pre-compact` and `/post-compact-resume` are short starters: Claude Code re-injects every used
+command after each compaction, so their steps live in `command-steps/<name>.md`, outside `commands/`,
+and are read with the Read tool. Edit the steps there; `lint-skill-size.sh` keeps the starters short.
+
 Templates and support files (not invoked directly): `commands/plan_base.md` (base template loaded by
 `/plan`), `commands/pre-compact-template.md` (handoff-file template written by `/pre-compact`),
 `commands/devtools-CHANGELOG.md` (changelog for `/devtools`). Retired material lives in `archive/` at

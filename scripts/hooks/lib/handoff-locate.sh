@@ -4,7 +4,7 @@
 # Single source of truth used by THREE callers:
 #   - lib/handoff-resolve.sh   (reader: 3-probe SID-tagged resolution)
 #   - lib/writer-verify.sh     (writer self-check of marker sid vs filename)
-#   - commands/pre-compact.md  (writer: Step 3.B parent detection + canonical-anchor location)
+#   - command-steps/pre-compact.md  (writer: Step 3.B parent detection + canonical-anchor location)
 #
 # Provides:
 #   handoff_canonical_root [cwd]   -> prints the repo's main working root (cwd-/worktree-invariant).

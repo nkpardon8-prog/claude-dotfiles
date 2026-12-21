@@ -285,10 +285,10 @@ a `## Halt Advisory` block; this is purely informational, the agent has full age
 auto-clears on the next user-input turn. **Chain primitives never gate or refuse anything.** A
 manifest write failure logs a warning and the skill continues; the SID-tagged handoff is the
 load-bearing artifact, chain state is recovery aid. Corrupted manifests auto-rebuild from the
-ledger (which carries `north_star_first_120` for goal recovery). See `commands/pre-compact.md` and
+ledger (which carries `north_star_first_120` for goal recovery). See `command-steps/pre-compact.md` and
 `scripts/hooks/lib/handoff-chain.sh` for the full design.
 
-Each `/pre-compact` run mines the conversation at a calibrated depth (Quick / Deep / Chunked) based on size, captures every approach tried (with results and reasons), and validates the output hit a per-pass line floor before it claims done. See `commands/pre-compact.md` for the full skill spec.
+Each `/pre-compact` run mines the conversation at a calibrated depth (Quick / Deep / Chunked) based on size, captures every approach tried (with results and reasons), and validates the output hit a per-pass line floor before it claims done. See `command-steps/pre-compact.md` for the full skill spec.
 
 ### Mission continuation-owner invariant (`/mission` never silently stalls)
 
