@@ -1,7 +1,7 @@
 ---
 name: crd-clicker
-description: Owns the WHOLE Chrome Remote Desktop precision click loop for /windows and /macmini (coarse-locate -> loupe -> crosshair-confirm -> clear -> click_at -> verify) with JPEG screenshots in bounded batches of ~10 targets. Sonnet 5.5 at medium effort; stuck = an "inconclusive" report, never an escalation.
-model: claude-sonnet-5-5
+description: Owns the WHOLE Chrome Remote Desktop precision click loop for /windows and /macmini (coarse-locate -> loupe -> crosshair-confirm -> clear -> click_at -> verify) with JPEG screenshots in bounded batches of ~10 targets. Runs on Sonnet; stuck = an "inconclusive" report, never an escalation.
+model: sonnet
 effort: medium
 color: orange
 ---

@@ -280,10 +280,10 @@ req "$X" "NON-CODE TARGETS ONLY"
 # Pinned as the FULL phrase, not the bare model token: the bare token also appears on the
 # non-code branch, so a bare pin would stay satisfied by the OTHER line while this one drifted.
 req "$X" 'the Adversarial + FP-filter lens, passing **`model: "opus"`**'
-# Both workforce lanes route through the review-lane-sonnet agent DEFINITION (Sonnet 5.5, effort
-# medium - the Agent call's model takes only an alias and has no effort param, so the definition is
-# the only place effort is enforced): line 110 (code path, 2 Agent calls) and line 113 (non-code
-# path). Floor of 2 = two separate lines carry it, so dropping either one fails.
+# Both workforce lanes route through the review-lane-sonnet agent DEFINITION (Sonnet - the Agent call's
+# model takes only an alias and has no effort param, so the definition is the only place effort is
+# enforced): line 110 (code path, 2 Agent calls) and line 113 (non-code path). Floor of 2 = two
+# separate lines carry it, so dropping either one fails.
 req "$X" 'subagent_type: "review-lane-sonnet"' 2
 # BOTH reviewer families must be COUNTED, not just launched (2026-08-17, owner ruling
 # "we cannot move on without reviewing"). The Claude half had no sidecar, no count and no
@@ -413,13 +413,12 @@ if [ -d "$_agents_dir" ]; then
         _fm="$(awk 'NR==1 && $0=="---"{inb=1;next} inb && $0=="---"{exit} inb' "$_af")"
         _am="$(printf '%s\n' "$_fm" | sed -n 's/^model: *//p' | head -1)"
         _ae="$(printf '%s\n' "$_fm" | sed -n 's/^effort: *//p' | head -1)"
-        # Aliases plus an EXPLICIT list of full model IDs (no regex/glob: a typo'd or unreleased ID
-        # must fail here rather than be silently dropped by the harness). Add new IDs by hand.
+        # An alias follows the current model; a pinned ID silently stays on an old one.
         case "$_am" in
             opus|sonnet|haiku|fable) ;;
-            claude-opus-5-5|claude-opus-4-8|claude-sonnet-5-5|claude-sonnet-5|claude-haiku-4-5) ;;
             "") echo "lint-skill-contract: FAIL agents/$_an.md has no 'model:' in frontmatter (it would inherit the session silently)" >&2; fail=1 ;;
-            *)  echo "lint-skill-contract: FAIL agents/$_an.md model '$_am' is not an allowed value (aliases: opus|sonnet|haiku|fable; full IDs: claude-opus-5-5|claude-opus-4-8|claude-sonnet-5-5|claude-sonnet-5|claude-haiku-4-5)" >&2; fail=1 ;;
+            claude-*) echo "lint-skill-contract: FAIL agents/$_an.md pins model '$_am': use an alias (opus|sonnet|haiku|fable)" >&2; fail=1 ;;
+            *)  echo "lint-skill-contract: FAIL agents/$_an.md model '$_am' is not a model: use opus|sonnet|haiku|fable" >&2; fail=1 ;;
         esac
         case "$_ae" in
             low|medium|high|xhigh|max) ;;

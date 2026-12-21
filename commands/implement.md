@@ -86,10 +86,10 @@ left to decide, not by how important the code is:
 | Class | Route | Signal |
 |---|---|---|
 | isolated, mechanical, fully specified | **Codex** via `scripts/codex-build-chunk.sh` (no Claude tokens) | pure edit, no judgment left in it |
-| well specified: the task text already makes the decisions | **`implementer`** with `model: "sonnet"`, `effort: "high"` on the call | files, data shape and success criteria are named |
+| well specified: the task text already makes the decisions | **`implementer`** with `model: "sonnet"` on the call | files, data shape and success criteria are named |
 | the worker must make design calls the task text does not | **`implementer`**, no override (its definition: Opus, medium) | open choices, tricky integration, hard debugging, PHI/money/auth/OD-write logic |
 
-The Sonnet row is the only override; this skill authorizes passing that model and effort. When unsure
+The Sonnet row is the only override; this skill authorizes passing that model. When unsure
 between the Sonnet and Opus rows, pick Opus. If a Sonnet chunk comes back wrong twice, redo it on Opus.
 The other cost levers stay: chunk SIZE (Step 3: 1-3 tasks) and prompt size (task text + invariants
 excerpt, not the whole plan).
@@ -186,7 +186,7 @@ This log is instructed-per-path, so it is not self-verifying; `scripts/parallel-
 
 ### No serial condition fired ⇒ spawn PARALLELIZER
 
-ONE `Agent` call, `subagent_type: "parallelizer"`. It runs its definition (`claude-sonnet-5-5`, `effort: medium`) by design - scheduling is bounded work and its wave plans are machine-validated by `verify-parallel-wave.mjs`, so do not pass a model override here. It is ADVISORY: it reads the repo and returns a schedule. It never implements and never spawns. You remain the single scheduler.
+ONE `Agent` call, `subagent_type: "parallelizer"`. It runs its definition (`model: sonnet`, `effort: medium`) by design - scheduling is bounded work and its wave plans are machine-validated by `verify-parallel-wave.mjs`, so do not pass a model override here. It is ADVISORY: it reads the repo and returns a schedule. It never implements and never spawns. You remain the single scheduler.
 
 Envelope, passed as JSON in the prompt:
 

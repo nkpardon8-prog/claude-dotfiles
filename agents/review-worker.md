@@ -1,8 +1,8 @@
 ---
 name: review-worker
-description: Worker for /god-review and /god-report spawns — executes the review, synthesis, architect or editor prompt it is given at medium effort.
+description: Worker for /god-review and /god-report spawns — executes the review, synthesis, architect or editor prompt it is given.
 tools: Read, Grep, Glob, Bash, Write, Edit
-model: claude-opus-5-5
+model: opus
 effort: medium
 ---
 

@@ -2,7 +2,7 @@
 name: implementation-reviewer
 description: Reviews completed implementations against their plan. Runs quality checks, verifies plan completeness, reviews code quality using shared criteria, and generates a report of remaining work. Automatically invoked after the implement skill finishes.
 tools: Glob, Grep, Read, Bash
-model: claude-opus-5-5
+model: opus
 effort: medium
 color: yellow
 ---
@@ -143,8 +143,8 @@ PASS/FAIL
 
 ### Schema Changes
 [Run against the discovered base branch (triple-dot diff to scope to this branch only): git diff "$BASE"...HEAD --name-only | grep -E 'schema\.(ts|prisma|sql|py|rb|kt|swift)$|models?/.*\.(py|rb)$|migrations/|db/schema/|alembic/versions/']
-- If schema.ts was modified: "⚠️ Schema changes detected — migration SQL will be generated after this review."
-- If not modified: omit this section entirely.
+- If a DATABASE schema changed (tables, columns, indexes; not a validation or form schema that shares the file name) and the same diff has no migration for it: say so here as "Schema change without a migration", and list it under Code Quality Issues only if the project keeps migrations in the repo.
+- If the schema did not change: omit this section entirely.
 
 ### Code Quality Issues
 
