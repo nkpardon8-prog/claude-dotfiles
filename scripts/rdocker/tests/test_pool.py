@@ -1185,6 +1185,18 @@ class ProbeShareSwitch(unittest.TestCase):
         test_run.wfile(os.path.join(self.root, "share"), "off")
         self.assertEqual(self.run_probe(req)["share"], "off")
 
+    def test_mac_load_is_its_busy_cores_while_the_cpu_has_idle_time(self):
+        head = "      cpu    load average\n us sy id   1m   5m   15m\n  1  1 98  27.0 26.0 23.0\n"
+        self.env.update(RR_OS="darwin", RR_SYSCTL_hw_ncpu="18", RR_SYSCTL_hw_memsize=str(64 << 30))
+
+        def load(loadavg, sample):
+            self.env.update(RR_SYSCTL_vm_loadavg="{ %s 26.00 23.00 }" % loadavg, RR_SYSCTL_cpu_sample=sample)
+            return self.run_probe({"slots": 8})["load1"]
+        self.assertAlmostEqual(load("27.00", head + " 41 14 45  27.0 26.0 23.0\n"), 9.9)
+        self.assertEqual(load("40.00", head + " 90 10  0  40.0 26.0 23.0\n"), 40)     # really full
+        self.assertEqual(load("40.00", ""), 40)                                       # no sample: the average
+        self.assertEqual(load("6.00", head + " 1 1 98  6.0 26.0 23.0\n"), 6)          # under one per core
+
     def test_mac_reports_its_memory_room_and_the_pressure_pause(self):
         share = os.path.join(self.d, "share-file")
         test_run.wfile(share, "cpu=100 ram=4")

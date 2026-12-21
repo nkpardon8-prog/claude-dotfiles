@@ -642,7 +642,7 @@ if ($o{os} eq "linux") {
 } else {
     my ($lvl) = sysctl_n("kern.memorystatus_level") =~ /^(\d+)/; my ($tot) = sysctl_n("hw.memsize") =~ /^(\d+)/;
     if (defined $lvl && $tot) { $o{mem_free_pct} = $lvl + 0; $o{mem_avail_mb} = int($tot / 1048576 * $lvl / 100) }
-    ($o{load1}) = sysctl_n("vm.loadavg") =~ /([\d.]+)/; ($o{ncpu}) = sysctl_n("hw.ncpu") =~ /^(\d+)/;
+    $o{load1} = mac_load1(); $o{load1} += 0 if defined $o{load1}; ($o{ncpu}) = sysctl_n("hw.ncpu") =~ /^(\d+)/;
 }
 # x86: the CPU's x86-64 level (1-4) from its feature flags; none on ARM (rd_pool.no_newer_cpu)
 {

@@ -658,6 +658,21 @@ sub sysctl_n {
     my $v = `/usr/sbin/sysctl -n $_[0] 2>/dev/null`;
     defined $v ? $v : "";
 }
+# A Mac's load. The macOS load average counts far more than the running threads (nickmbp: 27 on 18 cores that
+# were 45 % idle), so over one per core it is checked against a 1 s CPU sample: idle cores mean the busy ones
+# are the load. Kept 5 s: the slot wait loop asks again and again.
+my @mac_load;
+sub mac_load1 {
+    my ($load) = sysctl_n("vm.loadavg") =~ /([\d.]+)/;
+    my ($ncpu) = sysctl_n("hw.ncpu") =~ /^(\d+)/;
+    return $load unless defined $load && $ncpu && $load > $ncpu;
+    return $mac_load[1] if @mac_load && CORE::time() - $mac_load[0] < 5;
+    my $out = $ENV{RR_SYSCTL_cpu_sample} // `/usr/sbin/iostat -n 0 -c 2 -w 1 2>/dev/null`;
+    my ($idle) = $out =~ /^\s*\d+\s+\d+\s+(\d+)\s[^\n]*\n?\z/m;    # the last line: us sy id, then the load
+    $load = $ncpu * (100 - $idle) / 100 if defined $idle && $idle >= 10 && $idle <= 100;
+    @mac_load = (CORE::time(), $load);
+    $load;
+}
 # A small file under ~/rr (tested code can write there), read safely: never through a symlink, never a FIFO
 # or a device (opened non-blocking, must be a regular file), at most $max bytes. -> (its text, its mtime), or
 # ("", undef) when it is missing or unsafe. Every read of a slots/ or wait/ file goes through it (a planted
@@ -707,10 +722,10 @@ sub proc_readings {
     my $ncpu = () = slurp("$p/cpuinfo") =~ /^processor\s*:/mg;
     return (($tot && defined $av) ? int($av * 100 / $tot) : undef, $ncpu);
 }
-# The 1-min load average (spare_room, cpu_share); undef when unreadable.
+# The 1-min load average (a Mac: mac_load1), for spare_room and cpu_share; undef when unreadable.
 sub load1 {
-    my $t = $OS eq 'linux' ? slurp((test_env('RR_PROC') // '/proc') . "/loadavg") : sysctl_n('vm.loadavg');
-    my ($l) = $t =~ ($OS eq 'linux' ? qr/^([\d.]+)/ : qr/([\d.]+)/);
+    return mac_load1() if $OS ne 'linux';
+    my ($l) = slurp((test_env('RR_PROC') // '/proc') . "/loadavg") =~ /^([\d.]+)/;
     $l;
 }
 sub spare_room {
@@ -1539,7 +1554,7 @@ sub prepare_mirror {
     fail("mirror $mirror resolves outside $wdir; refusing", 65)
         unless defined $rw && defined $rm && !-l $mirror && index($rm, "$rw/") == 0;
     git('-C', $mirror, 'checkout', '-q', '-f', '--detach', $h{sha});
-    git('-C', $mirror, 'clean', '-fdq');    # not -x: ignored files (node_modules) survive
+    clean_mirror();
     for my $rel (@{ $h{outputs} }) {        # stale build outputs (ignored, so clean kept them)
         next unless safe_parent($rel, 0);
         my $p = "$mirror/$rel";
@@ -1572,6 +1587,22 @@ sub prepare_mirror {
     fail("relcwd is not a directory inside the mirror", 65)
         unless defined $rc && -d $rc && ($rc eq $rm || index($rc, "$rm/") == 0);
     $cwd;
+}
+
+# Not -x: ignored files (node_modules) survive. A tool may leave read-only directories (Go's module
+# cache), which git cannot empty: make the untracked ones writable, then clean once more.
+sub clean_mirror {
+    my @git = ('git', '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-C', $mirror);
+    return if run_cmd(undef, @git, 'clean', '-fdq') == 0;
+    open(my $ls, '-|', @git, 'ls-files', '-z', '--others', '--directory', '--exclude-standard')
+        or fail("git ls-files: $!");
+    my @dirs = do { local $/ = "\0"; map { chomp; m{/$} ? "$mirror/$_" : () } <$ls> };
+    close $ls;
+    File::Find::find({ no_chdir => 1, wanted => sub {
+        my @st = lstat($_);
+        chmod($st[2] & 07777 | 0700, $_) if @st && -d _ && ($st[2] & 0700) != 0700;
+    } }, @dirs) if @dirs;
+    git('-C', $mirror, 'clean', '-fdq');
 }
 
 sub delete_env_files {

@@ -371,6 +371,16 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(self.run_runner(["true"], deleted=["../keep.txt"]).rc, 65)
         self.assertEqual(self.run_runner(["true"], deleted=[".git"]).rc, 65)
 
+    def test_read_only_leftovers_of_a_run_do_not_block_the_next_one(self):
+        # Go writes its module cache read-only
+        r = self.run_runner(["/bin/sh", "-c", "mkdir -p left/modcache/m@v1/sub outside && "
+                             "touch left/modcache/m@v1/sub/f && ln -s ../outside left/link && "
+                             "chmod 0500 left/modcache/m@v1/sub left/modcache/m@v1 left/modcache"])
+        self.assertEqual(r.rc, 0, r.err)
+        r = self.run_runner(["/bin/sh", "-c", "test -e left || echo gone"])
+        self.assertEqual(r.rc, 0, r.err)
+        self.assertEqual(r.out, "gone\n")
+
     def test_git_clean_keeps_node_modules(self):
         r = self.run_runner(["/bin/sh", "-c", "mkdir -p node_modules/x && touch node_modules/x/f untracked.txt"])
         self.assertEqual(r.rc, 0, r.err)
