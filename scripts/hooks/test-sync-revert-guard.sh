@@ -49,7 +49,8 @@ git init -q --bare -b main "$WORK/remote.git"
 SEED="$WORK/seed"; git clone -q "$WORK/remote.git" "$SEED" 2>/dev/null
 for f in scripts/dotfiles-sync.sh scripts/lib/sync-revert-guard.sh scripts/lib/portable-timeout.sh \
          scripts/install-git-hooks.sh scripts/secret-scan.sh \
-         scripts/lint-commands/lint-skill-size.sh scripts/lint-commands/lint-skill-contract.sh; do
+         scripts/lint-commands/lint-skill-size.sh scripts/lint-commands/lint-skill-contract.sh \
+         command-steps/post-compact-resume.md; do
     mkdir -p "$SEED/$(dirname "$f")"; cp -p "$REPO/$f" "$SEED/$f" || { echo "fixture: cannot copy $f"; exit 1; }
 done
 base_file() { # base_file <name>: the version both hosts start from

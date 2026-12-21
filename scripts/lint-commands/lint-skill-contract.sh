@@ -4,7 +4,7 @@
 # a required literal fails here, converting "the slim kept every check" from a
 # one-shot /tmp diff into a durable, re-runnable guard.
 #
-# Covers mission.md, post-compact-resume.md, pre-compact.md (2026-08-01 restructure)
+# Covers mission.md, command-steps/post-compact-resume.md, command-steps/pre-compact.md
 # and codex-review.md, implement.md, plan.md (2026-08-02 parallelizer v1: the
 # same-message launch registers and the mode/timeout contracts they depend on).
 #
@@ -214,7 +214,7 @@ req "$MW_WAKE" 'mission_state=$(awk -F'
 req "$MW_WAKE" "budget-state"
 # ------------------------------------------------------------------------------------------------------
 
-P="commands/post-compact-resume.md"
+P="command-steps/post-compact-resume.md"
 for tok in "no-handoff" "arg-not-my-session" "self-unverifiable" "oversize" \
            "already-resumed" "multi-marker-detected" "handoff-mutated-mid-read" \
            "sid-known-hardlinked" "snapshot-failed" "invalid-handoff-name" \
@@ -222,7 +222,8 @@ for tok in "no-handoff" "arg-not-my-session" "self-unverifiable" "oversize" \
     req "$P" "$tok"
 done
 
-C="commands/pre-compact.md"
+req "commands/pre-compact.md" "Anti-shadowing guard"
+C="command-steps/pre-compact.md"
 for tok in "handoff_canonical_root" "ac_resolve_session_id" "_resolver_extract_marker_sid" \
            "writer_verify_marker_sid" "END-OF-HANDOFF" "CLAUDE_SESSION_ID" \
            "pre-compact-template.md" "Halt" "HALT_TRIPPED"; do

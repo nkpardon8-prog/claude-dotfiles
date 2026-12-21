@@ -21,6 +21,7 @@ operational lives here.
 ├── commands/               # Slash commands (available as /command-name)
 │   ├── *.md                # Core commands (plan, implement, mission, ...)
 │   ├── god-review/  database-audit/  ui-audit/   # namespaced suites
+├── command-steps/          # Full steps of the commands whose commands/*.md is a short starter
 ├── agents/                 # Sub-agents spawned by skills
 ├── rules/                  # Global rules applied to all projects
 ├── docs/                   # Long-form docs (this file, ARCHITECTURE, COMMANDS, STATUSLINE, ...)
@@ -68,7 +69,7 @@ bash "$HOME/.claude-dotfiles/scripts/install-git-hooks.sh"
 This installs `pre-commit` (runs `lint-skill-size.sh --staged` and
 `lint-skill-contract.sh --staged` over the staged command files, then blocks a staged
 secret) and `pre-push` (blocks a secret in any commit being pushed — blob or commit
-message). Both lints are staged-scoped, so a commit touching nothing under `commands/`
+message). Both lints are staged-scoped, so a commit touching nothing under `commands/` or `command-steps/`
 passes them without checking anything. This repo pushes to a **public** remote, so
 skipping this step means committing and pushing with no local protection whatsoever.
 

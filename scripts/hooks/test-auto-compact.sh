@@ -199,7 +199,7 @@ echo "== Skill-prose invocation contract =="
 #   - it includes some form of executable-existence guard so a missing dotfiles
 #     sync doesn't fail loudly (any of: `[ -x ]`, `command -v`, `which`)
 #   - the AUTOCOMPACT_STATE value is interpolated into the Step 9.1 report
-SKILL="$HOME/.claude-dotfiles/commands/pre-compact.md"
+SKILL="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)/command-steps/pre-compact.md"
 SKILL_PASS=1
 [ -f "$SKILL" ] || SKILL_PASS=0
 grep -q 'arm-auto-compact\.sh' "$SKILL" 2>/dev/null || SKILL_PASS=0

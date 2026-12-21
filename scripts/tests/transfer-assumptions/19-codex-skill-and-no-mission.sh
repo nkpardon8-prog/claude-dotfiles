@@ -59,7 +59,7 @@ else
 fi
 
 # ---------------------------------------------------------------- C: pre-compact no-mission
-PC="$TX_REPO/commands/pre-compact.md"; TR="$TX_REPO/commands/transfer.md"
+PC="$TX_REPO/command-steps/pre-compact.md"; TR="$TX_REPO/commands/transfer.md"
 grep -q '^- `no-mission` (or `--no-mission`)' "$PC" || fail "C: no-mission is not documented under Argument tokens"
 PAT=$(grep -oE "grep -vE '\^\([^']*\)\\\$'" "$PC" | grep 'no-document' | head -1 | sed "s/^grep -vE '//; s/'\$//")
 if [ -z "$PAT" ]; then

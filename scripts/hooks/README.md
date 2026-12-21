@@ -67,7 +67,8 @@ first; the rest arrived alongside `/pre-compact`, `/mission`, and the prod-coord
   `test-chain-primitives.sh`, `test-mission-bridge.sh`, `test-mission-drift-check.sh`,
   `test-stale-handoff-guard.sh`, `test-handoff-smoke-check.sh`, `test-secret-scan.sh`,
   `test-sync-revert-guard.sh` (drives the real `dotfiles-sync.sh` on two sandboxed hosts),
-  `test-engine-header.sh`, `test-lint-skill-size.sh`, the mission rework's `test-mission-proto2.sh`,
+  `test-engine-header.sh`, `test-lint-skill-size.sh`, `test-command-starters.sh` (runs the Bash
+  blocks of `command-steps/` as written), the mission rework's `test-mission-proto2.sh`,
   `test-mission-lifecycle.sh` (end-to-end lifecycle traces), `test-mission-status.sh`,
   `test-mission-watchdog.sh`), plus `verify-test-integrity.sh`, which
   checks that each adversarial defense's test actually fails when the defense is removed.

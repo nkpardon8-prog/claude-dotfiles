@@ -7,7 +7,7 @@
 # a nuisance. The tokens chosen are the stable structural ones (verb names / section refs), not prose.
 #
 # NEGATIVE CONTROL: delete the `<WAKE>`/`<MW>` substitution from the §12 tick prompt (C13) or
-# the `§12.1 wake routine` routing from post-compact-resume.md's mission-mode section (C14) and the
+# the `§12.1 wake routine` routing from command-steps/post-compact-resume.md's mission-mode section (C14) and the
 # matching assertion goes RED.
 set -uo pipefail
 DIR0="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
@@ -17,7 +17,7 @@ mc_setup "06-wiring-present"
 
 CMDS="$(cd "${HOOKS}/../../commands" && pwd -P)"
 MISSION_MD="${CMDS}/mission.md"
-PCR_MD="${CMDS}/post-compact-resume.md"
+PCR_MD="$(cd "${HOOKS}/../../command-steps" && pwd -P)/post-compact-resume.md"
 [ -f "$MISSION_MD" ] || { echo "INFRA: missing mission.md" >&2; exit 3; }
 [ -f "$PCR_MD" ]     || { echo "INFRA: missing post-compact-resume.md" >&2; exit 3; }
 
