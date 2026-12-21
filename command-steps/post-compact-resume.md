@@ -7,9 +7,9 @@ Fired automatically after `/compact` by the Stop-hook chain, which types `/post-
 **How a Bash block gets the session id:** each Bash call is a new process. The blocks below that run `step2.sh` refuse to run without `ARG_SID`, so start every Bash call that uses it with these lines, replacing the one placeholder line with the typed argument exactly (an empty line if none was typed; never guess or look one up). The id is one line: if the typed argument has more than one line, or any character outside `A-Za-z0-9_-`, do not put it in a Bash call at all; follow the `STATE=invalid-session-arg` route below:
 
 ```bash
-IFS= read -r -d '' ARG_SID <<'PCR_TYPED_ARG' || true
+IFS= read -r -d '' ARG_SID <<'PCR.TYPED.ARG' || true
 __TYPED_SESSION_ID__
-PCR_TYPED_ARG
+PCR.TYPED.ARG
 ARG_SID="${ARG_SID%$'\n'}"
 ```
 

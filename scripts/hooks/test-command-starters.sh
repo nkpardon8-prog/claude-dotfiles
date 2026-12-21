@@ -43,6 +43,11 @@ for name in pre-compact post-compact-resume; do
         "$(grep -c 'unfilled placeholder.*carry them over exactly' "$REPO/commands/$name.md")"
 done
 
+# The resume delimiter must hold a character no valid session id can, or an id could close the heredoc.
+delim="$(block "$PCR" __TYPED_SESSION_ID__ | sed -n "s/.*<<'\([^']*\)'.*/\1/p")"
+check "resume delimiter cannot be a valid id" "invalid" \
+    "$(printf '%s' "$delim" | grep -q '[^A-Za-z0-9_-]' && echo invalid || echo "valid:$delim")"
+
 # --- the resume block hands step2.sh exactly the typed id --------------------------------------
 STUB="$TMP/stubhome/.claude-dotfiles/scripts/hooks"; mkdir -p "$STUB"
 printf 'printf "got=[%%s] n=%%s" "$1" "$#"\n' > "$STUB/post-compact-resume-step2.sh"
