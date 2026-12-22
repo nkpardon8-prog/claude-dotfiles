@@ -674,6 +674,8 @@ def build_parser():
     sp = p.add_subparsers(dest="cmd", metavar="<command>")
     s = sp.add_parser("status", help="health, routing target, mirrored ports, janitor, daemon")
     s.add_argument("--fix", action="store_true", help="also repair (same as `rdocker doctor`)")
+    u = sp.add_parser("usage", help="compute in use next to job slots and what each machine has, and what holds it back")
+    u.add_argument("hours", nargs="*", help="history windows in hours, 1-72 (default 3 24)")
     sp.add_parser("doctor", help="status + repair (tailscale, mini engine, forwarder, forwards)")
     s = sp.add_parser("use", help="routing mode (auto = mini when healthy & fast, else laptop; "
                                   "off = plain docker, global context -> laptop)")
@@ -931,6 +933,9 @@ def command(argv):
         return authorize_client(cfg, ns.public_key)
     if cmd in ("status", "doctor"):
         return 0 if status(cfg, fix=cmd == "doctor" or ns.fix) else 1
+    if cmd == "usage":
+        import rd_usage
+        return rd_usage.main(ns.hours)
     if cmd == "use":
         return use_mode(ns.mode)
     if cmd == "where":
