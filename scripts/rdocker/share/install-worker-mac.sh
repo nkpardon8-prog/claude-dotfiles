@@ -68,12 +68,7 @@ echo "WORKER-SET"
 runs_public() {
   rh=$(dscl . -read "/Users/$RD_USER" NFSHomeDirectory 2>/dev/null | awk '{ print $2 }')
   [ -n "$rh" ] || { echo "no user $RD_USER"; return 1; }
-  # /Users/Shared is writable by everyone: the folder must be the pool user's own, never a link
-  rdir=/Users/Shared/rdocker-runs
-  if [ ! -e "$rdir" ] && [ ! -L "$rdir" ]; then mkdir "$rdir" && chown "$RD_USER" "$rdir" || return 1; fi
-  if [ -L "$rdir" ] || [ ! -d "$rdir" ] || [ "$(stat -f %Su "$rdir")" != "$RD_USER" ]; then
-    echo "$rdir is not a plain folder owned by $RD_USER"; return 1; fi
-  chmod 755 "$rdir" || return 1
+  # The publisher makes its own folder as the pool user: root must never touch a path that user can swap
   rp=/Library/LaunchDaemons/com.rdocker.runs-public.plist
   install -o root -g wheel -m 755 "$SRC/rd-runs-public.py" /usr/local/libexec/rd-runs-public.py || return 1
   sed -e "s#__USER__#$RD_USER#g" -e "s#__HOME__#$rh#g" "$SRC/com.rdocker.runs-public.plist" > "$rp.tmp" || return 1

@@ -2004,7 +2004,7 @@ export class Collector {
     for (const line of text.split('\n')) {
       if (!PUBLIC_LINE.test(line) || this.publicSeen.has(line)) continue;
       const [run] = parseRunsLog(line);
-      if (run.ts >= now - PUBLIC_SEEN_MS && run.ts <= now + 60_000) unsent.set(line, run);
+      if (run.ts >= now - PUBLIC_SEEN_MS && run.ts <= now) unsent.set(line, run);
     }
     const all = [...unsent];
     // A start sends the newest 15, as for the own log, and gives up the older ones; later, what
