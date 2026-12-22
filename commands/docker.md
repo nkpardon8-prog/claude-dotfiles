@@ -774,7 +774,7 @@ fleet.json) is used once it answers.
   well under a second. Any answer (busy and share-off count) deletes the memo at once. A connection
   that is closed or reset after connecting (a busy sshd) or an answer that was an error is never
   "down". `rrun --where` always probes every host and updates the memos from what it sees (a silent
-  one shows `(no answer in 4.0 s; jobs skip it for 60s)`); a job skipping a host shows it as `down
+  one shows `(no answer in 6.0 s; jobs skip it for 60s)`); a job skipping a host shows it as `down
   (skipped, not answering since HH:MM; next check in Ns)`. No daemon: rrun reads and writes the memo.
 - **A dev push goes first (2026-12-13).** rrun looks up its own process tree (`ps`): an ancestor `node
   .../scripts/safe-push.mjs` marks every job of that run as a push job (`rrun: part of a dev push: this job

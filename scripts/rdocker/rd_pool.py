@@ -84,7 +84,7 @@ import rd_cache
 import rd_common
 
 RTT_CAP_S = 0.5
-PROBE_TIMEOUT_S = 4.0   # covers a cold ssh master over a DERP relay (~1.5-2.5 s); warm probes answer in ~0.3 s
+PROBE_TIMEOUT_S = 6.0   # a busy Mac answers in ~3 s (its load is a 1 s CPU sample); a miss skips the worker for 2 min
 LOCAL_AFTER_S = 20           # light jobs: run locally after waiting this long for any worker
 LOCAL_MIN_FREE_GB = 4
 COLD_GIT_S, COLD_DEPS_S = 30.0, 90.0   # eta: no bare git mirror yet / packages not installed there
