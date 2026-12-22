@@ -658,21 +658,6 @@ sub sysctl_n {
     my $v = `/usr/sbin/sysctl -n $_[0] 2>/dev/null`;
     defined $v ? $v : "";
 }
-# A Mac's load. The macOS load average counts far more than the running threads (nickmbp: 27 on 18 cores that
-# were 45 % idle), so over one per core it is checked against a 1 s CPU sample: idle cores mean the busy ones
-# are the load. Kept 5 s: the slot wait loop asks again and again.
-my @mac_load;
-sub mac_load1 {
-    my ($load) = sysctl_n("vm.loadavg") =~ /([\d.]+)/;
-    my ($ncpu) = sysctl_n("hw.ncpu") =~ /^(\d+)/;
-    return $load unless defined $load && $ncpu && $load > $ncpu;
-    return $mac_load[1] if @mac_load && CORE::time() - $mac_load[0] < 5;
-    my $out = $ENV{RR_SYSCTL_cpu_sample} // `/usr/sbin/iostat -n 0 -c 2 -w 1 2>/dev/null`;
-    my ($idle) = $out =~ /^\s*\d+\s+\d+\s+(\d+)\s[^\n]*\n?\z/m;    # the last line: us sy id, then the load
-    $load = $ncpu * (100 - $idle) / 100 if defined $idle && $idle >= 10 && $idle <= 100;
-    @mac_load = (CORE::time(), $load);
-    $load;
-}
 # A small file under ~/rr (tested code can write there), read safely: never through a symlink, never a FIFO
 # or a device (opened non-blocking, must be a regular file), at most $max bytes. -> (its text, its mtime), or
 # ("", undef) when it is missing or unsafe. Every read of a slots/ or wait/ file goes through it (a planted
@@ -708,6 +693,22 @@ sub spare_stamp {
     $age >= 0 ? ($age, $c) : ();
 }
 # <<< share-spec
+
+# A Mac's load. The macOS load average counts far more than the running threads (nickmbp: 27 on 18 cores that
+# were 45 % idle), so over one per core it is checked against a 1 s CPU sample: idle cores mean the busy ones
+# are the load. Kept 5 s: the slot wait loop asks again and again. The probe carries this sub too (rd_pool.py).
+my @mac_load;
+sub mac_load1 {
+    my ($load) = sysctl_n("vm.loadavg") =~ /([\d.]+)/;
+    my ($ncpu) = sysctl_n("hw.ncpu") =~ /^(\d+)/;
+    return $load unless defined $load && $ncpu && $load > $ncpu;
+    return $mac_load[1] if @mac_load && CORE::time() - $mac_load[0] < 5;
+    my $out = $ENV{RR_SYSCTL_cpu_sample} // `/usr/sbin/iostat -n 0 -c 2 -w 1 2>/dev/null`;
+    my ($idle) = $out =~ /^\s*\d+\s+\d+\s+(\d+)\s[^\n]*\n?\z/m;    # the last line: us sy id, then the load
+    $load = $ncpu * (100 - $idle) / 100 if defined $idle && $idle >= 10 && $idle <= 100;
+    @mac_load = (CORE::time(), $load);
+    $load;
+}
 
 # Slots 0..slots_base-1 are always usable; the extra ones up to `slots` only while the mini has room:
 # free memory (kern.memorystatus_level, the % memory_pressure prints) >= spare_min_free_pct and the

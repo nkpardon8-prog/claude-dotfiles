@@ -599,6 +599,11 @@ def share_spec_pl():
     return _runner_pl(r"^# >>> share-spec.*?^# <<< share-spec\n")
 
 
+def mac_load_pl():
+    """rr_runner.pl's own `sub mac_load1` (a Mac's load as its busy cores), for the probe."""
+    return _runner_pl(r"^my @mac_load;\nsub mac_load1 \{.*?^\}\n") or 'sub mac_load1 { (sysctl_n("vm.loadavg") =~ /([\\d.]+)/)[0] }\n'
+
+
 def node_dir_pl():
     """rr_runner.pl's own `sub node_dir` (which node a run uses: RR_NODE through mise, else brew's), for
     the probe's full deps stamp. Missing: a stand-in that turns the exact setup state off (NODE_DIR_OK 0)."""
@@ -626,7 +631,7 @@ my $q = eval { local $/; JSON::PP->new->decode(<STDIN> // "{}") } || {};
 # every file the probe reads (~/rr is writable by tested code; /proc, /sys): the share-spec small_read - never
 # a symlink, a FIFO or a device, at most 1 MB ("" otherwise), so no planted file can hang the probe
 sub slurp { (small_read($_[0], 1 << 20))[0] }
-''' + (share_spec_pl() or "@NO-SHARE-SPEC@") + r'''
+''' + (share_spec_pl() or "@NO-SHARE-SPEC@") + mac_load_pl() + r'''
 my %o = (os => ($ENV{RR_OS} || $^O));
 if ($o{os} eq "linux") {
     my $p = test_env("RR_PROC") // "/proc";
