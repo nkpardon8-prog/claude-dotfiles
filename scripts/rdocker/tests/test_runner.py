@@ -1650,17 +1650,27 @@ class RunnerTest(unittest.TestCase):
             seen.extend(rd_fitlog.held_jobs(self.root))
             wfile(release, "")
         started, release = os.path.join(self.d, "started"), os.path.join(self.d, "release")
-        argv = ["/bin/sh", "-c", "touch '%s'; until [ -e '%s' ]; do sleep 0.1; done" % (started, release), "--shard=1/2"]
-        self.assertEqual(self.run_runner(argv, action=watch, env_extra=self.fit_env()).rc, 0)
+        script = os.path.join(self.d, "s.sh")
+        wfile(script, "touch '%s'; until [ -e '%s' ]; do sleep 0.1; done\n" % (started, release))
+        argv = ["/bin/sh", script, "--shard"]
+        self.assertEqual(self.run_runner(argv + ["1/2"], action=watch, env_extra=self.fit_env()).rc, 0)
+        self.assertRegex(seen[0]["cmd"], r" --shard 1/2$")
         self.fit_file(sizes={rd_fitlog.command_key(seen[0]["repo"], seen[0]["cmd"]): [700, 1]})
         self.shadow()
-        self.assertEqual(self.run_runner(argv[:3] + ["--shard=2/2"], env_extra=self.fit_env()).rc, 0)
+        self.assertEqual(self.run_runner(argv + ["2/2"], env_extra=self.fit_env()).rc, 0)
         self.assertEqual((self.shadow()[0]["known"], len(seen)), (True, 1))
 
     def test_fit_shadow_reads_memory_and_disk_live_on_linux(self):
         self.fit_file()
         self.assertEqual(self.run_runner(["true"], env_extra=self.fit_env(avail_mb=5000, io=60)).rc, 0)
         self.assertEqual(self.shadow()[0]["fit"], ["memory", "disk"])
+
+    def test_fit_shadow_takes_the_smaller_of_live_and_sampled_memory(self):
+        """Live memory freed since the sample is not room: what each job uses now is as old as the sample."""
+        for free, jobs, want in ((5000, {}, ["memory"]), (5000, {"gone": [500, 0]}, [])):
+            self.fit_file(free_mb=free, jobs=jobs)
+            self.assertEqual(self.run_runner(["true"], env_extra=self.fit_env()).rc, 0)
+            self.assertEqual(self.shadow()[0]["fit"], want)
 
     def test_fit_shadow_on_a_mac_uses_the_sampled_memory(self):
         for free, jobs, want in ((9000, {}, []), (5000, {}, ["memory"]), (5000, {"gone": [500, 0]}, [])):
@@ -1685,6 +1695,43 @@ class RunnerTest(unittest.TestCase):
         self.fit_file(sizes=sizes)                                 # started since the sample: all of it to come
         self.assertEqual(run().rc, 0)
         self.assertEqual(self.shadow()[0]["fit"], ["memory"])
+
+    def test_fit_shadow_counts_a_run_above_this_clients_slots(self):
+        self.held_by(9, "other", "npm test")
+        self.fit_file(sizes={self.KEY: [1000, 1], SLUG + " npm test": [9000, 3]})
+        self.assertEqual(self.run_runner(["true"], env_extra=self.fit_env()).rc, 0)
+        self.assertEqual(self.shadow()[0]["fit"], ["memory"])
+
+    def test_fit_shadow_time_is_part_of_the_slot_wait(self):
+        """A slow shadow (1.5 s here) comes out of the wait's 2 s, not on top of them."""
+        lib = os.path.join(self.d, "lib")
+        os.makedirs(lib)
+        wfile(os.path.join(lib, "SlowShadow.pm"), "package SlowShadow;\nuse JSON::PP ();\nno warnings;\n"
+              "my $encode = \\&JSON::PP::encode;\n"
+              "*JSON::PP::encode = sub { select undef, undef, undef, 1.5; $encode->(@_) };\n1;\n")
+        self.holding("0")
+        r = self.run_runner(["true"], wait_min=2 / 60, env_extra=dict(self.fit_env(), PERL5OPT="-I%s -MSlowShadow" % lib))
+        self.assertEqual(r.rc, 73, r.err)
+        self.assertLess(float(re.search(r" BUSY ([\d.]+)", r.err).group(1)), 3)
+
+    def test_the_slot_file_says_when_the_command_started(self):
+        """rd-fitlog.py learns only from runs that reached their command: not yet in the setup, there once the
+        command runs, attached and detached alike."""
+        seen = os.path.join(self.d, "setup.own")
+        npm = os.path.join(self.bin, "npm")
+        with open(npm) as f:
+            fake = f.read()
+        wfile(npm, fake.replace("#!/bin/sh\n", "#!/bin/sh\ncat '%s'/slots/0.own > '%s'\n" % (self.root, seen), 1))
+        for kw in ({}, {"run_id": str(uuid.uuid4())}):
+            shutil.rmtree(self.mirror, True)
+            t = int(time.time())
+            r = self.run_runner(["/bin/sh", "-c", "cat '%s'/slots/0.own" % self.root], **kw)
+            self.assertEqual(r.rc, 0, r.err)
+            with open(seen) as f:
+                self.assertNotIn("started=", f.read())
+            own = dict(x.split("=", 1) for x in r.out.splitlines()[0].split("\t"))
+            self.assertGreaterEqual(int(own["started"]), t)
+            self.assertEqual(list(own)[-1], "cmd")
 
     def test_fit_shadow_a_sampled_run_that_ended_is_not_outside_work(self):
         for jobs, want in (({"gone": [100, 7.5]}, []), ({}, ["cpu"])):

@@ -266,7 +266,8 @@ sub main {
     await_go();
     $started = 1;
     $t_spawn = time;
-    return detach($argv, \%env, $cwd) if defined $run_id;
+    return detach($argv, \%env, $cwd) if defined $run_id;    # its keeper writes the slot files again
+    { local $supervising = 1; write_own() }    # a signal in here is supervise's to act on, below
     my ($c0, @r0) = (child_cpu(), rusage_children());
     my ($pid, $o_r, $e_r) = spawn($argv, \%env, $cwd, 'RELAY');
     status('STARTED');
@@ -1170,6 +1171,9 @@ sub wait_line {
 my $slot_t;
 sub write_slot_files {
     write_file($who, "$h{repo_slug} $slot_t $$ $h{wt12}\n");
+    write_own();
+}
+sub write_own {
     $own = $who =~ s/\.who$/.own/r;
     eval { write_file($own, join("\t", "id=" . ($owner_id // '?'), "name=" . ($owner_name // ''),
         "client=" . ($h{owner_client} // ''), "start=$slot_t", "pid=$$",
@@ -1180,7 +1184,9 @@ sub write_slot_files {
         # timeout_s: the command's hard cap (whole seconds, rounded up; 0 = none), only when the client
         # sent one: rd-doctor reads 0 as "no limit", so an old client's missing cap must stay missing
         # (the doctor then uses its class limit, the dashboard its 95 min fallback).
-        timeout_field(), "cmd=" . redact_argv()) . "\n") };
+        timeout_field(),
+        # started: when the command was spawned (absent during the setup): rd-fitlog.py sizes no other run
+        (defined $t_spawn ? 'started=' . int($t_spawn) : ()), "cmd=" . redact_argv()) . "\n") };
 }
 sub timeout_field {
     my $t = num_or($h{timeout_s}, undef);
@@ -1307,7 +1313,7 @@ sub FIT_SHADOW_EVERY_S () { 15 }
 sub fit_key {
     my ($slug, $cmd) = @_;
     (my $k = "$slug $cmd") =~ s/[^\x20-\x7e]+/?/g;
-    $k =~ s/--shard[= ][^ ]+/--shard/g;
+    $k =~ s/(^| )--shard[= ][^ ]+/$1--shard/g;
     $k =~ s/ +\z//;
     $k;
 }
@@ -1350,8 +1356,10 @@ sub fit_read {
 # The other runs that hold a slot now: [run label, fit_key]. From the .own files, not the locks: a look at a free
 # slot's lock could cost another runner its try.
 sub fit_running {
-    my @jobs;
-    for my $i (0 .. header_slots() - 1) {
+    opendir(my $dh, "$ROOT/slots") or return;
+    my (@slots, @jobs);
+    while (@slots < 64 && defined(my $f = readdir $dh)) { push @slots, $1 if $f =~ /^(\d{1,4})\.own\z/ }
+    for my $i (@slots) {
         my %own = map { /^([a-z_]+)=(.*)$/s ? ($1 => $2) : () }
             split /\t/, (small_read("$ROOT/slots/$i.own", 8192))[0] =~ s/\n+\z//r;
         next unless ($own{pid} // '') =~ /^[1-9]\d{0,9}\z/ && defined $own{start} && defined $own{label} && defined $own{cmd};
@@ -1363,9 +1371,9 @@ sub fit_running {
 }
 sub fit_verdict {
     my $f = fit_read() or return (fit => 'no-data');
-    my $live = $OS eq 'linux';    # a Mac's readings need a subprocess: there the sample's have to do
-    my $free = $live ? mem_avail_mb() : num_or($f->{free_mb}, undef);
-    return (fit => 'no-data') unless defined $free;
+    my $linux = $OS eq 'linux';    # a Mac's readings need a subprocess: there the sample's have to do
+    my ($free, $live) = (num_or($f->{free_mb}, undef), $linux ? mem_avail_mb() : undef);
+    return (fit => 'no-data') if !defined $free || ($linux && !defined $live);
     my $typical = fit_pair($f->{typical});
     my ($busy, %held, @running) = (num_or($f->{busy}, 0));
     for (fit_running()) {
@@ -1377,13 +1385,15 @@ sub fit_verdict {
     for my $run (grep { !$held{$_} } keys %{ $f->{jobs} }) {
         my ($mb, $cores) = @{ fit_pair($f->{jobs}{$run}) // [0, 0] };
         $busy -= $cores;
-        $free += $mb unless $live;
+        $free += $mb;
     }
+    # what each job uses now is as old as the sample: memory freed since then is not room
+    $free = $live if defined $live && $live < $free;
     my $size = fit_pair($f->{sizes}{fit_key($h{repo_slug}, redact_argv())});
     my $known = defined $size;
     $size //= [need_mb() > $typical->[0] ? need_mb() : $typical->[0], $typical->[1]];
     my $io;
-    ($io) = slurp((test_env('RR_PROC') // '/proc') . '/pressure/io') =~ /^some avg10=([\d.]+)/ if $live;
+    ($io) = slurp((test_env('RR_PROC') // '/proc') . '/pressure/io') =~ /^some avg10=([\d.]+)/ if $linux;
     my @why = fit_check({ free_mb => $free, busy => $busy, cores => $f->{cores}, io => num_or($io, 0) }, \@running, $size);
     (fit => \@why, known => $known ? JSON::PP::true : JSON::PP::false, mb => $size->[0] + 0, cores => $size->[1] + 0);
 }
@@ -1475,10 +1485,10 @@ sub take_slot {
             $said = time;
             status(wait_line($dir, $n, $behind ? 'push' : $gate ? '' : $heavy_ok ? 'mem' : 'heavy', \@held));
         }
+        fit_shadow('waiting');
         my $left = $deadline - time;
         # never SLOT here: the client reads SLOT as an admission (it drops a pending move); BUSY carries the wait
         if ($left <= 0) { status(sprintf 'BUSY %.1f', time - $t_wait0); fail(undef, 73) }
-        fit_shadow('waiting');
         my $poll = $h{priority} ? 1 : 5;    # a push job sees a freed slot before the others look again
         my $nap = $left < $poll ? $left : $poll;
         $nap = $every if $every < $nap;

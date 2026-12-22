@@ -1,4 +1,6 @@
 import importlib.util
+import contextlib
+import io
 import json
 import os
 import stat
@@ -49,7 +51,7 @@ class FitLog(unittest.TestCase):
             os.mkdir(root + "/slots")
             for slot, pid in ((0, os.getpid()), (1, dead.pid)):
                 with open("%s/slots/%d.own" % (root, slot), "w") as f:
-                    f.write("id=x\tstart=1700\tpid=%d\tlabel=run%d\tcmd=npm test -- --a=b\n" % (pid, slot))
+                    f.write("id=x\tstart=1700\tpid=%d\tlabel=run%d\tstarted=%s\tcmd=npm test -- --a=b\n" % (pid, slot, "1712"))
             with open(root + "/slots/0.who", "w") as f:
                 f.write("repo.1 1700 %d wt\n" % os.getpid())
             os.mkfifo(root + "/slots/2.own")
@@ -58,13 +60,13 @@ class FitLog(unittest.TestCase):
                 f.write("other.2 1600 1 wt\n")                    # left by an earlier holder
             stale = fit.held_jobs(root)
         self.assertEqual([(j["run"], j["repo"], j["cmd"]) for j in jobs], [("run0", "repo.1", "npm test -- --a=b")])
-        self.assertEqual(stale[0]["repo"], "")
+        self.assertEqual((jobs[0]["started"], stale[0]["repo"]), (1712, ""))
 
 
 def row(t, *jobs):
     """jobs: (run, cmd, MB, container MB, cpu_s)"""
     return {"t": t, "free_mb": 9000, "total_mb": 16000, "cores": 8, "busy": 1.5, "io": 0, "wait": 0, "jobs": [
-        {"run": r, "slot": 0, "start": 0, "repo": "repo.1", "cmd": cmd, "mb": mb, "db_mb": db, "cpu_s": cpu, "db_cpu_s": 0}
+        {"run": r, "slot": 0, "start": 0, "started": 1, "repo": "repo.1", "cmd": cmd, "mb": mb, "db_mb": db, "cpu_s": cpu, "db_cpu_s": 0}
         for r, cmd, mb, db, cpu in jobs]}
 
 
@@ -100,7 +102,7 @@ class SizeLearning(unittest.TestCase):
         h.add(row(0, ("r", "t", 100, 0, 0)))
         h.add(row(10, ("r", "t", 500, 50, 0)))
         h.add(row(20, ("r", "t", 100, 400, 0)))
-        self.assertEqual(h.add(row(30)), {"r": 550})
+        self.assertEqual(h.add(row(30)), {"r": (550, True)})
 
     def test_an_unknown_command_is_typical(self):
         h = self.learn(runs_of("a", [(100, 1)] * 3) + runs_of("b", [(1000, 4)], t=2000))
@@ -110,7 +112,7 @@ class SizeLearning(unittest.TestCase):
     def test_a_restarted_watcher_counts_a_runs_cpu_from_less(self):
         h = self.learn([row(0, ("r", "t", 1, 0, 50)), row(10, ("r", "t", 1, 0, 60)), row(20, ("r", "t", 1, 0, 5)),
                         row(30, ("r", "t", 1, 0, 25)), row(40)])
-        self.assertEqual(h.sizes.runs["repo.1 t"], [(30, 1, 1.0)])
+        self.assertEqual(h.sizes.runs["repo.1 t"], [("r", 30, 1, 1.0)])
 
     def test_a_restart_rebuilds_the_same_file(self):
         rows = runs_of("a", [(100, 1), (200, 2), (300, 3)]) + runs_of("b", [(50, 1)] * 4, t=2000)
@@ -145,11 +147,84 @@ class SizeLearning(unittest.TestCase):
         h = fit.History()
         for i in range(1000):
             for _ in range(3):
-                h.sizes.finished("repo.1 %d %s" % (i, '"' * 200), i, 100, 1)
+                h.sizes.finished("repo.1 %d %s" % (i, '"' * 200), "%d-%d" % (i, _), i, 100, 1)
         text = fit.fit_text(row(1000), h)
         self.assertLessEqual(len(text), fit.MAX_FIT_BYTES)
         self.assertIn('repo.1 999 ', text)
         self.assertGreater(len(json.loads(text)["sizes"]), 50)
+
+    def test_a_run_that_never_reached_its_command_teaches_nothing(self):
+        """Its setup alone is far smaller than the job; a run of an older runner does not say, so it does not count."""
+        setup = runs_of("t", [(50, 1)] * 5)
+        for r in setup[:9]:
+            for j in r["jobs"]:
+                j["started"] = None
+        for r in setup[9:]:
+            for j in r["jobs"]:
+                del j["started"]
+        self.assertEqual(self.learn(setup).sizes.runs, {})
+
+    def test_cores_are_those_of_the_command_and_memory_that_of_the_whole_job(self):
+        rows = [row(0, ("r", "t", 1, 0, 0)), row(10, ("r", "t", 900, 0, 80)), row(20, ("r", "t", 1, 0, 160)),
+                row(30, ("r", "t", 1, 0, 170)), row(40)]
+        rows[0]["jobs"][0]["started"] = rows[1]["jobs"][0]["started"] = None
+        self.assertEqual(self.learn(rows).sizes.runs["repo.1 t"], [("r", 30, 900, 1.0)])
+
+    def test_a_run_whose_slot_file_vanished_for_a_moment_is_one_run(self):
+        rows = []
+        for t, mb in ((0, 100), (100, 700), (200, 300), (300, 200)):
+            rows += [row(t, ("r", "t", mb, 0, 0)), row(t + 10, ("r", "t", mb, 0, 10)), row(t + 20)]
+        h = self.learn(rows)
+        self.assertEqual(h.sizes.runs["repo.1 t"], [("r", 310, 700, 1.0)])
+        self.assertFalse(h.sizes.of("repo.1 t")[1])
+
+    def test_loading_stays_bounded(self):
+        with tempfile.TemporaryDirectory() as d, contextlib.redirect_stderr(io.StringIO()):
+            path = d + "/fit.jsonl"
+            with open(path, "w") as f:
+                f.write("".join(json.dumps(r) + "\n" for r in runs_of("a", [(100, 1)] * 3)))
+                f.write('{"t": 1' + "0" * 400 + ', "free_mb": 1, "cores": 1, "jobs": []}\n')
+                for i in range(50):
+                    f.write("".join(json.dumps(r) + "\n" for r in runs_of("b%d" % i, [(100, 1)], t=2000 + 30 * i)))
+            with mock.patch.object(fit, "MAX_KEYS", 20):
+                self.assertEqual(list(fit.history_from(path, 1e6).sizes.runs), ["repo.1 b%d" % i for i in range(30, 50)])
+            self.assertIn("repo.1 a", fit.history_from(path, 1e6).sizes.runs)
+            with open(path, "a") as f:
+                f.write("".join(json.dumps(r) + "\n" for r in runs_of("late", [(100, 1)], t=2000 + 15 * 86400)))
+            self.assertEqual(list(fit.history_from(path, 1e7).sizes.runs), ["repo.1 late"])
+            with mock.patch.object(fit, "MAX_BYTES", os.path.getsize(path) // 2 - 1):
+                self.assertEqual(fit.history_from(path, 1e7).sizes.runs, {})
+
+    def test_the_watcher_outlives_a_failed_write_and_a_bad_sample(self):
+        """A FIFO (with a reader, so opening it works) for the log, a directory at fit.json.tmp, a row that is no
+        sample: each is reported, and the next sample is recorded."""
+        class Done(BaseException):
+            pass
+        with tempfile.TemporaryDirectory() as home:
+            os.makedirs(home + "/rr/log")
+            os.makedirs(home + "/rr/state/fit.json.tmp")
+            log, out = home + "/rr/log/fit.jsonl", home + "/rr/state/fit.json"
+            os.mkfifo(log)
+            reader = os.open(log, os.O_RDONLY | os.O_NONBLOCK)
+            self.addCleanup(os.close, reader)
+            rows = iter([row(1), row(2), dict(row(3), jobs=[1]), row(4)])
+            naps = []
+
+            def nap(_):
+                naps.append(os.path.exists(out) and json.loads(fit.read(out))["t"])
+                if len(naps) == 1:
+                    os.unlink(log)
+                    os.rmdir(out + ".tmp")
+                if len(naps) == 4:
+                    raise Done
+            err = io.StringIO()
+            with mock.patch.dict(os.environ, HOME=home), mock.patch.object(sys, "argv", ["rd-fitlog.py"]), \
+                    mock.patch.object(fit, "sample", lambda *_: (next(rows), None)), \
+                    mock.patch.object(fit.time, "sleep", nap), contextlib.redirect_stderr(err):
+                self.assertRaises(Done, fit.main)
+            self.assertEqual(naps, [False, 2, 2, 4])
+            self.assertEqual([json.loads(x)["t"] for x in fit.read(log).splitlines()], [2, 3, 4])
+            self.assertEqual(len(err.getvalue().splitlines()), 3)
 
     def test_the_file_is_replaced_whole_and_private(self):
         with tempfile.TemporaryDirectory() as d:

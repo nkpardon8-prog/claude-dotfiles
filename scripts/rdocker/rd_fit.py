@@ -46,7 +46,7 @@ def replay(rows):
     for row in rows:
         gap = row["t"] - before if before is not None else 0
         before = row["t"]
-        out["runs"] += len(history.add(row))
+        out["runs"] += sum(learned for _, learned in history.add(row).values())
         running = []
         for r in history.live.values():
             size, known = history.sizes.of(r["key"])
@@ -82,8 +82,8 @@ def shadow_events(lines):
 def shadow_summary(events, rows):
     """Today's rules against the measured ones. `events`: shadow_events; `rows`: the same worker's fit.jsonl rows.
     -> waited_but_fit {wgate: events}, admitted_but_no_fit {blocker: events} (`_total`: an event with two blockers is
-    in both), the share of admitted jobs with a known size, and per known / unknown size how many jobs that ran to
-    their end used more memory than that size."""
+    in both), the share of admitted jobs with a known size, and per known / unknown size how many finished jobs
+    used more memory than that size (a job seen too briefly to know its highest memory counts once it is over)."""
     out = {"admitted": 0, "waiting": 0, "no_data": 0, "waited_but_fit": {}, "admitted_but_no_fit": {},
            "admitted_but_no_fit_total": 0, "known_share": None,
            "outgrew": {"known": {"runs": 0, "over": 0}, "unknown": {"runs": 0, "over": 0}}}
@@ -104,11 +104,15 @@ def shadow_summary(events, rows):
                 out["admitted_but_no_fit"][w] = out["admitted_but_no_fit"].get(w, 0) + 1
     if out["admitted"]:
         out["known_share"] = known / out["admitted"]
-    history = rd_fitlog.History()
+    history, ended = rd_fitlog.History(), {}
     for row in rows:
-        for run, mb in history.add(row).items():
-            if run in size_of:
-                group = out["outgrew"]["known" if size_of[run]["known"] else "unknown"]
-                group["runs"] += 1
-                group["over"] += mb > size_of[run]["mb"]
+        for run, (mb, learned) in history.add(row).items():
+            before = ended.get(run, (0, False))
+            ended[run] = (max(mb, before[0]), learned or before[1])
+    for run in set(ended) & set(size_of):
+        (mb, learned), e = ended[run], size_of[run]
+        if learned or mb > e["mb"]:
+            group = out["outgrew"]["known" if e["known"] else "unknown"]
+            group["runs"] += 1
+            group["over"] += mb > e["mb"]
     return out
