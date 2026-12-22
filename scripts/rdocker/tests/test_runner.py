@@ -23,6 +23,7 @@ import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import rdmods  # noqa: E402
+from rd_fit import rd_fitlog  # noqa: E402
 
 RUNNER = os.path.join(rdmods.STAGE, "rr_runner.pl")
 SLUG = "demo-repo.ab12"
@@ -1600,6 +1601,148 @@ class RunnerTest(unittest.TestCase):
             self.assertEqual(self.run_runner(["true"], wait_min=0.02, slots=2, heavy_slots=1, cls="heavy",
                                              env_extra=big).rc, 73)
             self.assertEqual(wgate_of(self.runs_log()[-1]), "heavy")
+
+    # ---- fit-shadow.jsonl: what admission by measured use would have said (fit_shadow), acted on by nothing
+    KEY = SLUG + " true"
+
+    def fit_file(self, **kw):
+        """state/fit.json as rd-fitlog.py writes it: 8 cores, one in use, this test's command 1000 MB on one core."""
+        os.makedirs(os.path.join(self.root, "state"), exist_ok=True)
+        path = os.path.join(self.root, "state", "fit.json")
+        wfile(path, json.dumps(dict({"t": int(time.time()), "cores": 8, "busy": 1, "free_mb": 9000, "jobs": {},
+                                     "sizes": {self.KEY: [1000, 1]}, "typical": [2000, 2]}, **kw)))
+        return path
+
+    def fit_env(self, avail_mb=12000, io=0):
+        kw = self.spare_env()
+        wfile(os.path.join(kw["RR_PROC"], "meminfo"), "MemTotal: 16000000 kB\nMemAvailable: %d kB\n" % (avail_mb * 1024))
+        os.makedirs(os.path.join(kw["RR_PROC"], "pressure"), exist_ok=True)
+        wfile(os.path.join(kw["RR_PROC"], "pressure", "io"), "some avg10=%.2f avg60=0.00 avg300=0.00 total=1\n" % io)
+        return kw
+
+    def held_by(self, slot, label, cmd):
+        """A slot another run holds, with the files its runner wrote."""
+        self.holding(str(slot))
+        base = os.path.join(self.root, "slots", str(slot))
+        wfile(base + ".who", "%s 1700 %d %s\n" % (SLUG, os.getpid(), WT))
+        wfile(base + ".own", "id=x\tstart=1700\tpid=%d\tlabel=%s\tcmd=%s\n" % (os.getpid(), label, cmd))
+
+    def shadow(self):
+        path = os.path.join(self.root, "log", "fit-shadow.jsonl")
+        with open(path) as f:
+            events = [json.loads(line) for line in f]
+        os.unlink(path)
+        return events
+
+    def test_fit_shadow_records_an_admission(self):
+        self.fit_file()
+        self.assertEqual(self.run_runner(["true"], env_extra=self.fit_env()).rc, 0)
+        (e,) = self.shadow()
+        self.assertRegex(e.pop("run"), r"^[0-9a-f]+$")
+        self.assertAlmostEqual(e.pop("t"), time.time(), delta=20)
+        self.assertEqual(e, {"event": "admitted", "wgate": "-", "fit": [], "known": True, "mb": 1000, "cores": 1})
+
+    def test_fit_shadow_knows_a_command_by_the_name_the_watcher_gives_it(self):
+        seen = []
+
+        def watch(_):
+            self.wait_for(started)
+            seen.extend(rd_fitlog.held_jobs(self.root))
+            wfile(release, "")
+        started, release = os.path.join(self.d, "started"), os.path.join(self.d, "release")
+        argv = ["/bin/sh", "-c", "touch '%s'; until [ -e '%s' ]; do sleep 0.1; done" % (started, release), "--shard=1/2"]
+        self.assertEqual(self.run_runner(argv, action=watch, env_extra=self.fit_env()).rc, 0)
+        self.fit_file(sizes={rd_fitlog.command_key(seen[0]["repo"], seen[0]["cmd"]): [700, 1]})
+        self.shadow()
+        self.assertEqual(self.run_runner(argv[:3] + ["--shard=2/2"], env_extra=self.fit_env()).rc, 0)
+        self.assertEqual((self.shadow()[0]["known"], len(seen)), (True, 1))
+
+    def test_fit_shadow_reads_memory_and_disk_live_on_linux(self):
+        self.fit_file()
+        self.assertEqual(self.run_runner(["true"], env_extra=self.fit_env(avail_mb=5000, io=60)).rc, 0)
+        self.assertEqual(self.shadow()[0]["fit"], ["memory", "disk"])
+
+    def test_fit_shadow_on_a_mac_uses_the_sampled_memory(self):
+        for free, jobs, want in ((9000, {}, []), (5000, {}, ["memory"]), (5000, {"gone": [500, 0]}, [])):
+            self.fit_file(free_mb=free, jobs=jobs)
+            self.assertEqual(self.run_runner(["true"], env_extra=dict(RR_OS="darwin")).rc, 0)
+            self.assertEqual(self.shadow()[0]["fit"], want)
+
+    def test_fit_shadow_unknown_command_is_the_larger_of_its_need_and_the_typical_size(self):
+        self.fit_file(sizes={})
+        for need, mb in ((1, 2000), (3, 3072)):
+            self.assertEqual(self.run_runner(["true"], need_gb=need, env_extra=self.fit_env()).rc, 0)
+            (e,) = self.shadow()
+            self.assertEqual((e["known"], e["mb"], e["cores"]), (False, mb, 2))
+
+    def test_fit_shadow_counts_the_other_runs(self):
+        self.held_by(0, "other", "npm test")
+        sizes = {self.KEY: [1000, 1], SLUG + " npm test": [9000, 3]}
+        run = lambda: self.run_runner(["true"], slots=3, env_extra=self.fit_env())  # noqa: E731
+        self.fit_file(sizes=sizes, jobs={"other": [8500, 1]})
+        self.assertEqual(run().rc, 0)
+        self.assertEqual(self.shadow()[0]["fit"], [])              # it has nearly all of its memory
+        self.fit_file(sizes=sizes)                                 # started since the sample: all of it to come
+        self.assertEqual(run().rc, 0)
+        self.assertEqual(self.shadow()[0]["fit"], ["memory"])
+
+    def test_fit_shadow_a_sampled_run_that_ended_is_not_outside_work(self):
+        for jobs, want in (({"gone": [100, 7.5]}, []), ({}, ["cpu"])):
+            self.fit_file(busy=8, jobs=jobs)
+            self.assertEqual(self.run_runner(["true"], env_extra=self.fit_env()).rc, 0)
+            self.assertEqual(self.shadow()[0]["fit"], want)
+
+    def test_fit_shadow_changes_no_admission(self):
+        """No room by measured use: today's rules still admit; room: they still wait, and the wait is recorded at
+        most every 15 s."""
+        self.fit_file(busy=100)
+        r = self.run_runner(["true"], env_extra=self.fit_env(avail_mb=100, io=99))
+        self.assertEqual(r.rc, 0, r.err)
+        self.assertEqual(self.shadow()[0]["fit"], ["cpu", "memory", "disk"])
+        self.fit_file()
+        self.held_by(0, "other", "true")
+        r = self.run_runner(["true"], wait_min=0.05, wait_every=1, env_extra=self.fit_env())
+        self.assertEqual(r.rc, 73, r.err)
+        self.assertEqual([(e["event"], e["wgate"], e["fit"]) for e in self.shadow()], [("waiting", "full", [])])
+
+    def test_fit_shadow_without_a_usable_file_says_no_data(self):
+        path = self.fit_file()
+        with open(path) as f:
+            good = f.read()
+
+        elsewhere = os.path.join(self.d, "elsewhere.json")
+        wfile(elsewhere, good)
+        cases = {
+            "missing": lambda: None, "symlink": lambda: os.symlink(elsewhere, path),
+            "fifo": lambda: os.mkfifo(path), "directory": lambda: os.mkdir(path),
+            "garbage": lambda: wfile(path, "{not json"), "deep": lambda: wfile(path, "[" * 5000),
+            "a list": lambda: wfile(path, "[1]"), "wrong types": lambda: self.fit_file(typical="x"),
+            "no cores": lambda: self.fit_file(cores=None), "stale": lambda: self.fit_file(t=int(time.time()) - 91),
+            "future": lambda: self.fit_file(t=int(time.time()) + 500),
+            "oversized": lambda: wfile(path, good + " " * 65536),
+            "unreadable": lambda: (wfile(path, good), os.chmod(path, 0)),
+        }
+        for name, put in cases.items():
+            with self.subTest(name):
+                os.rmdir(path) if os.path.isdir(path) else os.path.lexists(path) and os.unlink(path)
+                put()
+                r = self.run_runner(["true"], env_extra=self.fit_env())
+                self.assertEqual(r.rc, 0, r.err)
+                self.assertNotIn("rr_runner.pl line", r.err)
+                self.assertEqual([(e["event"], e["fit"]) for e in self.shadow()], [("admitted", "no-data")])
+
+    def test_fit_shadow_log_is_never_written_through_a_planted_file(self):
+        self.fit_file()
+        os.makedirs(os.path.join(self.root, "log"))
+        log, victim = os.path.join(self.root, "log", "fit-shadow.jsonl"), os.path.join(self.d, "victim")
+        wfile(victim, "")
+        for plant in (lambda: os.symlink(victim, log), lambda: os.mkfifo(log)):
+            plant()
+            self.assertEqual(self.run_runner(["true"], env_extra=self.fit_env()).rc, 0)
+            self.assertEqual(len(self.shadow()), 1)
+        self.assertEqual(os.path.getsize(victim), 0)
+        os.mkdir(log)                                              # cannot be written at all: the run goes on
+        self.assertEqual(self.run_runner(["true"], env_extra=self.fit_env()).rc, 0)
 
     def test_rr_proc_counts_only_under_the_test_harness(self):
         """Round-2/3: RR_PROC (a fake /proc) is honoured only with RR_TEST=1, so a worker's inherited

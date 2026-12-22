@@ -1297,6 +1297,112 @@ sub push_publish {
     push_says($heavy_full ? 'heavy' : 'all');
 }
 
+# Shadow of admission by measured use: what fit_check would have said, written to log/fit-shadow.jsonl at each
+# admission and at most every 15 s of a wait, and used by nothing. rd_fit.py shadow_summary reads it.
+sub FIT_MAX_BYTES () { 65536 }    # rd-fitlog.py MAX_FIT_BYTES
+sub FIT_MAX_AGE_S () { 90 }
+sub FIT_SHADOW_EVERY_S () { 15 }
+
+# rd-fitlog.py command_key builds the same text from slots/<i>.who and .own (whose cmd is redact_argv's).
+sub fit_key {
+    my ($slug, $cmd) = @_;
+    (my $k = "$slug $cmd") =~ s/[^\x20-\x7e]+/?/g;
+    $k =~ s/--shard[= ][^ ]+/--shard/g;
+    $k =~ s/ +\z//;
+    $k;
+}
+# rd_fit.py blockers: why $new [MB, cores] does not fit beside @$running ([size MB, size cores, MB now, cores
+# now]) on $r {free_mb, busy, cores, io}; an empty list = it fits. test_fit.py holds both to one table of cases.
+sub fit_check {
+    my ($r, $running, $new) = @_;
+    my ($in_use, $cores, $growth) = (0, 0, 0);
+    for (@$running) {
+        my ($size_mb, $size_cores, $mb, $now) = @$_;
+        $in_use += $now;
+        $cores += $size_cores > $now ? $size_cores : $now;
+        $growth += $size_mb - $mb if $size_mb > $mb;
+    }
+    my $outside = ($r->{busy} // 0) - $in_use;
+    $outside = 0 if $outside < 0;
+    my @why;
+    push @why, 'cpu' if $outside + $cores + $new->[1] > $r->{cores} * 1.1;
+    push @why, 'memory' if $r->{free_mb} - $growth - $new->[0] < 4096;
+    push @why, 'disk' if ($r->{io} // 0) > 40;
+    @why;
+}
+sub fit_pair {
+    my ($v) = @_;
+    return undef unless ref $v eq 'ARRAY' && @$v == 2;
+    my @n = map { num_or($_, undef) } @$v;
+    defined $n[0] && defined $n[1] ? \@n : undef;
+}
+# state/fit.json (rd-fitlog.py), or undef when it is missing, unsafe, too big, malformed or too old.
+sub fit_read {
+    my ($text) = small_read("$ROOT/state/fit.json", FIT_MAX_BYTES + 1);
+    return undef if $text eq '' || length $text > FIT_MAX_BYTES;
+    my $f = eval { JSON::PP->new->utf8->max_depth(8)->decode($text) };
+    die $@ if ref $@ eq 'HASH';    # a signal, not bad JSON (fit_shadow)
+    return undef unless ref $f eq 'HASH' && ref $f->{jobs} eq 'HASH' && ref $f->{sizes} eq 'HASH'
+        && defined num_or($f->{t}, undef) && num_or($f->{cores}, 0) && fit_pair($f->{typical});
+    my $age = time - $f->{t};
+    $age >= 0 && $age <= FIT_MAX_AGE_S ? $f : undef;
+}
+# The other runs that hold a slot now: [run label, fit_key]. From the .own files, not the locks: a look at a free
+# slot's lock could cost another runner its try.
+sub fit_running {
+    my @jobs;
+    for my $i (0 .. header_slots() - 1) {
+        my %own = map { /^([a-z_]+)=(.*)$/s ? ($1 => $2) : () }
+            split /\t/, (small_read("$ROOT/slots/$i.own", 8192))[0] =~ s/\n+\z//r;
+        next unless ($own{pid} // '') =~ /^[1-9]\d{0,9}\z/ && defined $own{start} && defined $own{label} && defined $own{cmd};
+        next if $own{label} eq $label || !(kill(0, $own{pid}) || $!{EPERM});
+        my ($slug, $start) = split ' ', (small_read("$ROOT/slots/$i.who", 4096))[0];
+        push @jobs, [$own{label}, fit_key(defined $start && $start eq $own{start} ? $slug : '', $own{cmd})];
+    }
+    @jobs;
+}
+sub fit_verdict {
+    my $f = fit_read() or return (fit => 'no-data');
+    my $live = $OS eq 'linux';    # a Mac's readings need a subprocess: there the sample's have to do
+    my $free = $live ? mem_avail_mb() : num_or($f->{free_mb}, undef);
+    return (fit => 'no-data') unless defined $free;
+    my $typical = fit_pair($f->{typical});
+    my ($busy, %held, @running) = (num_or($f->{busy}, 0));
+    for (fit_running()) {
+        my ($run, $key) = @$_;
+        $held{$run} = 1;
+        push @running, [@{ fit_pair($f->{sizes}{$key}) // $typical }, @{ fit_pair($f->{jobs}{$run}) // [0, 0] }];
+    }
+    # what a sampled job that ended since used is free again
+    for my $run (grep { !$held{$_} } keys %{ $f->{jobs} }) {
+        my ($mb, $cores) = @{ fit_pair($f->{jobs}{$run}) // [0, 0] };
+        $busy -= $cores;
+        $free += $mb unless $live;
+    }
+    my $size = fit_pair($f->{sizes}{fit_key($h{repo_slug}, redact_argv())});
+    my $known = defined $size;
+    $size //= [need_mb() > $typical->[0] ? need_mb() : $typical->[0], $typical->[1]];
+    my $io;
+    ($io) = slurp((test_env('RR_PROC') // '/proc') . '/pressure/io') =~ /^some avg10=([\d.]+)/ if $live;
+    my @why = fit_check({ free_mb => $free, busy => $busy, cores => $f->{cores}, io => num_or($io, 0) }, \@running, $size);
+    (fit => \@why, known => $known ? JSON::PP::true : JSON::PP::false, mb => $size->[0] + 0, cores => $size->[1] + 0);
+}
+my $fit_shadow_at;
+sub fit_shadow {
+    my ($event) = @_;
+    eval {
+        return if $event eq 'waiting' && defined $fit_shadow_at && time - $fit_shadow_at < FIT_SHADOW_EVERY_S;
+        $fit_shadow_at = time;
+        my $line = JSON::PP->new->canonical->encode({ t => int(time), run => $label, event => $event,
+            wgate => $wgate // '-', fit_verdict() });
+        my $fh = log_open('fit-shadow.jsonl') or return;
+        syswrite $fh, "$line\n";
+        close $fh;
+    };
+    # a shadow error never reaches the run; the runner's own signals (fail and the handlers die with a hash) do
+    die $@ if ref $@ eq 'HASH';
+}
+
 sub take_slot {
     my $dir = mk("$ROOT/slots");
     my $heavy0 = $h{heavy_slots};    # the fleet's ceiling: each pass caps it by RAM and scales it afresh
@@ -1354,6 +1460,7 @@ sub take_slot {
                 write_slot_files();
                 leave_waiters();
                 status(sprintf 'SLOT %.1f', time - $t_wait0);    # the client's route.log slot_s
+                fit_shadow('admitted');
                 return;
             }
             push @held, $i;
@@ -1371,6 +1478,7 @@ sub take_slot {
         my $left = $deadline - time;
         # never SLOT here: the client reads SLOT as an admission (it drops a pending move); BUSY carries the wait
         if ($left <= 0) { status(sprintf 'BUSY %.1f', time - $t_wait0); fail(undef, 73) }
+        fit_shadow('waiting');
         my $poll = $h{priority} ? 1 : 5;    # a push job sees a freed slot before the others look again
         my $nap = $left < $poll ? $left : $poll;
         $nap = $every if $every < $nap;
@@ -2800,19 +2908,25 @@ sub redact_argv {
     length $s > 120 ? substr($s, 0, 120) . '...' : $s;
 }
 
-sub run_log {
-    my ($rc) = @_;
-    my $now = time;
+# $ROOT/log/<name> open for appending (rotated to <name>.1 past 5 MB), or undef.
+sub log_open {
+    my ($name) = @_;
     my $dir = "$ROOT/log";
-    return if -l $dir;
+    return undef if -l $dir;
     mkdir $dir, 0700 unless -d $dir;
     chmod 0700, $dir;
-    my $f = "$dir/runs.log";
+    my $f = "$dir/$name";
     my @st = lstat $f;
     rename $f, "$f.1" if @st && -f _ && $st[7] > 5_000_000;
     @st = lstat $f;
     unlink $f if @st && (!-f _ || $st[3] != 1);    # symlink, hardlink or other: replace it
-    sysopen(my $fh, $f, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW, 0600) or return;
+    my $fh;
+    sysopen($fh, $f, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK, 0600) ? $fh : undef;
+}
+sub run_log {
+    my ($rc) = @_;
+    my $now = time;
+    my $fh = log_open('runs.log') or return;
     my $id = sub { my ($v, $re) = @_; defined $v && !ref $v && $v =~ $re ? $v : '?' };
     my $secs = sub { defined $_[0] && defined $_[1] ? sprintf('%.1f', $_[1] - $_[0]) : '-' };
     printf {$fh} "%s repo=%s wt=%s sha=%s outcome=%s prepare_s=%s cmd_s=%s argv=%s\n",

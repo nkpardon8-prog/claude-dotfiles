@@ -4,15 +4,22 @@
 Every INTERVAL_S it appends one JSON line to ~/rr/log/fit.jsonl:
   {"t", "free_mb", "total_mb", "cores", "busy" (cores in use, whole machine), "io" (PSI some avg10 %, or null),
    "wait": runs waiting for a slot,
-   "jobs": [{"run" (rdocker.rrun label), "slot", "start", "cmd", "mb", "db_mb", "cpu_s", "db_cpu_s"}]}
+   "jobs": [{"run" (rdocker.rrun label), "slot", "start", "repo", "cmd", "mb", "db_mb", "cpu_s", "db_cpu_s"}]}
 mb = private memory of the job's process tree; db_mb = anonymous + shared memory of its labelled containers
-(null on a Mac: they live in the Colima VM). cpu_s / db_cpu_s only grow while a job runs. Nothing on the
-worker reads this file, and the watcher never writes anywhere else. `rd-fitlog.py --once` prints one sample.
+(null on a Mac: they live in the Colima VM). cpu_s / db_cpu_s only grow while a job runs.
+
+Each sample also replaces ~/rr/state/fit.json, which rr_runner.pl (fit_shadow) reads:
+  {"t", "cores", "busy", "free_mb", "jobs": {run: [MB, cores] now}, "sizes": {command_key: [MB, cores]},
+   "typical": [MB, cores]}
+Sizes come from the runs seen in fit.jsonl, so a restarted watcher reads them back from there. rd_fit.py replays
+the same file with the same classes. `rd-fitlog.py --once` prints one sample and writes nothing.
 """
 import glob
 import json
+import math
 import os
 import re
+import stat
 import subprocess
 import sys
 import time
@@ -21,13 +28,163 @@ INTERVAL_S = 15
 MAX_BYTES = 40 * 1024 * 1024
 LINUX = sys.platform.startswith("linux")
 
+MEMORY_MARGIN = 1.2
+MIN_RUNS, LAST_RUNS = 3, 20
+UNKNOWN_MB, UNKNOWN_CORES = 4096, 2.0
+MAX_GAP_S = 120           # a longer break between samples says nothing about the cores used in it
+KEEP_KEYS_S = 14 * 86400
+MAX_FIT_KEYS = 300
+MAX_FIT_BYTES = 65536     # rr_runner.pl FIT_MAX_BYTES: it ignores a larger file
+
+
+def open_regular(path):
+    """Tested code can write under ~/rr: never through a symlink, never stuck on a FIFO."""
+    f = os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb")
+    if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+        f.close()
+        raise OSError("%s is not a regular file" % path)
+    return f
+
 
 def read(path, limit=1 << 20):
     try:
-        with open(path, "rb") as f:
+        with open_regular(path) as f:
             return f.read(limit).decode("utf-8", "replace")
     except OSError:
         return ""
+
+
+def command_key(repo, cmd):
+    """rr_runner.pl fit_key builds the same text for a job about to start."""
+    text = re.sub(r"[^\x20-\x7e]+", "?", "%s %s" % (repo, cmd))
+    return re.sub(r"--shard[= ][^ ]+", "--shard", text).rstrip(" ")
+
+
+def percentile(values, p):
+    ordered = sorted(values)
+    return ordered[min(len(ordered) - 1, int(p * len(ordered)))]
+
+
+class Sizes:
+    """What each command used in the runs that have already ended."""
+
+    def __init__(self):
+        self.runs, self.typical_size = {}, None
+
+    def finished(self, key, t, mb, cores):
+        self.runs[key] = (self.runs.pop(key, []) + [(t, mb, cores)])[-LAST_RUNS:]
+        self.typical_size = None
+
+    def forget_unused(self, now):
+        for key in [k for k, runs in self.runs.items() if runs[-1][0] < now - KEEP_KEYS_S]:
+            del self.runs[key]
+            self.typical_size = None
+
+    def of(self, key):
+        """-> (MB, cores), known?"""
+        runs = self.runs.get(key, [])
+        if len(runs) < MIN_RUNS:
+            return self.typical(), False
+        return (max(mb for _, mb, _ in runs) * MEMORY_MARGIN, percentile([c for _, _, c in runs], .75)), True
+
+    def typical(self):
+        if self.typical_size is None:
+            done = [r for runs in self.runs.values() for r in runs]
+            self.typical_size = (UNKNOWN_MB, UNKNOWN_CORES) if len(done) < MIN_RUNS else (
+                percentile([mb for _, mb, _ in done], .75) * MEMORY_MARGIN, percentile([c for _, _, c in done], .75))
+        return self.typical_size
+
+    def latest_known(self):
+        """The keys with a size, the most recently finished first."""
+        return [k for k in reversed(list(self.runs)) if len(self.runs[k]) >= MIN_RUNS]
+
+
+class History:
+    """Follows the rows of fit.jsonl: what each running job uses now, and the Sizes of those that ended."""
+
+    def __init__(self):
+        self.sizes, self.live, self.t = Sizes(), {}, None
+
+    def add(self, row):
+        """-> {run: highest MB} of the runs that ended since the last row"""
+        t, usage = row["t"], []
+        for j in row["jobs"]:
+            mb, cpu = j["mb"] + (j["db_mb"] or 0), j["cpu_s"] + (j["db_cpu_s"] or 0)
+            if not (math.isfinite(mb) and math.isfinite(cpu)):
+                raise ValueError("not a number in %r" % j)
+            usage.append((str(j["run"]), command_key(j.get("repo", ""), j["cmd"]), mb, cpu))
+        gap = t - self.t if self.t is not None else 0
+        self.t = t
+        for run, key, mb, cpu in usage:
+            r = self.live.setdefault(run, {"key": key, "t0": t, "cpu": cpu, "used": 0.0, "cores": 0.0, "max_mb": 0})
+            used = max(0.0, cpu - r["cpu"])     # a restarted watcher counts from less
+            if r["t0"] != t and 0 < gap <= MAX_GAP_S:
+                r["cores"] = used / gap
+            r.update(t=t, mb=mb, max_mb=max(r["max_mb"], mb), cpu=cpu, used=r["used"] + used)
+        ended = {}
+        for run in set(self.live) - {u[0] for u in usage}:
+            r = self.live.pop(run)
+            if r["t"] > r["t0"]:
+                self.sizes.finished(r["key"], r["t"], r["max_mb"], r["used"] / (r["t"] - r["t0"]))
+                ended[run] = r["max_mb"]
+        return ended
+
+
+def rows_of(lines):
+    for line in lines:
+        try:
+            row = json.loads(line)
+            if math.isfinite(row["t"] + row["free_mb"] + row["cores"]) and isinstance(row["jobs"], list):
+                yield row
+        except (ValueError, KeyError, TypeError, RecursionError):
+            continue
+
+
+def history_from(path, now):
+    """The History that the samples in <path>.1 and <path> left behind; a row that is not one is skipped."""
+    history = History()
+    for part in (path + ".1", path):
+        try:
+            f = open_regular(part)
+        except OSError:
+            continue
+        with f:
+            for row in rows_of(iter(lambda: f.readline(1 << 20), b"")):
+                if row["t"] > now:
+                    continue
+                try:
+                    history.add(row)
+                except (KeyError, TypeError, ValueError, OverflowError, AttributeError):
+                    continue
+    return history
+
+
+def fit_text(row, history):
+    history.sizes.forget_unused(row["t"])
+
+    def rounded(mb, cores):
+        return [math.ceil(mb), round(cores, 2)]
+    keys = history.sizes.latest_known()[:MAX_FIT_KEYS]
+    while True:
+        text = json.dumps({
+            "t": row["t"], "cores": row["cores"], "busy": row["busy"], "free_mb": row["free_mb"],
+            "jobs": {run: rounded(r["mb"], r["cores"]) for run, r in history.live.items()},
+            "sizes": {k: rounded(*history.sizes.of(k)[0]) for k in keys},
+            "typical": rounded(*history.sizes.typical())}, separators=(",", ":"))
+        if len(text) <= MAX_FIT_BYTES or not keys:
+            return text
+        keys = keys[:len(keys) // 2]
+
+
+def replace_file(path, text):
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    tmp = path + ".tmp"
+    if os.path.lexists(tmp):
+        os.unlink(tmp)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+    os.replace(tmp, path)
 
 
 def command_output(argv, timeout=10):
@@ -42,7 +199,8 @@ def held_jobs(root):
     """The jobs holding a slot now, from slots/<i>.own; a dead pid's leftover file is skipped."""
     jobs = []
     for path in glob.glob(os.path.join(root, "slots", "*.own")):
-        own = dict(p.split("=", 1) for p in read(path, 8192).strip().split("\t") if "=" in p)
+        own = dict(p.split("=", 1) for p in read(path, 8192).rstrip("\n").split("\t") if "=" in p)
+        who = read(path[:-4] + ".who", 4096).split()
         try:
             pid, start, slot = int(own["pid"]), int(own["start"]), int(os.path.basename(path)[:-4])
             os.kill(pid, 0)
@@ -51,7 +209,7 @@ def held_jobs(root):
         except (KeyError, ValueError, OSError):
             continue
         jobs.append({"run": own.get("label", ""), "slot": slot, "start": start, "pid": pid,
-                     "cmd": own.get("cmd", "")})
+                     "repo": who[0] if len(who) > 1 and who[1] == own["start"] else "", "cmd": own.get("cmd", "")})
     return sorted(jobs, key=lambda j: j["slot"])
 
 
@@ -208,13 +366,18 @@ def append(path, row):
 
 def main():
     root, tracker = os.path.expanduser("~/rr"), Tracker()
-    once = "--once" in sys.argv[1:]
     row, state = sample(root, tracker, None)
-    while not once:
-        append(os.path.join(root, "log", "fit.jsonl"), row)
+    if "--once" in sys.argv[1:]:
+        print(json.dumps(row, indent=1))
+        return
+    log = os.path.join(root, "log", "fit.jsonl")
+    history = history_from(log, row["t"])
+    while True:
+        append(log, row)
+        history.add(row)
+        replace_file(os.path.join(root, "state", "fit.json"), fit_text(row, history))
         time.sleep(INTERVAL_S)
         row, state = sample(root, tracker, state)
-    print(json.dumps(row, indent=1))
 
 
 if __name__ == "__main__":

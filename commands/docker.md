@@ -370,6 +370,14 @@ that one worker, even while others sit idle.
   the pool stayed busy, an unpushable repo) or **`fallback-local`** (ran here because the pool failed,
   below). The runner writes runs.log once per run id (a helper fork that caught the runner's signal
   used to write a duplicate row, seen on hp as 15 doubled `abandoned-setup` rows).
+- **Measured use, recorded only (no admission acts on it):** `share/rd-fitlog.py` samples a worker every 15 s
+  into `~/rr/log/fit.jsonl` (each running job's memory and CPU, containers included on Linux) and publishes
+  `~/rr/state/fit.json`: use now per run, and a size per repo + command (`--shard` values joined; highest memory
+  of its last 20 runs x 1.2, p75 cores, from 3 runs on; 14 days unused = dropped). At each admission, and at most
+  every 15 s of a slot wait, the runner writes to `~/rr/log/fit-shadow.jsonl` what those sizes would have said:
+  `event` admitted / waiting, `wgate`, `fit` = blockers (`cpu` / `memory` / `disk`; `[]` = it fits) or `"no-data"`
+  (no usable `fit.json` of the last 90 s), `known`, `mb`, `cores` (0600, rotated at 5 MB). `rd_fit.py`
+  `shadow_summary(shadow_events(lines), rd_fitlog.rows_of(lines))` compares it with today's rules.
 - **Git state on the mini:** `git rev-parse HEAD` is the laptop's HEAD SHA; the checkout is detached
   (`--abbrev-ref HEAD` prints `HEAD`, not the branch); the working tree equals the laptop's (dirty files
   included), but the index is plain HEAD, so staged changes show as unstaged. Clean laptop -> clean mini.
