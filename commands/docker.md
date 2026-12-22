@@ -520,6 +520,11 @@ that one worker, even while others sit idle.
   (worker, start, running, owner, from, command); **`rrun --mine`** only yours. `rdocker status` has an
   `rrun job` row per run of this machine (worker, start, owner, pid, command). **Never kill a job that
   is not yours**: check the owner first.
+- **Used compute vs jobs:** `rdocker usage [hours]` lists, per machine, jobs held of slots open, real CPU,
+  memory, disk wait and runs waiting now, then slot time held next to the CPU the jobs used, and names what
+  holds it back (`JOB LIMIT` = slots full while the CPU has room, `DISK`, `MEMORY`, `FULL`). `max_slots` is only
+  a ceiling: past the base slots a worker takes one more job only while 25 % of its memory is free and its load
+  is at most 1.5 per core (`spare_room`), so raise a ceiling when a machine keeps showing `JOB LIMIT`.
 - **Exactly once:** the mini prepares everything (checkout, overlay, `npm ci`, slot), then reports READY
   and waits; the command starts **only** when the laptop answers GO. Mini lost before GO was sent (push
   fails, or the link drops during prepare) → one immediate retry if the mini answers; if it does not
