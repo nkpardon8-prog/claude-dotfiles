@@ -8,6 +8,8 @@
 #   - com.rdocker.worker LaunchDaemon (rd-worker-mac: keep-awake while sharing (lid closed or on battery too, off below 10 % battery), sshd re-kick, the
 #     jobs count for the menu bar, the owner's "Off now (stop jobs)", the ~/rr prune every 10 min) and the
 #     prune it runs as rd: server/rd-tune.sh -> /usr/local/libexec/rd-tune
+#   - com.rdocker.runs-public (rd-runs-public.py, as rd): its recent runs without private text, for the owner's
+#     reporter
 #   - com.rdocker.doctor (install-doctor-mac.sh) and com.rdocker.power (install-power-mac.sh)
 #   - the owner's reporter (his LaunchAgent com.rdocker.reporter), when it is installed: new rd-reporter.mjs + restart
 # Never touches the share level, the rd user, the sshd config or Tailscale (setup-mac-worker.sh owns those).
@@ -23,7 +25,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 SRC=$(cd "$(dirname "$0")" && pwd)
-for f in rdocker-share.sh rd-worker-mac.sh com.rdocker.worker.plist install-doctor-mac.sh install-power-mac.sh; do
+for f in rdocker-share.sh rd-worker-mac.sh com.rdocker.worker.plist rd-runs-public.py com.rdocker.runs-public.plist install-doctor-mac.sh install-power-mac.sh; do
   [ -f "$SRC/$f" ] || { echo "install-worker-mac: $f missing next to this script"; exit 1; }
 done
 TUNE="$SRC/rd-tune.sh"; [ -f "$TUNE" ] || TUNE="$SRC/../server/rd-tune.sh"
@@ -61,6 +63,16 @@ launchctl bootout system/com.rdocker.worker 2>/dev/null || true
 launchctl bootstrap system /Library/LaunchDaemons/com.rdocker.worker.plist
 echo "WORKER-SET"
 
+RD_HOME=$(dscl . -read "/Users/$RD_USER" NFSHomeDirectory 2>/dev/null | awk '{ print $2 }')
+[ -n "$RD_HOME" ] || { echo "install-worker-mac: no user $RD_USER"; exit 1; }
+RP=/Library/LaunchDaemons/com.rdocker.runs-public.plist
+install -o root -g wheel -m 755 "$SRC/rd-runs-public.py" /usr/local/libexec/rd-runs-public.py
+sed -e "s#__USER__#$RD_USER#g" -e "s#__HOME__#$RD_HOME#g" "$SRC/com.rdocker.runs-public.plist" > "$RP.tmp"
+chmod 644 "$RP.tmp" && mv -f "$RP.tmp" "$RP"
+launchctl bootout system/com.rdocker.runs-public 2>/dev/null || true
+launchctl bootstrap system "$RP"
+echo "RUNS-PUBLIC-SET"
+
 sh "$SRC/install-doctor-mac.sh" --user "$RD_USER"
 sh "$SRC/install-power-mac.sh"
 
@@ -82,7 +94,7 @@ fi
 
 state() { s=$(launchctl print "$1" 2>/dev/null | awk '$1 == "state" { print $3; exit }'); echo "${s:-NOT LOADED}"; }
 echo "---- status"
-for l in sshd worker doctor power; do echo "com.rdocker.$l: $(state "system/com.rdocker.$l")"; done
+for l in sshd worker runs-public doctor power; do echo "com.rdocker.$l: $(state "system/com.rdocker.$l")"; done
 [ -n "${OUID:-}" ] && echo "com.rdocker.reporter: $(state "gui/$OUID/com.rdocker.reporter")"
 [ -n "${OUID:-}" ] && launchctl print "gui/$OUID/com.rdocker.reporter-ctl" >/dev/null 2>&1 && echo "com.rdocker.reporter-ctl: $(state "gui/$OUID/com.rdocker.reporter-ctl")"
 echo "share level: $(/usr/local/libexec/rdocker-share level) (sticky; only the owner's switch or menu changes it)"

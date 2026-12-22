@@ -500,3 +500,38 @@ test('runs.log owner= -> session tag; agentNames reads windows and captions (1.8
     { id: 'ba3b7c7f', name: 'ai-notes tab', proj: 'dentall' }, // control characters collapse to spaces
   ]);
 });
+
+test('lent Mac: runs come from the pool user public file only when its own log is unreadable, each once', () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'pubruns-'));
+  const own = path.join(d, 'rr', 'log', 'runs.log');
+  const pubFile = path.join(d, 'public.log');
+  const status = path.join(d, 'status');
+  const at = Math.floor(Date.now() / 1000) * 1000 - 60_000;
+  const line = (argv, run, ts = at) => `${new Date(ts).toISOString().replace('.000Z', '+0000')} repo=x wt=- sha=- outcome=rc=0 prepare_s=1.0 cmd_s=2.0 argv=${argv}\trun=${run} cls=${argv} wait_s=4.0\n`;
+  const cfg = { name: 't', rrRoot: path.join(d, 'rr'), statusFile: status, publicRunsFile: pubFile, poolUser: os.userInfo().username };
+  const collector = (over = {}) => new r.Collector({ ...cfg, ...over }, 'darwin');
+  const argvs = (c) => c.newRuns().map((x) => x.argv);
+  fs.writeFileSync(pubFile, line('heavy', 'a'));
+
+  assert.deepEqual(argvs(collector()), [], 'no status file: not a lent Mac');
+  fs.writeFileSync(status, 'jobs=0 ts=1\n');
+  assert.deepEqual(argvs(collector({ poolUser: 'root' })), [], 'owned by someone else than the pool user');
+  fs.symlinkSync(pubFile, path.join(d, 'link.log'));
+  assert.deepEqual(argvs(collector({ publicRunsFile: path.join(d, 'link.log') })), [], 'a symlink');
+
+  const c = collector();
+  assert.deepEqual(c.newRuns(), [{ ts: at, repo: 'x', outcome: 'rc=0', prepS: 1, cmdS: 2, argv: 'heavy', waitS: 4, owner: null }]);
+  fs.writeFileSync(`${pubFile}.tmp`, line('heavy', 'a') + line('light', 'b') + line('db', 'left-by-a-dead-publisher', at - 3 * 3600_000));
+  fs.renameSync(`${pubFile}.tmp`, pubFile);
+  assert.deepEqual(argvs(c), ['light']);
+  assert.deepEqual(argvs(c), []);
+
+  fs.mkdirSync(path.dirname(own), { recursive: true });
+  fs.writeFileSync(own, line('own', 'c'));
+  assert.deepEqual(argvs(collector()), ['own']);
+  if (process.getuid() !== 0) {
+    fs.chmodSync(own, 0o000);
+    assert.deepEqual(argvs(collector()), ['heavy', 'light']);
+  }
+  fs.rmSync(d, { recursive: true });
+});

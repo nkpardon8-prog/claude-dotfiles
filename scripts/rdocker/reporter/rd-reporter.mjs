@@ -35,7 +35,7 @@
 //   watts: the root rd-power sampler if present, else on laptops whole-system draw from ioreg
 //   AppleSmartBattery (adapter input on AC, incl. charging; battery discharge otherwise).
 // rrun: running jobs from <rrRoot>/slots/*.who (+ each job's cap, timeoutS, from <i>.own), finished
-//   runs from <rrRoot>/log/runs.log. Linux: deadSlots = slots whose lock is still held (/proc/locks)
+//   runs from <rrRoot>/log/runs.log (a lent Mac whose reporter cannot read it: see lend below). Linux: deadSlots = slots whose lock is still held (/proc/locks)
 //   while the runner named in <i>.who is dead (readSlots; not measured on macOS).
 //   queued / waitS: the runner's waiter list <rrRoot>/wait/<pid> (live pids; every OS), their mean age.
 // Pool health (about once a minute): rd-doctor's status file (/run/rdocker/doctor, macOS <rrRoot>/state/
@@ -51,6 +51,8 @@
 //   root's rd-worker-mac status file /Users/Shared/rdocker/status ("jobs=N ts=EPOCH": pool jobs running
 //   here) and the pool user's (rd) CPU from ps. All three are readable by the owner, whose reporter
 //   cannot read rd's ~/rr (the Air: reporter `air` runs as the owner). Sent only where the status file exists.
+//   Finished runs there come from /Users/Shared/rdocker-runs/runs.log (share/rd-runs-public.py, run by rd:
+//   the last hour, no private text), read only when rd owns it.
 // Agent hosts (agentTokens, every 10 min in a niced child): Claude Code + Codex token usage per local day
 //   from ~/.claude/projects and ~/.codex/sessions, read incrementally (see agent tokens below).
 // Agent hosts (reach, about once a minute): a plain TCP connect to every enabled pool worker's rd sshd
@@ -71,7 +73,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const VERSION = '1.8.2'; // 1.8.2: share level high has no RAM cap (lend.ram null); 1.8.1: --install-self (self-update from the owner's dotfiles, see self-update below), the lent-Mac owner's version marker; 1.8.0: agents (agent hosts: session tag -> /line window name + folder, refreshed once a minute), runs[].owner (session tag from runs.log owner=) + runs[].waitS; 1.7.0: agentTokens (agent hosts: Claude Code + Codex tokens per local day, incremental background scan); 1.6.0: controlOnly (a share-control helper for a Mac whose stats reporter is another user); 1.5.0: reach (agent hosts: TCP connect time to each pool worker's sshd); 1.4.0: share control (owner opt-in shareControl; lend.ram); 1.3.0: lend (Mac share level, pool jobs here + last job, pool user CPU), route.last; 1.2.0: queued from <rrRoot>/wait (every OS), health wait1h/setup1h/day, route; 1.1.0: jobs[].timeoutS, deadSlots
+export const VERSION = '1.9.0'; // 1.9.0: lent Macs send finished runs from rd's public runs.log (share/rd-runs-public.py); 1.8.2: share level high has no RAM cap (lend.ram null); 1.8.1: --install-self (self-update from the owner's dotfiles, see self-update below), the lent-Mac owner's version marker; 1.8.0: agents (agent hosts: session tag -> /line window name + folder, refreshed once a minute), runs[].owner (session tag from runs.log owner=) + runs[].waitS; 1.7.0: agentTokens (agent hosts: Claude Code + Codex tokens per local day, incremental background scan); 1.6.0: controlOnly (a share-control helper for a Mac whose stats reporter is another user); 1.5.0: reach (agent hosts: TCP connect time to each pool worker's sshd); 1.4.0: share control (owner opt-in shareControl; lend.ram); 1.3.0: lend (Mac share level, pool jobs here + last job, pool user CPU), route.last; 1.2.0: queued from <rrRoot>/wait (every OS), health wait1h/setup1h/day, route; 1.1.0: jobs[].timeoutS, deadSlots
 const INGEST_V = 1;
 const SAMPLE_MS = 5_000;
 const SLOW_MS = 60_000;
@@ -519,6 +521,18 @@ export function parseRunsLog(text) {
 const RUN_KEYS = ['ts', 'repo', 'outcome', 'prepS', 'cmdS', 'argv', 'waitS', 'owner']; // waitS, owner: 1.8.0 (absent on lines without the v2 tail)
 const frameRun = (r) => Object.fromEntries(RUN_KEYS.map((k) => [k, r[k]]));
 
+/** rd-runs-public writes at most this much (share/rd-runs-public.py OUT_MAX). */
+const PUBLIC_RUNS_MAX = 256 << 10;
+/** Older public lines are never sent, so a sent one can be forgotten then (a dead publisher leaves its file behind). */
+const PUBLIC_SEEN_MS = 2 * 3600_000;
+
+/** The uid of account `user`, or null when there is none. */
+function uidOf(user) {
+  if (!/^[a-z_][a-z0-9_.-]*$/i.test(user)) return null;
+  const r = spawnSync('/usr/bin/id', ['-u', user], { encoding: 'utf8', timeout: 5000 });
+  return r.status === 0 ? Number(r.stdout.trim()) : null;
+}
+
 // ---------------------------------------------------------------------------- client routes (agent hosts)
 /**
  * The client's route.log (rd_run.py record: ONE line per rrun, its final placement) -> rrun entries:
@@ -804,12 +818,13 @@ function openRegular(file) {
   return null; // a FIFO, device or directory
 }
 
-/** A whole small regular file, or null when it is missing, not a regular file, or over `max` bytes. */
-export function readBounded(file, max) {
+/** A whole small regular file, or null when it is missing, not a regular file, over `max` bytes, or (with `uid`) owned by another user. */
+export function readBounded(file, max, uid = null) {
   const fd = openRegular(file);
   if (fd === null) return null;
   try {
-    if (fs.fstatSync(fd).size > max) return null;
+    const st = fs.fstatSync(fd);
+    if (st.size > max || (uid !== null && st.uid !== uid)) return null;
     const buf = Buffer.alloc(max + 1);
     const n = fs.readSync(fd, buf, 0, buf.length, 0);
     return n > max ? null : buf.subarray(0, n).toString('utf8'); // grew while reading: refuse
@@ -1751,6 +1766,9 @@ export class Collector {
     this.shareFile = expandHome(cfg.shareFile ?? process.env.RR_SHARE_FILE ?? (shared ? `${shared}/share` : ''));
     this.statusFile = expandHome(cfg.statusFile ?? process.env.RD_STATUS_FILE ?? (shared ? `${shared}/status` : ''));
     this.poolUser = String(cfg.poolUser ?? 'rd');
+    this.publicRunsFile = expandHome(cfg.publicRunsFile ?? (shared ? `${shared}-runs/runs.log` : ''));
+    this.poolUid = null; // looked up on first use
+    this.publicSeen = null; // public runs.log line -> ts, for the lines already sent
     // when a pool job last ran here (the status count is live only): kept across restarts in a small file
     this.lendStateFile = expandHome(cfg.lendStateFile ?? '~/.local/state/rdocker/lend-last-job');
     this.lendJobAt = undefined; // loaded on first use
@@ -1945,9 +1963,10 @@ export class Collector {
     const f = path.join(this.rrRoot, 'log', 'runs.log');
     let st;
     try {
+      fs.accessSync(f, fs.constants.R_OK);
       st = fs.statSync(f);
     } catch {
-      return [];
+      return this.publicRuns();
     }
     const first = this.runsPos === null;
     const rotated = !first && (st.ino !== this.runsPos.ino || st.size < this.runsPos.size);
@@ -1965,6 +1984,26 @@ export class Collector {
     } finally {
       fs.closeSync(fd);
     }
+  }
+
+  /** A lent Mac's new runs from the pool user's public copy (replaced whole each time, so tracked by line). */
+  publicRuns(now = Date.now()) {
+    if (!this.statusFile || !this.publicRunsFile || !fs.existsSync(this.statusFile)) return [];
+    this.poolUid ??= uidOf(this.poolUser);
+    if (this.poolUid === null) return [];
+    const text = readBounded(this.publicRunsFile, PUBLIC_RUNS_MAX, this.poolUid);
+    if (text === null) return [];
+    const first = this.publicSeen === null;
+    this.publicSeen ??= new Map();
+    for (const [line, ts] of this.publicSeen) if (ts < now - PUBLIC_SEEN_MS) this.publicSeen.delete(line);
+    const runs = [];
+    for (const line of text.split('\n')) {
+      const [run] = parseRunsLog(line);
+      if (!run || run.ts < now - PUBLIC_SEEN_MS || this.publicSeen.has(line)) continue;
+      this.publicSeen.set(line, run.ts);
+      runs.push(frameRun(run));
+    }
+    return first ? runs.slice(-15) : runs.slice(-50);
   }
 
   /** PoolHealth now, or null on a machine with neither a doctor nor a runs.log. */
