@@ -186,6 +186,7 @@ cat > "$PL.tmp" <<PLIST
 <key>Label</key><string>com.rdocker.sshd</string>
 <key>ProgramArguments</key><array><string>/usr/sbin/sshd</string><string>-D</string><string>-f</string><string>$CONF</string></array>
 <key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ThrottleInterval</key><integer>15</integer>
+<key>ProcessType</key><string>Interactive</string>
 </dict></plist>
 PLIST
 /bin/chmod 644 "$PL.tmp"; /usr/sbin/chown root:wheel "$PL.tmp"; /bin/mv -f "$PL.tmp" "$PL"
