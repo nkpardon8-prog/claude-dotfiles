@@ -699,9 +699,10 @@ sub spare_stamp {
 # are the load. Kept 5 s: the slot wait loop asks again and again. The probe carries this sub too (rd_pool.py).
 my @mac_load;
 sub mac_load1 {
+    my ($always) = @_;    # sample even under one per core
     my ($load) = sysctl_n("vm.loadavg") =~ /([\d.]+)/;
     my ($ncpu) = sysctl_n("hw.ncpu") =~ /^(\d+)/;
-    return $load unless defined $load && $ncpu && $load > $ncpu;
+    return $load unless defined $load && $ncpu && ($always || $load > $ncpu);
     return $mac_load[1] if @mac_load && CORE::time() - $mac_load[0] < 5;
     my $out = $ENV{RR_SYSCTL_cpu_sample} // `/usr/sbin/iostat -n 0 -c 2 -w 1 2>/dev/null`;
     my ($idle) = $out =~ /^\s*\d+\s+\d+\s+(\d+)\s[^\n]*\n?\z/m;    # the last line: us sy id, then the load
@@ -838,6 +839,9 @@ sub cpu_plan {
     if (defined $load && $load =~ /^\d+(?:\.\d+)?$/ && cpu_lock()) {
         my ($held, $waiting) = peer_shares($threads);
         my $free = min_defined($cores - $held, $threads - $load);
+        # Peers seldom use all they were promised (nickmbp: 14 of 18 cores promised, 45 % idle): on a Mac, whose
+        # load is a CPU sample, half of the idle cores are free too.
+        if ($OS ne 'linux' && $held) { my $idle = $threads - mac_load1(1); $free = $idle / 2 if $idle / 2 > $free }
         $share = int($free / (1 + $waiting));
         $share = $floor if $share < $floor;
         $share = $cores if $share > $cores;

@@ -1118,6 +1118,24 @@ class RunnerTest(unittest.TestCase):
             self.assertEqual(f.read(), "1\n")
 
 
+    def test_a_mac_job_takes_half_the_idle_cores_its_peers_were_promised(self):
+        slots_dir = os.path.join(self.root, "slots")
+        os.makedirs(slots_dir, exist_ok=True)
+        h = open(os.path.join(slots_dir, "0"), "a")
+        self.addCleanup(h.close)
+        fcntl.flock(h, fcntl.LOCK_EX)
+        wfile(os.path.join(slots_dir, "0.cpu"), "18\n")
+
+        def workers(idle):
+            sample = " us sy id   1m   5m   15m\n %d  0 %d  27.0 26.0 23.0\n" % (100 - idle, idle)
+            cmd, _, _ = self.ran(["npx", "vitest", "run"], slots=9, env_more=dict(
+                self.share("high", self.NICK), RR_OS="darwin", RR_SYSCTL_vm_loadavg="{ 27.0 26.0 23.0 }",
+                RR_SYSCTL_cpu_sample=sample, RR_SYSCTL_kern_memorystatus_level="80",
+                RR_SYSCTL_kern_memorystatus_vm_pressure_level="1"))
+            return int(re.search(r"--maxWorkers=(\d+)$", cmd).group(1))
+        self.assertEqual(workers(50), 4)     # 9 idle cores
+        self.assertEqual(workers(0), 2)      # none idle: the floor, 18 / 9
+
     def test_vitest_gets_max_workers_after_run_unless_the_caller_chose(self):
         cmd, _, line = self.ran(["npx", "vitest", "run", "src", "--bail", "--", "x"], slots=8)
         self.assertEqual(cmd, "npx vitest run --maxWorkers=2 src --bail -- x")
