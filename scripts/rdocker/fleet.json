@@ -61,7 +61,7 @@
         "worker"
       ],
       "speed": 3.0,
-      "max_slots": 22,
+      "max_slots": 16,
       "heavy_slots": 10,
       "mem_gb": 64,
       "enabled": true,
