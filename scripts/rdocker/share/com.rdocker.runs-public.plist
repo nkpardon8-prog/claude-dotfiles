@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- rd-runs-public on a lent Mac worker: a LaunchDaemon that runs as the rd user and republishes its recent
+     runs.log, without private text, for the owner's reporter. Installed by install-worker-mac.sh, which
+     fills in __USER__ and __HOME__. -->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.rdocker.runs-public</string>
+  <key>ProgramArguments</key><array><string>/usr/bin/python3</string><string>/usr/local/libexec/rd-runs-public.py</string></array>
+  <key>UserName</key><string>__USER__</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>HOME</key><string>__HOME__</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>30</integer>
+  <key>Nice</key><integer>10</integer>
+  <key>StandardOutPath</key><string>/dev/null</string>
+  <key>StandardErrorPath</key><string>__HOME__/Library/Logs/rd-runs-public.log</string>
+</dict>
+</plist>

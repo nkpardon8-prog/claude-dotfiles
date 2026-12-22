@@ -448,6 +448,26 @@ class Units(unittest.TestCase):
         for dep in ("install-doctor-mac.sh", "install-power-mac.sh", "com.rdocker.worker.plist"):
             self.assertTrue(os.path.exists(os.path.join(SHARE_DIR, dep)), dep)
 
+    def test_root_never_touches_the_pool_users_public_runs_folder(self):
+        code = "\n".join(x for x in read(INSTALL).split("\n") if not x.lstrip().startswith("#"))
+        self.assertNotIn("/Users/Shared/rdocker-runs", code)
+
+    def test_a_failed_runs_public_bootstrap_still_reaches_the_doctor_and_power_steps(self):
+        d = tempfile.mkdtemp(prefix="rdk-rp-", dir=rdmods.TEST_HOME)
+        self.addCleanup(shutil.rmtree, d, True)
+        shutil.copy(os.path.join(SHARE_DIR, "com.rdocker.runs-public.plist"), d)
+        for name in ("doctor", "power"):
+            write(os.path.join(d, "install-%s-mac.sh" % name), "echo %s-ran\n" % name)
+        t = read(INSTALL)
+        end = 'sh "$SRC/install-power-mac.sh"\n'
+        step = t[t.index("runs_public() {"):t.index(end) + len(end)].replace("/Library/LaunchDaemons", d)
+        fakes = ('dscl() { echo "NFSHomeDirectory: /Users/rd"; }\ninstall() { :; }\n'
+                 'launchctl() { [ "$1" != bootstrap ]; }\n')
+        r = subprocess.run(["/bin/sh", "-c", "set -e\nRD_USER=rd SRC=%s\n%s%s" % (d, fakes, step)],
+                           capture_output=True, text=True, timeout=30, env=rdmods.child_env(d))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertRegex(r.stdout, r"(?s)RUNS-PUBLIC-FAILED.*doctor-ran.*power-ran")
+
 
 class Setup(unittest.TestCase):
     """setup-mac-worker.sh: the one Mac worker installer. It needs root, so the suite checks its parsing, its

@@ -104,6 +104,11 @@ changes system settings (sleep, firewall, Remote Login).
 
 Without `--docker` the Mac has no Docker for jobs: its fleet.json entry leaves out the `db` class (the Air).
 
+`install-worker-mac.sh` also installs `com.rdocker.runs-public` (`rd-runs-public.py`, run as `rd`): the owner's
+reporter cannot read `rd`'s `runs.log`, so every 30 s this writes the last hour of it, without command lines,
+chat ids or client versions, to `/Users/Shared/rdocker-runs/runs.log`; reporter 1.9.0+ reads that file (only when
+`rd` owns it), so the Mac's jobs count on the dashboard.
+
 `install-worker-mac.sh` (also on its own, to refresh the daemons; it makes the same share-folder owner
 check) installs `rdocker-share` in `/usr/local/bin` (for you and the menu) and a root-owned copy in
 `/usr/local/libexec` that the root daemon runs (never through PATH: `/usr/local/bin` is yours on an Intel
