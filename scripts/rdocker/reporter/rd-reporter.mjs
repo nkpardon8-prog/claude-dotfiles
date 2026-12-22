@@ -525,6 +525,10 @@ const frameRun = (r) => Object.fromEntries(RUN_KEYS.map((k) => [k, r[k]]));
 const PUBLIC_RUNS_MAX = 256 << 10;
 /** Older public lines are never sent, so a sent one can be forgotten then (a dead publisher leaves its file behind). */
 const PUBLIC_SEEN_MS = 2 * 3600_000;
+/** More than a full file of the shortest lines. */
+const PUBLIC_SEEN_MAX = 5000;
+/** Exactly what rd-runs-public writes; the file is outside data, so anything else is dropped. */
+const PUBLIC_LINE = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d{4} repo=[A-Za-z0-9._-]{1,80} wt=- sha=- outcome=(?:[a-z-]{1,24}(?: rc=\d{1,3})?|rc=\d{1,3}) prepare_s=(?:-|\d{1,7}(?:\.\d{1,3})?) cmd_s=(?:-|\d{1,7}(?:\.\d{1,3})?) argv=(-|[a-z]{1,16})\trun=(?:-|[A-Za-z0-9._-]{1,64}) cls=\1 wait_s=(?:-|\d{1,7}(?:\.\d{1,3})?)$/;
 
 /** The uid of account `user`, or null when there is none. */
 function uidOf(user) {
@@ -1996,14 +2000,22 @@ export class Collector {
     const first = this.publicSeen === null;
     this.publicSeen ??= new Map();
     for (const [line, ts] of this.publicSeen) if (ts < now - PUBLIC_SEEN_MS) this.publicSeen.delete(line);
-    const runs = [];
+    const unsent = new Map(); // line -> run, in file order (oldest first)
     for (const line of text.split('\n')) {
+      if (!PUBLIC_LINE.test(line) || this.publicSeen.has(line)) continue;
       const [run] = parseRunsLog(line);
-      if (!run || run.ts < now - PUBLIC_SEEN_MS || this.publicSeen.has(line)) continue;
-      this.publicSeen.set(line, run.ts);
-      runs.push(frameRun(run));
+      if (run.ts >= now - PUBLIC_SEEN_MS && run.ts <= now + 60_000) unsent.set(line, run);
     }
-    return first ? runs.slice(-15) : runs.slice(-50);
+    const all = [...unsent];
+    // A start sends the newest 15, as for the own log, and gives up the older ones; later, what
+    // does not fit this frame stays unmarked for the next one.
+    const send = first ? all.slice(-15) : all.slice(0, 50);
+    for (const [line, run] of first ? all : send) this.publicSeen.set(line, run.ts);
+    for (const line of this.publicSeen.keys()) {
+      if (this.publicSeen.size <= PUBLIC_SEEN_MAX) break;
+      this.publicSeen.delete(line);
+    }
+    return send.map(([, run]) => frameRun(run));
   }
 
   /** PoolHealth now, or null on a machine with neither a doctor nor a runs.log. */

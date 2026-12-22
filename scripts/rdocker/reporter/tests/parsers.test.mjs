@@ -1,5 +1,6 @@
 // Parser tests for rd-reporter.mjs. Zero deps: `node --test reporter/tests/`.
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { createHmac } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -534,4 +535,59 @@ test('lent Mac: runs come from the pool user public file only when its own log i
     assert.deepEqual(argvs(collector()), ['heavy', 'light']);
   }
   fs.rmSync(d, { recursive: true });
+});
+
+function lentMac() {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'pubruns-'));
+  const file = path.join(d, 'public.log');
+  fs.writeFileSync(path.join(d, 'status'), 'jobs=0 ts=1\n');
+  const now = Math.floor(Date.now() / 1000) * 1000;
+  const line = (run, ago = 60_000) => `${new Date(now - ago).toISOString().replace('.000Z', '+0000')} repo=x wt=- sha=- outcome=rc=0 prepare_s=1.0 cmd_s=2.0 argv=heavy\trun=${run} cls=heavy wait_s=4.0\n`;
+  const c = new r.Collector({ name: 't', rrRoot: path.join(d, 'rr'), statusFile: path.join(d, 'status'), publicRunsFile: file, poolUser: os.userInfo().username }, 'darwin');
+  // each row gets its own cmdS, so a test can tell which rows were sent
+  const rows = (from, to) => Array.from({ length: to - from }, (_, i) => line(`r${from + i}`).replace('cmd_s=2.0', `cmd_s=${from + i}.0`)).join('');
+  return { d, file, c, now, line, rows, sent: () => c.newRuns().map((x) => x.cmdS) };
+}
+const range = (from, to) => Array.from({ length: to - from }, (_, i) => from + i);
+
+test('lent Mac: rows over the frame cap go out in later frames, oldest first, none lost or repeated', () => {
+  const m = lentMac();
+  fs.writeFileSync(m.file, m.rows(0, 20));
+  assert.deepEqual(m.sent(), range(5, 20), 'a start sends the newest 15 and gives up the older ones');
+  fs.writeFileSync(m.file, m.rows(0, 140));
+  assert.deepEqual(m.sent(), range(20, 70));
+  assert.deepEqual(m.sent(), range(70, 120));
+  assert.deepEqual(m.sent(), range(120, 140));
+  assert.deepEqual(m.sent(), []);
+  fs.rmSync(m.d, { recursive: true });
+});
+
+test('lent Mac: only the publisher schema is accepted, never a future line', () => {
+  const m = lentMac();
+  const good = m.line('ok');
+  const full = good.replace('wt=- sha=-', 'wt=abc sha=abc123').replace('argv=heavy', 'argv=deploy --token hunter2').replace('wait_s=4.0', 'wait_s=4.0 owner=session:11112222 client=deadbeef');
+  const bad = [
+    full,
+    good.replace('argv=heavy', 'argv=deploy --token hunter2'),
+    good.replace('wait_s=4.0', 'wait_s=4.0 owner=session:11112222'),
+    good.replace('repo=x', `repo=${'x'.repeat(81)}`),
+    m.line('future', -120_000),
+  ];
+  fs.writeFileSync(m.file, bad.join(''));
+  assert.deepEqual(m.c.newRuns(), []);
+  fs.writeFileSync(m.file, bad.join('') + good);
+  assert.equal(m.c.newRuns().length, 1);
+  fs.rmSync(m.d, { recursive: true });
+});
+
+test('lent Mac: a FIFO or an oversized public file is refused', () => {
+  const m = lentMac();
+  assert.equal(spawnSync('mkfifo', [m.file]).status, 0);
+  assert.deepEqual(m.c.newRuns(), []);
+  fs.rmSync(m.file);
+  fs.writeFileSync(m.file, m.line('a') + 'x'.repeat(256 << 10));
+  assert.deepEqual(m.c.newRuns(), []);
+  fs.writeFileSync(m.file, m.line('a'));
+  assert.equal(m.c.newRuns().length, 1);
+  fs.rmSync(m.d, { recursive: true });
 });

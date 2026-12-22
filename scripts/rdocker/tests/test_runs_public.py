@@ -78,6 +78,14 @@ class RunsPublic(unittest.TestCase):
             pub.publish(self.src, self.dir)
         self.assertEqual(os.listdir(self.dir + "-real"), [])
 
+    def test_refuses_a_real_folder_of_another_user(self):
+        os.mkdir(self.dir)
+        real = os.lstat(self.dir)
+        other = os.stat_result(real[:4] + (real.st_uid + 1,) + real[5:])
+        with mock.patch.object(pub.os, "lstat", return_value=other), self.assertRaises(OSError):
+            pub.publish(self.src, self.dir)
+        self.assertEqual(os.listdir(self.dir), [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -23,13 +23,13 @@ OUT_MAX = 256 << 10
 
 LINE = re.compile(
     r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d{4}) repo=([A-Za-z0-9._-]{1,80}) wt=\S+ sha=\S+ "
-    r"outcome=([a-z-]{1,24}(?: rc=\d{1,3})?|rc=\d{1,3}) prepare_s=(-|\d+(?:\.\d+)?) cmd_s=(-|\d+(?:\.\d+)?) "
+    r"outcome=([a-z-]{1,24}(?: rc=\d{1,3})?|rc=\d{1,3}) prepare_s=(-|\d{1,7}(?:\.\d{1,3})?) cmd_s=(-|\d{1,7}(?:\.\d{1,3})?) "
     r"argv=[^\t]*(?:\t(.*))?$"
 )
 TAIL = {
     "run": re.compile(r"[A-Za-z0-9._-]{1,64}"),
     "cls": re.compile(r"[a-z]{1,16}"),
-    "wait_s": re.compile(r"\d+(?:\.\d+)?"),
+    "wait_s": re.compile(r"\d{1,7}(?:\.\d{1,3})?"),
 }
 
 

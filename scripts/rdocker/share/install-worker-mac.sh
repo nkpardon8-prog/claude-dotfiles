@@ -63,15 +63,26 @@ launchctl bootout system/com.rdocker.worker 2>/dev/null || true
 launchctl bootstrap system /Library/LaunchDaemons/com.rdocker.worker.plist
 echo "WORKER-SET"
 
-RD_HOME=$(dscl . -read "/Users/$RD_USER" NFSHomeDirectory 2>/dev/null | awk '{ print $2 }')
-[ -n "$RD_HOME" ] || { echo "install-worker-mac: no user $RD_USER"; exit 1; }
-RP=/Library/LaunchDaemons/com.rdocker.runs-public.plist
-install -o root -g wheel -m 755 "$SRC/rd-runs-public.py" /usr/local/libexec/rd-runs-public.py
-sed -e "s#__USER__#$RD_USER#g" -e "s#__HOME__#$RD_HOME#g" "$SRC/com.rdocker.runs-public.plist" > "$RP.tmp"
-chmod 644 "$RP.tmp" && mv -f "$RP.tmp" "$RP"
-launchctl bootout system/com.rdocker.runs-public 2>/dev/null || true
-launchctl bootstrap system "$RP"
-echo "RUNS-PUBLIC-SET"
+# Only the dashboard's run counts depend on this step, so its failure must not stop the refresh below.
+# (set -e is off inside a function called by `if`: every step returns by hand.)
+runs_public() {
+  rh=$(dscl . -read "/Users/$RD_USER" NFSHomeDirectory 2>/dev/null | awk '{ print $2 }')
+  [ -n "$rh" ] || { echo "no user $RD_USER"; return 1; }
+  # /Users/Shared is writable by everyone: the folder must be the pool user's own, never a link
+  rdir=/Users/Shared/rdocker-runs
+  if [ ! -e "$rdir" ] && [ ! -L "$rdir" ]; then mkdir "$rdir" && chown "$RD_USER" "$rdir" || return 1; fi
+  if [ -L "$rdir" ] || [ ! -d "$rdir" ] || [ "$(stat -f %Su "$rdir")" != "$RD_USER" ]; then
+    echo "$rdir is not a plain folder owned by $RD_USER"; return 1; fi
+  chmod 755 "$rdir" || return 1
+  rp=/Library/LaunchDaemons/com.rdocker.runs-public.plist
+  install -o root -g wheel -m 755 "$SRC/rd-runs-public.py" /usr/local/libexec/rd-runs-public.py || return 1
+  sed -e "s#__USER__#$RD_USER#g" -e "s#__HOME__#$rh#g" "$SRC/com.rdocker.runs-public.plist" > "$rp.tmp" || return 1
+  chmod 644 "$rp.tmp" && mv -f "$rp.tmp" "$rp" || return 1
+  launchctl bootout system/com.rdocker.runs-public 2>/dev/null || true
+  launchctl bootstrap system "$rp"
+}
+if runs_public; then echo "RUNS-PUBLIC-SET"
+else echo "RUNS-PUBLIC-FAILED (this Mac's runs will not show on the dashboard; the rest of the install continues)"; fi
 
 sh "$SRC/install-doctor-mac.sh" --user "$RD_USER"
 sh "$SRC/install-power-mac.sh"
