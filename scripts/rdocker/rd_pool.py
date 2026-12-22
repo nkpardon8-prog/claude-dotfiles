@@ -112,6 +112,7 @@ HOLDER_COST_S = 60.0         # a slot holder's run at speed 1.0 when the worker 
 # Tunable: rr_queue_overrun_x, rr_queue_age_k; route.log qpred_s (predicted) beside slot_s (measured).
 QUEUE_OVERRUN_X = 1.3
 QUEUE_AGE_K = 1.0
+MAC_SPARE_GAP_S = 10.0       # the same on a Mac (host_for)
 SPARE_GAP_S = 60.0           # rr_spare_gap_s: spare slots grow one per this many s (rr_runner.pl spare_gate)
 # Learned concurrency (ev.cont; rr_cont_aware, 0 = the constant base and no ceiling): a completed run of
 # CONT_RUN_MIN_S+ whose command ran CONT_KEY_MIN+ times there gets the mean slots held during it (rounded)
@@ -551,6 +552,8 @@ def host_for(cfg, entry):
     if isinstance(ms, int) and ms >= 1:
         hc["rr_slots"] = ms
         hc["rr_slots_base"] = max(1, min(int(cfg.get("rr_slots_base", ms)), ms))
+    if _f(entry, "os") == "mac":     # its load is a live CPU sample (mac_load1), so no minute of lag to wait out
+        hc["rr_spare_gap_s"] = min(_num(cfg.get("rr_spare_gap_s"), SPARE_GAP_S), MAC_SPARE_GAP_S)
     return Host(_f(entry, "name") or alias, hc, entry)
 
 

@@ -1185,6 +1185,12 @@ class ProbeShareSwitch(unittest.TestCase):
         test_run.wfile(os.path.join(self.root, "share"), "off")
         self.assertEqual(self.run_probe(req)["share"], "off")
 
+    def test_a_mac_opens_spare_slots_faster_unless_the_gap_is_already_shorter(self):
+        gap = lambda os_, **cfg: rd_pool.host_for(cfg, {"name": "m", "os": os_}).cfg.get("rr_spare_gap_s")  # noqa: E731
+        self.assertEqual(gap("mac", rr_spare_gap_s=60), 10)
+        self.assertEqual(gap("mac", rr_spare_gap_s=0), 0)
+        self.assertEqual(gap("linux", rr_spare_gap_s=60), 60)
+
     def test_mac_load_is_its_busy_cores_while_the_cpu_has_idle_time(self):
         head = "      cpu    load average\n us sy id   1m   5m   15m\n  1  1 98  27.0 26.0 23.0\n"
         self.env.update(RR_OS="darwin", RR_SYSCTL_hw_ncpu="18", RR_SYSCTL_hw_memsize=str(64 << 30))
