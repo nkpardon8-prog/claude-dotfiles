@@ -117,7 +117,9 @@ class ReadyCopies(unittest.TestCase):
     def ready(self):
         return [e for e in self.named(".ready-") if os.path.isdir(os.path.join(self.store, e, "node_modules"))]
 
-    def helper_gone(self):
+    def helper_gone(self):    # its lock is free before its last look, so its process counts too
+        if any(self.alive(h) for _, h in self.copies()):
+            return False
         lock = os.path.join(self.root, "state", "ready.lock")
         if not os.path.exists(lock):
             return True
@@ -323,7 +325,6 @@ class ReadyCopies(unittest.TestCase):
     def test_the_next_copy_is_made_before_the_junk_is_deleted(self):
         self.stocked()
         n = len(self.copies())
-        self.until(lambda: not self.alive(self.copies()[-1][1]))
         junk = os.path.join(self.store, ".junk-" + "1" * 32)
         os.mkdir(junk)
         wfile(self.slow, "")
