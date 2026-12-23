@@ -779,6 +779,31 @@ class RunnerTest(unittest.TestCase):
             self.assertEqual(f.read().split(), ["push", "other"])
         self.assertIn(" gate=push", o[0].err)
 
+    def test_a_freed_slot_goes_to_the_oldest_waiter(self):
+        order = os.path.join(self.d, "order")
+        held, = self.holding("0")
+        mark = lambda who: ["sh", "-c", "echo %s >> %s; sleep 0.5" % (who, order)]
+        runs = []
+        for i, who in enumerate(("first", "second", "third")):
+            # the later a run came, the more often it looks
+            runs.append(self.background(mark(who), wait_every=(5, 0.3, 0.05)[i]))
+            self.wait_until(lambda: len(self.waiters()) == i + 1)
+        time.sleep(0.5)
+        held.close()
+        for t, _ in runs:
+            t.join(40)
+        self.assertEqual([o[0].rc for _, o in runs], [0, 0, 0], [o[0].err for _, o in runs])
+        with open(order) as f:
+            self.assertEqual(f.read().split(), ["first", "second", "third"])
+
+    def test_a_new_run_leaves_a_free_slot_to_a_waiter_only_for_a_moment(self):
+        os.makedirs(os.path.join(self.root, "wait"))
+        wfile(os.path.join(self.root, "wait", str(os.getpid())), "%.3f\n" % (time.time() - 60))   # never takes it
+        t0 = time.time()
+        r = self.run_runner(["true"], stamps={"dirs": []})
+        self.assertEqual(r.rc, 0, r.err)
+        self.assertTrue(1.0 <= time.time() - t0 < 8.0, time.time() - t0)
+
     def test_a_push_waiting_for_a_heavy_slot_holds_back_heavy_jobs_only(self):
         big = dict(RR_OS="linux", RR_TEST="1", RR_PROC=self.meminfo(64 << 20))
         hv = dict(slots=3, heavy_slots=1, cls="heavy", env_extra=big)

@@ -454,7 +454,11 @@ that one worker, even while others sit idle.
   min; ...); gives up after 30 min (exit 72)`. There is no queue: the first to poll a freed lane takes it,
   and a writer can wait behind a stream of runs until its wait ends (exit 72). On a worker: always `rr_slots_base` (2;
   in a pool the worker's **learned base**, below) runs, and up to `rr_slots` (6) while the mini has room (free memory % >= `rr_spare_min_free_pct` 25
-  and 1-min load per CPU <= `rr_spare_max_load` 1.5, re-checked every 5 s). **Spare slots grow one at a
+  and 1-min load per CPU <= `rr_spare_max_load` 1.5, re-checked every 5 s). **Oldest first:** a run that finds
+  a free slot while older runs wait on that worker leaves it for 1.5 to 4 s, longer the more are ahead, and
+  takes it if it is still free: an older run that cannot use the slot (heavy slot, memory) never blocks it.
+  The oldest waiter looks every 1 s, the others every 5 s; a dev push still goes before all of them. A run that
+  moves to another worker starts at the back of that worker's line. **Spare slots grow one at a
   time (2026-11-25):** load1 lags a burst by about a minute, so runs arriving together all saw room
   (nickmbp ran 8 jobs at load 31.8 on 18 threads). A spare slot is taken under the worker-wide flock
   `~/rr/slots/.spare_lock`; `~/rr/slots/.spare_last` holds the busy count (held slot locks) after the
