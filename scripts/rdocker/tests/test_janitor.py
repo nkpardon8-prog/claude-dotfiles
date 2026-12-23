@@ -489,6 +489,25 @@ class RrHousekeeping(unittest.TestCase):
         self.assertFalse(os.path.exists(cache))
         self.assertTrue(any("clear npm cache on the mini" in a for a in J.acts), J.acts)
 
+    def test_ready_copies_and_junk_go_before_store_entries(self):
+        store = os.path.join(self.R, "deps")
+        entry, idle, fresh, junk = "1" * 32, ".ready-" + "2" * 32, ".ready-" + "3" * 32, ".junk-" + "4" * 32
+        now = r.time.time()
+        for e, age in ((entry, 700), (idle, 7200), (fresh, 60), (junk, 7200)):
+            ro = os.path.join(store, e, "node_modules", "ro")
+            os.makedirs(os.path.join(ro, "sub"))
+            os.chmod(ro, 0o555 if e != entry else 0o755)
+            os.utime(os.path.join(store, e), (now - age, now - age))
+        self.addCleanup(lambda: subprocess.run(["chmod", "-R", "u+rwx", store], capture_output=True))
+        self.run_hk(dry=True)
+        self.assertEqual(sorted(os.listdir(store)), sorted([entry, idle, fresh, junk]))
+        self.run_hk()
+        self.assertEqual(sorted(os.listdir(store)), sorted([entry, fresh]))
+        J = self.run_hk(free=1)
+        self.assertEqual(os.listdir(store), [])
+        gone = [a.split("entry ")[1].split(" ")[0] for a in J.acts if "store entry" in a]
+        self.assertEqual(gone, [fresh, entry])
+
     def test_npm_cache_kept_while_a_run_holds_a_slot(self):
         cache = os.path.join(self.home, ".npm", "_cacache")
         os.makedirs(cache)

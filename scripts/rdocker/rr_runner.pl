@@ -154,6 +154,7 @@ my $owner_stop = 0;                   # SIGUSR1: the worker's owner stopped the 
 my $move_asked = 0;                   # the client sent MOVE (read_stdin); only the slot wait acts on it
 my $moved = 0;                        # the slot wait accepted that MOVE and said MOVED (runs.log "moved")
 my $setup_kind;                       # runs.log setup=: warm (packages there) / clone (from the store) / cold (npm install ran)
+my $store_work = 0;                   # this run left work for the store helper (tend_store)
 my $node_major;                       # runs.log node=: `node -v` major on this run's PATH (undef = not known)
 my $node_v;                           # node_version()'s cached raw `node -v` output
 our $NODE_PROBE;                      # pid (= pgid) of a running `node -v` probe; finish() kills + reaps it
@@ -254,6 +255,7 @@ sub main {
     my $cwd = prepare_mirror();
     policy_files() if $h{repo_policy};       # before any install script runs: no env file anywhere in the mirror
     deps(\%env);
+    tend_store() if $store_work;
     return 128 + 15 if $lost;
     fail("interrupted before the command started", 130) if $intr;
     pg_up(\%env) if $h{pg_lane};    # Postgres up, setup steps, exact URL check: all before GO
@@ -1806,29 +1808,173 @@ sub slurp { open(my $fh, '<', $_[0]) or return ''; local $/; <$fh> // '' }
 sub deps_key { substr(Digest::SHA::sha256_hex("$h{repo_slug}\0$_[0]\0$_[1]"), 0, 32) }
 
 # Clone argv: APFS clonefile on macOS; Linux `cp -a --reflink=auto` (reflink where the fs has it, else a copy).
-sub clone_cmd { $OS eq 'linux' ? ('/bin/cp', '-a', '--reflink=auto') : ('/bin/cp', '-cR') }
+sub clone_cmd {
+    my $cp = test_env('RR_CP') // '/bin/cp';
+    $OS eq 'linux' ? ($cp, '-a', '--reflink=auto') : ($cp, '-cR');
+}
 
-sub store_clone {    # -> 1 when $dir/node_modules is now a clone of the store entry for $stamp
+sub store_clone {    # -> 'clone' or 'ready' when $dir/node_modules is now a copy of the store entry for $stamp
     my ($rel, $dir, $stamp) = @_;
-    my $entry = "$ROOT/deps/" . deps_key($rel, $stamp);
+    my $key = deps_key($rel, $stamp);
+    my $entry = "$ROOT/deps/$key";
     return 0 if -l $entry || !-d "$entry/node_modules" || -l "$entry/node_modules";
     return 0 unless slurp("$entry/node_modules/.rr-deps-stamp") eq $stamp;
     utime(undef, undef, $entry);                          # used now (the janitor's LRU clock)
     local $QUIET = 1;                                     # cp's own complaints: we fall back quietly
     my $t = "$dir/.rr-nm-clone.$$";
     remove_tree($t) if -e $t || -l $t;
-    if (run_cmd('/dev/null', clone_cmd(), "$entry/node_modules", $t) != 0
-            || slurp("$t/.rr-deps-stamp") ne $stamp) {
+    my $how = claim_ready($key, $stamp, $t) ? 'ready' : 'clone';
+    if ($how eq 'clone' && (run_cmd('/dev/null', clone_cmd(), "$entry/node_modules", $t) != 0
+            || slurp("$t/.rr-deps-stamp") ne $stamp)) {
         remove_tree($t);
         return 0;
     }
+    $store_work = 1;
     my $nm = "$dir/node_modules";
-    if (-l $nm) { unlink $nm } elsif (-e $nm) { remove_tree($nm) }
+    if (-l $nm) { unlink $nm } elsif (-e $nm) { set_aside($nm) }
     # the store holds node_modules only: this mirror's ignored local-package builds (dist/) were not
     # made by that install, so drop the copied local stamp and let deps() rebuild them
-    if (rename($t, $nm)) { unlink "$nm/.rr-local-stamp"; return 1 }
+    if (rename($t, $nm)) { unlink "$nm/.rr-local-stamp"; return $how }
     remove_tree($t);
     return 0;
+}
+
+# Ready copies (commands/docker.md, "Ready copies"): $ROOT/deps/.ready-<key>/node_modules is a whole clone of
+# entry <key>, made by a background helper. $ROOT/deps/.junk-<32 hex> is garbage by its name alone: a copy still
+# being made (renamed to .ready-<key> once whole) or a node_modules a run replaced.
+use constant { READY_MAX => 4, READY_USED_S => 3600 };
+use constant DISK_LOW => { darwin => [25, 10], linux => [20, 25] };    # free %, GB: rd-tune's PRUNE_MIN_FREE_*
+
+sub junk_path { "$ROOT/deps/.junk-" . rand_hex() }
+
+sub set_aside {
+    my ($p) = @_;
+    $store_work = 1;
+    rename($p, junk_path()) or remove_tree($p);
+}
+
+sub claim_ready {    # -> 1 when $t is now this run's own whole copy of entry $key
+    my ($key, $stamp, $t) = @_;
+    my $ready = "$ROOT/deps/.ready-$key";
+    return 0 if -l $ready || -l "$ready/node_modules" || !rename("$ready/node_modules", $t);
+    rmdir $ready;
+    return 1 if slurp("$t/.rr-deps-stamp") eq $stamp;
+    set_aside($t);
+    0;
+}
+
+# The store helper: one per worker, in its own session with none of the run's files open (the slot, the mirror,
+# the ssh channel). It keeps the runner's process title, so whatever waits for or stops runners sees it too.
+sub tend_store {
+    $store_work = 0;
+    my $pid = fork;
+    return unless defined $pid;
+    if ($pid) { waitpid($pid, 0); return }
+    eval {
+        setsid();
+        _exit(0) if fork // 1;
+        $SIG{$_} = sub { die "stopped\n" } for qw(INT TERM HUP USR1);
+        open STDIN, '<', '/dev/null';
+        open STDOUT, '>', '/dev/null';
+        open STDERR, '>', '/dev/null';
+        opendir(my $fds, '/dev/fd') or _exit(0);
+        POSIX::close($_) for grep { /^\d+$/ && $_ > 2 } readdir $fds;
+        $0 = 'rrun-runner ready-copies';
+        chdir '/';
+        lowest_priority();
+        tend_loop();
+    };
+    _exit(0);
+}
+
+sub lowest_priority {
+    idle_priority();
+    eval { setpriority(4, 0, 0x1000) } if $OS eq 'darwin';    # PRIO_DARWIN_PROCESS, PRIO_DARWIN_BG: disk I/O throttled too
+}
+
+sub tend_stop { share_level() eq 'off' || (slots_cap() // 1) == 0 || share_guard($OS, 0) ne '' }
+
+# Looks again after letting go of the lock: a run that found it held relies on us to see its work.
+sub tend_loop {
+    my %failed;
+    while (tend_next(\%failed)) {
+        my $lock = open_nofollow(mk("$ROOT/state") . '/ready.lock', O_RDWR);
+        flock($lock, LOCK_EX | LOCK_NB) or return;
+        while (my ($do, $name) = tend_next(\%failed)) {
+            return if tend_stop();
+            my $ok = $do eq 'make' ? make_ready($name) : $do eq 'retire' ? retire_ready($name) : delete_junk($name);
+            $failed{"$do $name"} = 1 unless $ok;
+        }
+        close $lock;
+    }
+}
+
+sub tend_next {    # -> (what to do, on which name), () when there is nothing (left) to do
+    my ($failed) = @_;
+    my $dir = "$ROOT/deps";
+    return if -l $dir || !opendir(my $dh, $dir);
+    my $low = disk_low($dir);
+    my (%used, @ready, @todo);
+    for my $e (readdir $dh) {
+        if ($e =~ /^\.junk-[0-9a-f]{32}$/) { push @todo, [delete => $e]; next }
+        my $mtime = (lstat "$dir/$e")[9];
+        next unless -d _;
+        $used{$e} = $mtime if $e =~ /^[0-9a-f]{32}$/ && time - $mtime <= READY_USED_S;
+        push @ready, $1 if $e =~ /^\.ready-([0-9a-f]{32})$/ && -e "$dir/$e/node_modules";
+    }
+    push @todo, map { [retire => $_] } grep { $low || !$used{$_} } @ready;
+    if (!$low && @ready < READY_MAX) {
+        delete @used{@ready};
+        push @todo, map { [make => $_] } sort { $used{$b} <=> $used{$a} } keys %used;
+    }
+    my ($next) = grep { !$failed->{"@$_"} } @todo;
+    $next ? @$next : ();
+}
+
+sub disk_low {    # unreadable = low
+    my ($dir) = @_;
+    open(my $df, '-|', test_env('RR_DF_CMD') // '/bin/df', '-Pk', $dir) or return 1;
+    my ($size, $free) = (split ' ', (<$df>)[1] // '')[1, 3];
+    close $df;
+    my ($pct, $gb) = @{ DISK_LOW->{$OS} // DISK_LOW->{linux} };
+    !$size || $free * 100 / $size < $pct || $free / 1048576 < $gb;
+}
+
+sub tend_cmd {    # -> whether the command succeeded; the helper told to stop: the command is stopped, then we die
+    my $pid = fork // die "fork: $!\n";
+    if (!$pid) {
+        $SIG{$_} = 'DEFAULT' for qw(INT TERM HUP PIPE USR1);
+        { no warnings "exec"; exec { $_[0] } @_ }
+        _exit(127);
+    }
+    my $done = eval {
+        for (my $n = 1; waitpid($pid, WNOHANG) != $pid; $n++) {
+            die "stopped\n" if $n % 20 == 0 && tend_stop();
+            sleep 0.1;
+        }
+        1;
+    };
+    return $? == 0 if $done;
+    kill 'TERM', $pid;
+    waitpid($pid, 0);
+    die "stopped\n";
+}
+
+sub make_ready {
+    my ($key) = @_;
+    my ($from, $t) = ("$ROOT/deps/$key/node_modules", junk_path());
+    mkdir $t, 0700 or return 0;
+    # the entry still there: a janitor that evicted it meanwhile may have left us half of it
+    tend_cmd(clone_cmd(), $from, "$t/node_modules") && -d $from && rename($t, "$ROOT/deps/.ready-$key");
+}
+
+sub retire_ready { rename("$ROOT/deps/.ready-$_[0]", junk_path()) }
+
+sub delete_junk {
+    my $p = "$ROOT/deps/$_[0]";
+    return 1 if tend_cmd('/bin/rm', '-rf', $p);
+    tend_cmd('/bin/chmod', '-R', 'u+rwx', $p);    # read-only directories
+    tend_cmd('/bin/rm', '-rf', $p);
 }
 
 # Local packages: directories inside the mirror that npm links into node_modules rather than installs,
@@ -1954,7 +2100,7 @@ sub store_save {     # after a real install: publish $dir/node_modules (incl. it
     local $QUIET = 1;
     if (run_cmd('/dev/null', clone_cmd(), "$dir/node_modules", "$t/node_modules") == 0) {
         utime(undef, undef, $t);
-        return if rename($t, $entry);                    # fails if another run saved it first
+        return $store_work = 1 if rename($t, $entry);    # fails if another run saved it first
     }
     remove_tree($t);
 }
@@ -1983,8 +2129,10 @@ sub deps {
         my @args = ('ci', '--no-audit', '--no-fund', @{ $h{stamps}{npm_args} }, (-e $legacy ? '--legacy-peer-deps' : ()));
         my $stamp = sha_files($lock, "$dir/package.json", "$dir/.npmrc") . " $nodev @args";
         my $installed = 0;
-        if (slurp("$dir/node_modules/.rr-deps-stamp") ne $stamp && store_clone($rel, $dir, $stamp)) {
-            print STDERR "rrun: packages for ./$rel reused from the mini's shared store (no npm ci)\n";
+        my $how = slurp("$dir/node_modules/.rr-deps-stamp") ne $stamp && store_clone($rel, $dir, $stamp);
+        if ($how) {
+            print STDERR "rrun: packages for ./$rel reused from the mini's shared store (no npm ci)"
+                . ($how eq 'ready' ? ", a ready copy\n" : "\n");
             $setup_kind = 'clone' unless ($setup_kind // '') eq 'cold';
         } elsif (slurp("$dir/node_modules/.rr-deps-stamp") ne $stamp) {
             $installed = 1;
@@ -2815,6 +2963,7 @@ sub finish {
         }
         close $spool_fh;
     }
+    eval { tend_store() } if $store_work;
     eval { colima_stop_if_off() };
     away_add(time) if defined $away;    # a keeper that ends with nobody there
     eval { run_log($rc) };    # bookkeeping only: never changes the run's outcome

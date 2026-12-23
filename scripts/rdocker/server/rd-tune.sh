@@ -157,7 +157,8 @@ tmo() {   # $1 = seconds, then the command; over that its process group gets TER
 #  * disk-pressure rule (every tick; just one df unless low): below PRUNE_MIN_FREE_PCT % or
 #    PRUNE_MIN_FREE_GB free on the ~/rr filesystem, least-recently-used mirrors go first, then store
 #    entries, one at a time, until PRUNE_TARGET_FREE_PCT % and PRUNE_TARGET_FREE_GB are free or nothing
-#    more is eligible.
+#    more is eligible. The runner's ready copies and junk (~/rr/deps/.ready-*, .junk-*: rr_runner.pl tend_store) go
+#    before all of them, and after 1 h in any case.
 # Never evicted: a mirror a run uses, and anything used in the last PRUNE_RECENT_S (a run may be preparing
 # it). "Uses": the runner flocks slots/<i> for the run's whole life, BEFORE it touches its mirror or the
 # store, and writes <i>.who = "<repo_slug> <epoch> <pid> <wt12>". PRUNE_PL takes every free slot (so no
@@ -213,7 +214,8 @@ sub last_use {                                    # newest of the dir and (mirro
     }
     $last;
 }
-my $dir = "$R/$kind";
+my $spare = $kind eq "ready";                     # ready copies and junk, beside the entries
+my $dir = "$R/" . ($spare ? "deps" : $kind);
 exit 0 if -l $dir;                                # never through a symlink out of ~/rr
 opendir(my $dh, $dir) or exit 0;
 my @cand;
@@ -221,7 +223,8 @@ for my $e (readdir $dh) {
     my $p = "$dir/$e";
     next if -l $p || !-d _;
     my $floor = $recent;
-    if ($kind =~ /^w2?$/) {
+    if ($spare) { next unless $e =~ /^\.(?:ready|junk)-[0-9a-f]{32}$/ }
+    elsif ($kind =~ /^w2?$/) {
         my ($slug) = $e =~ /^(?!\.)([A-Za-z0-9._-]+)-[0-9a-f]{12}$/ or next;
         next if $busy{"*"} || $busy{$slug} || $inuse{$e};
     } elsif ($e =~ /^\.tmp-[0-9a-f]{32}\.\d+$/) { $floor = 3600 if $floor < 3600 }   # a save in progress
@@ -311,17 +314,20 @@ empty_trash() {   # $1 = rr; low priority, so a big delete does not starve the r
   [ -d "$t" ] && [ ! -L "$t" ] || return 0
   command -v ionice >/dev/null 2>&1 && io="ionice -c3"
   # shellcheck disable=SC2086
-  find "$t" -mindepth 1 -maxdepth 1 -exec nice -n 19 $io rm -rf {} + 2>/dev/null
+  find "$t" -mindepth 1 -maxdepth 1 -exec nice -n 19 $io rm -rf {} + 2>/dev/null && return 0
+  [ "$(id -u)" != 0 ] || return 0                   # root needs no write bit
+  chmod -R u+rwx "$t" 2>/dev/null                   # read-only directories
+  find "$t" -mindepth 1 -maxdepth 1 -exec nice -n 19 rm -rf {} + 2>/dev/null
 }
 
-evict() {   # $1 rr, $2 w|w2|deps, $3 max age s, $4 limit (0 = all), $5 why; logs what went; 0 when anything did
+evict() {   # $1 rr, $2 w|w2|deps|ready, $3 max age s, $4 limit (0 = all), $5 why; logs what went; 0 when anything did
   local rr=$1 kind=$2 why=$5 out line what
   mkdir -p "$rr/.trash" 2>/dev/null
   [ -d "$rr/.trash" ] && [ ! -L "$rr/.trash" ] || return 1
   out=$(perl -e "$PRUNE_PL" "$rr" "$kind" "$3" "$PRUNE_RECENT_S" "$4" "$rr/.trash" 2>/dev/null)
   empty_trash "$rr"
   [ -n "$out" ] || return 1
-  what=mirror; [ "$kind" = deps ] && what="store entry"
+  what=mirror; [ "$kind" = deps ] && what="store entry"; [ "$kind" = ready ] && what="ready copy"
   while read -r line; do
     # shellcheck disable=SC2086
     set -- $line
@@ -464,12 +470,14 @@ prune() {
   empty_trash "$rr"                                   # leftovers of a prune that was killed
   if disk_low "$rr"; then                             # LRU first, one entry per df; mirrors, then the store
     low=1
+    PRUNE_RECENT_S=0 evict "$rr" ready 0 0 "disk low"   # copies a run can do without, however new
     for kind in w w2 deps; do
       while ! disk_ok "$rr" && evict "$rr" "$kind" 0 1 "disk low: $(disk_free "$rr" | awk '{ print $1 "% / " $2 " GB free" }')"; do :; done
     done
   fi
   if [ "$low" = 1 ] && is_mac; then idle_run pressure; fi
   trim_rr "$rr"
+  evict "$rr" ready 3600 0 "unused 1h"
   cooldown_ok prune 1800 || return 0
   prune_rcache "$rr"
   evict "$rr" w $(( 2 * 86400 )) 0 "unused 2d"

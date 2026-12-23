@@ -930,6 +930,33 @@ class Tune(unittest.TestCase):
     def exists(self, *paths):
         return tuple(os.path.exists(p) for p in paths)
 
+    def spare(self, kind, i, age_s):
+        return self.entry("deps", ".%s-%s" % (kind, ("%x" % i) * 32), age_s)
+
+    def test_prune_removes_idle_ready_copies_and_junk_every_time(self):
+        idle, fresh = self.spare("ready", 1, 7200), self.spare("ready", 2, 60)
+        junk, making, entry = self.spare("junk", 3, 7200), self.spare("junk", 4, 60), self.dep(5, 7200)
+        os.makedirs(os.path.join(junk, "node_modules", "ro", "sub"))
+        os.chmod(os.path.join(junk, "node_modules", "ro"), 0o555)
+        os.utime(junk, (time.time() - 7200,) * 2)
+        self.prune()
+        self.assertEqual(os.listdir(os.path.join(self.rr, ".trash")), [])
+        self.assertEqual(self.exists(idle, fresh, junk, making, entry), (False, True, False, True, True))
+        os.utime(fresh, (time.time() - 7200,) * 2)
+        self.prune()                                                   # inside the 30 min of the age rules
+        self.assertEqual(self.exists(fresh, making, entry), (False, True, True))
+
+    def test_low_disk_takes_every_ready_copy_before_a_mirror_or_an_entry(self):
+        ready, making = self.spare("ready", 1, 0), self.spare("junk", 2, 0)
+        mirror, entry = self.mirror(0, 7200), self.dep(3, 7200)
+        df = os.path.join(self.bin, "spare-df")                        # low until both copies are gone
+        with open(df, "w") as f:
+            f.write("#!/bin/sh\necho head\nn=$(/bin/ls -A \"$1/deps\" | /usr/bin/grep -c '^[.]')\n"
+                    "[ $n = 0 ] && free=50 || free=10\necho \"fs 104857600 0 $((free * 1048576)) 0% /\"\n")
+        os.chmod(df, 0o755)
+        r = self.tune(RD_DF_CMD=df)
+        self.assertEqual(self.exists(ready, making, mirror, entry), (False, False, True, True), r.stdout)
+
     def test_prune_removes_only_old_mirrors_and_deps(self):
         old, new = self.mirror(0, 4 * 86400), self.mirror(1, 0)
         dold, dnew = self.dep(1, 4 * 86400), self.dep(2, 0)
