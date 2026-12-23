@@ -37,6 +37,8 @@
 # Accepted: an owner who types Claude's literal placeholder text reads as an empty box.
 # Accepted: a box holding only spaces reads as empty.
 # Accepted: a draft containing a pasted copy of Claude's own empty prompt box, at full width, reads as empty.
+# Accepted: a draft left idle with the cursor in its middle, or a cursor moved in the second our text is in it,
+#   can keep our text or lose characters; it is never submitted.
 # Accepted: a key pressed in the milliseconds between the last check and the write.
 # Accepted: an AppleScript call delayed so long that the tty went to another Claude tab with an identical box.
 # Accepted: someone pointing the no-fire test variables at a copy of the real binary.
@@ -440,7 +442,7 @@ deliver_resume() {
   local before="" rc=2
   [ "$COMPOSER" = "absent" ] && return
   [ "$COMPOSER" = "text" ] && before="$HELD"
-  if [ -z "$before" ] || ! box_is "$RESUME"; then type_ours "$RESUME" resume "$before"; rc=$?; fi
+  if [ -z "$before" ] || { [ "$VIA" = "pane" ] && ! box_is "$RESUME"; }; then type_ours "$RESUME" resume "$before"; rc=$?; fi
   if [ "$rc" = "0" ] && press_enter resume; then
     RESUMED=1
     ac_log "deliver-resume-queued sid=$SID $WHERE"

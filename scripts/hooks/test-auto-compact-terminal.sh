@@ -265,6 +265,11 @@ echo "== compaction finishes before the resume is typed: it is typed at the idle
 reset; arm; AUTO_COMPACT_RESUME_DELAY_SEC=2 STUB_COMPACT_SEC=0.5 stop_hook; wait_helper
 expect "one pair, resume seen running" "$([ "$(pairs)" = 1+1 ] && logged deliver-resume-confirmed)"
 
+echo "== the owner starts a message while compaction runs: the resume does not touch it =="
+reset; arm; AUTO_COMPACT_RESUME_DELAY_SEC=1 STUB_COMPACT_SEC=3 stop_hook
+wait_for '[ -f "$STUB/compacting" ]'; printf 'also check the' > "$STUB/box"; wait_helper
+expect "message untouched, only /compact submitted, owner told" "$([ "$(cat "$STUB/box")" = "also check the" ] && [ "$(pairs)" = 1+0 ] && [ -n "$(logged 'deliver-resume-skipped')" ] && logged 'notify ')"
+
 echo "== a queued line followed by 600 KB of transcript still counts =="
 reset; arm; printf '%s\n' '{"type":"queue-operation","operation":"enqueue","content":"later"}' >> "$TRANSCRIPT"
 python3 -c 'import json; print(json.dumps({"type":"assistant","message":{"role":"assistant","content":"x"*600000}}))' >> "$TRANSCRIPT"
