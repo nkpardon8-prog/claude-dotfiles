@@ -299,22 +299,22 @@ class Tracker:
 
     def tree_usage(self, run, root_pid, processes, children):
         before = self.members.get(run, {})
-        todo = [root_pid] + [p for p, (start, _) in before.items() if p in processes and processes[p][1] == start]
+        todo = [root_pid] + [p for p, (start, _, _) in before.items() if p in processes and processes[p][1] == start]
         now, mb = {}, 0.0
         while todo:
             pid = todo.pop()
             if pid in now or pid not in processes:
                 continue
-            _, start, cpu, private = processes[pid]
-            now[pid] = (start, cpu)
+            parent, start, cpu, private = processes[pid]
+            now[pid] = (start, cpu, parent)
             mb += private
             todo.extend(children.get(pid, ()))
-        gone = 0.0
-        if not LINUX:   # Linux: a reaped child's time is already in its parent's
-            gone = sum(cpu for pid, (start, cpu) in before.items() if now.get(pid, (None,))[0] != start)
+        # Linux adds a reaped child's time to its parent's: only one whose parent is not of this job takes it along
+        gone = sum(cpu for pid, (start, cpu, parent) in before.items()
+                   if now.get(pid, (None,))[0] != start and not (LINUX and parent in before))
         self.members[run] = now
         self.cpu_gone[run] = self.cpu_gone.get(run, 0.0) + gone
-        return mb, sum(cpu for _, cpu in now.values()) + self.cpu_gone[run]
+        return mb, sum(cpu for _, cpu, _ in now.values()) + self.cpu_gone[run]
 
     def database_usage(self, run, containers):
         seen, mb = self.db_cpu.setdefault(run, {}), 0.0

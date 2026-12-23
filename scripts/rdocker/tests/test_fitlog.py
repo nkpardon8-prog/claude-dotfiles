@@ -35,6 +35,15 @@ class FitLog(unittest.TestCase):
         self.assertEqual(usage(t, {10: (1, "a", 0, 5), 12: (1, "c", 0, 200)})[0], 205)
         self.assertEqual(usage(t, {10: (1, "a", 0, 5), 12: (1, "other", 0, 200)})[0], 5)
 
+    def test_linux_keeps_the_cpu_that_no_process_of_the_job_inherits(self):
+        """The client leaves: its runner exits, and the job goes on under the keeper."""
+        with mock.patch.object(fit, "LINUX", True):
+            t = fit.Tracker()
+            usage(t, {10: (1, "a", 60, 5), 20: (1, "k", 0, 5), 21: (20, "c", 40, 100)}, root=10)
+            usage(t, {10: (1, "a", 60, 5), 20: (1, "k", 0, 5), 21: (20, "c", 40, 100)}, root=20)
+            self.assertEqual(usage(t, {20: (1, "k", 0, 5), 21: (20, "c", 100, 100)}, root=20)[1], 160)
+            self.assertEqual(usage(t, {20: (1, "k", 110, 5)}, root=20)[1], 170)     # 21's went to its parent
+
     def test_mac_keeps_the_cpu_of_processes_that_ended(self):
         with mock.patch.object(fit, "LINUX", False):
             t = fit.Tracker()
