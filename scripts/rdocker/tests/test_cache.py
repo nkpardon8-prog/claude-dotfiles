@@ -529,18 +529,21 @@ class CacheE2E(test_run.RunBase):
         self.git("-C", self.wt, "update-ref", "refs/remotes/origin/dev", "HEAD~1")
         self.assertEqual(go("npm", "test"), "miss")
 
-    def test_files_changed_between_key_and_send_are_never_saved(self):
-        """The key is computed, then (during the push) a file changes, so the worker gets other
-        bytes: that result must not be saved under the key of the files before."""
+    def test_files_changed_between_key_and_send_are_not_what_runs(self):
+        """The key is computed, then (during the push) a file changes: the worker still gets the bytes of the key,
+        and only those bytes replay its result."""
         a = os.path.join(self.wt, "a.txt")
+        r = self.rrun("cat", "a.txt", MUTATE_ON_PUSH=a)
+        self.assertEqual((r.returncode, r.stdout, self.read(a)), (0, "a\n", "mutated\n"), r.stderr)
+        wfile(a, "a\n")
         r = self.rrun("vitest", "run", MUTATE_ON_PUSH=a)
         self.assertEqual((r.returncode, self.runs()), (0, 1), r.stderr)
-        self.assertEqual(self.read(a), "mutated\n")
-        wfile(a, "a\n")                                   # back to the bytes the key was computed on
-        r = self.rrun("vitest", "run")
-        self.assertEqual((r.returncode, self.runs()), (0, 2), r.stderr)   # not a stale hit
+        r = self.rrun("vitest", "run")                    # the mutated bytes: never tested yet
+        self.assertEqual((r.returncode, self.runs()), (0, 2), r.stderr)
         self.assertNotIn("cached result", r.stderr)
-        self.assertIn("cached result", self.rrun("vitest", "run").stderr)  # this one was clean
+        wfile(a, "a\n")
+        self.assertIn("cached result", self.rrun("vitest", "run").stderr)
+        self.assertEqual(self.runs(), 2)
 
     def test_unsafe_runs_are_never_cached(self):
         # the command called docker on the worker: the runner says so; never saved
