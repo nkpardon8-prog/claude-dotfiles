@@ -269,6 +269,7 @@ class ReadyCopies(unittest.TestCase):
         wfile(self.slow, "")
         self.assertIn(READY, self.run_in("a" * 12).err)
         self.assertNotEqual(ino(old), was)
+        os.unlink(self.slow)
         self.until(lambda: not [e for e in self.named(".junk-") if ino(os.path.join(self.store, e)) == was])
         self.assertEqual(os.stat(shared).st_mode & 0o777, 0o444)
 
@@ -314,7 +315,19 @@ class ReadyCopies(unittest.TestCase):
             self.set_up_again("a" * 12)
             self.assertEqual(self.named(".junk-"), [])
 
-    def test_one_helper_makes_at_most_four_copies(self):
+    def test_the_next_copy_is_made_before_the_junk_is_deleted(self):
+        self.stocked()
+        n = len(self.copies())
+        junk = os.path.join(self.store, ".junk-" + "1" * 32)
+        os.mkdir(junk)
+        wfile(self.slow, "")
+        self.run_in("b" * 12)
+        self.until(lambda: len(self.copies()) > n)
+        self.assertTrue(os.path.isdir(junk))
+        os.unlink(self.slow)
+        self.until(lambda: self.ready() and self.helper_gone() and not self.named(".junk-"))
+
+    def test_one_helper_makes_at_most_six_copies(self):
         self.stocked()
         n = len(self.copies())
         self.run_in("b" * 12)
@@ -324,7 +337,7 @@ class ReadyCopies(unittest.TestCase):
         time.sleep(0.5)
         self.until(self.helper_gone)
         made = [h for _, h in self.copies()[n:]]
-        self.assertEqual(max(made.count(h) for h in made), 4)
+        self.assertEqual(max(made.count(h) for h in made), 6)
 
     # ------------------------------------------------------------------ limits
     def test_no_copies_are_made_or_kept_when_the_disk_is_low(self):
@@ -362,17 +375,17 @@ class ReadyCopies(unittest.TestCase):
             self.assertEqual(self.ready(), [])
             os.unlink(self.slow)
 
-    def test_only_recent_entries_and_at_most_four(self):
+    def test_only_recent_entries_and_at_most_six(self):
         entry, _ = self.stocked()
         now = time.time()
-        for i, age in enumerate((10, 20, 30, 40, 50, 4000)):
+        for i, age in enumerate((10, 20, 30, 40, 50, 60, 4000)):
             p = os.path.join(self.store, ("%x" % i) * 32)
             os.makedirs(os.path.join(p, "node_modules"))
             os.utime(p, (now - age, now - age))
-        os.makedirs(os.path.join(self.store, ".ready-" + "5" * 32, "node_modules"))
+        os.makedirs(os.path.join(self.store, ".ready-" + "6" * 32, "node_modules"))
         self.run_in("b" * 12)
         key = os.path.basename(os.path.dirname(entry))
-        want = sorted(".ready-" + k for k in (key, "0" * 32, "1" * 32, "2" * 32))
+        want = sorted(".ready-" + k for k in (key, *(c * 32 for c in "01234")))
         self.until(lambda: self.ready() == want and self.helper_gone())
 
 

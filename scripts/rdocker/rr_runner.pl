@@ -1842,7 +1842,7 @@ sub store_clone {    # -> 'clone' or 'ready' when $dir/node_modules is now a cop
 # Ready copies (commands/docker.md, "Ready copies"): $ROOT/deps/.ready-<key>/node_modules is a whole clone of
 # entry <key>, made by a background helper. $ROOT/deps/.junk-<32 hex> is garbage by its name alone: a copy still
 # being made (renamed to .ready-<key> once whole) or a node_modules a run replaced.
-use constant { READY_MAX => 4, READY_USED_S => 3600, JUNK_MAX => 8 };
+use constant { READY_MAX => 6, READY_USED_S => 3600, JUNK_MAX => 8 };
 use constant DISK_LOW => { darwin => [25, 10], linux => [20, 25] };    # free %, GB: rd-tune's PRUNE_MIN_FREE_*
 
 sub junk_path { "$ROOT/deps/.junk-" . rand_hex() }
@@ -1885,55 +1885,50 @@ sub tend_store {
         POSIX::close($_) for grep { /^\d+$/ && $_ > 2 } readdir $fds;
         $0 = 'rrun-runner ready-copies';
         chdir '/';
-        lowest_priority();
+        idle_priority();
         tend_loop();
     };
     _exit(0);
 }
 
-sub lowest_priority {
-    idle_priority();
-    eval { setpriority(4, 0, 0x1000) } if $OS eq 'darwin';    # PRIO_DARWIN_PROCESS, PRIO_DARWIN_BG: disk I/O throttled too
-}
-
 sub tend_stop { share_level() eq 'off' || (slots_cap() // 1) == 0 || share_guard($OS, 0) ne '' }
 
 # Looks again after letting go of the lock: a run that found it held relies on us to see its work. At most
-# READY_MAX copies are tried, so runs that keep claiming never keep one helper going: the next run starts another.
+# READY_MAX copies are tried, so runs that keep claiming never keep one helper from the junk.
 sub tend_loop {
     my ($made, %failed) = (0);
-    while (tend_next(\%failed)) {
+    while (tend_next(\%failed, $made)) {
         my $lock = open_nofollow(mk("$ROOT/state") . '/ready.lock', O_RDWR);
         flock($lock, LOCK_EX | LOCK_NB) or return;
-        while (my ($do, $name) = tend_next(\%failed)) {
+        while (my ($do, $name) = tend_next(\%failed, $made)) {
             return if tend_stop();
             my $ok = $do eq 'make' ? make_ready($name) : $do eq 'retire' ? retire_ready($name) : delete_junk($name);
             $failed{"$do $name"} = 1 unless $ok;
-            return if $do eq 'make' && ++$made >= READY_MAX;
+            $made++ if $do eq 'make';
         }
         close $lock;
     }
 }
 
 sub tend_next {    # -> (what to do, on which name), () when there is nothing (left) to do
-    my ($failed) = @_;
+    my ($failed, $made) = @_;
     my $dir = "$ROOT/deps";
     return if -l $dir || !opendir(my $dh, $dir);
     my $low = disk_low($dir);
-    my (%used, @ready, @todo);
+    my (%used, @ready, @junk, @todo);
     for my $e (readdir $dh) {
-        if ($e =~ /^\.junk-[0-9a-f]{32}$/) { push @todo, [delete => $e]; next }
+        if ($e =~ /^\.junk-[0-9a-f]{32}$/) { push @junk, [delete => $e]; next }
         my $mtime = (lstat "$dir/$e")[9];
         next unless -d _;
         $used{$e} = $mtime if $e =~ /^[0-9a-f]{32}$/ && time - $mtime <= READY_USED_S;
         push @ready, $1 if $e =~ /^\.ready-([0-9a-f]{32})$/ && -e "$dir/$e/node_modules";
     }
-    push @todo, map { [retire => $_] } grep { $low || !$used{$_} } @ready;
-    if (!$low && @ready < READY_MAX) {
+    my @retire = map { [retire => $_] } grep { $low || !$used{$_} } @ready;
+    if (!$low && @ready < READY_MAX && $made < READY_MAX) {
         delete @used{@ready};
-        push @todo, map { [make => $_] } sort { $used{$b} <=> $used{$a} } keys %used;
+        @todo = map { [make => $_] } sort { $used{$b} <=> $used{$a} } keys %used;
     }
-    my ($next) = grep { !$failed->{"@$_"} } @todo;
+    my ($next) = grep { !$failed->{"@$_"} } @todo, @retire, @junk;    # copies first: runs wait for those
     $next ? @$next : ();
 }
 
