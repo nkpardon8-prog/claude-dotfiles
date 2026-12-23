@@ -73,7 +73,7 @@ DOCKER_DISTRO=$ID; [ "$ID" = linuxmint ] && DOCKER_DISTRO=ubuntu
 IS_WSL=0; grep -qi microsoft /proc/version 2>/dev/null && IS_WSL=1
 say "distro=$ID/$CODENAME wsl=$IS_WSL user=$RD_USER ts-ip=$TS_IP port=$PORT"
 export DEBIAN_FRONTEND=noninteractive
-PKGS_BASE="ca-certificates curl gnupg openssh-server chrony git perl python3 rsync tar e2fsprogs util-linux sudo libatomic1 build-essential"
+PKGS_BASE="ca-certificates curl gnupg openssh-server chrony git perl python3 rsync tar e2fsprogs util-linux sudo libatomic1 build-essential jq zsh"
 PKGS_DOCKER="docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin"
 
 # 0a. prior state (FIRST provision only, before anything changes): what unprovision-linux.sh needs to put the

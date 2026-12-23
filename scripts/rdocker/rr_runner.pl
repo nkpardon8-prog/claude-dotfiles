@@ -234,7 +234,8 @@ sub main {
     $tmp = File::Temp::tempdir("run-XXXXXXXX", DIR => mk("$ROOT/tmp"));
     write_docker_up("$tmp/docker-up") if colima_managed();
     write_shim("$tmp/docker");
-    my $path = "$tmp:" . ($ENV{RR_PATH} // join ':', grep { defined } node_dir(), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin');
+    my $path = "$tmp:" . ($ENV{RR_PATH} // join ':', grep { defined } node_dir(), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin',
+        $^O eq 'linux' ? "$ENV{HOME}/.local/bin" : undef);    # tools a worker's own account carries when the system lacks them (jq)
     $ENV{PATH} = $path;    # git/node/npm below resolve the same way the command will
     # the node major this run really uses (rd_cache's pool tier tags a shared result with it; runs.log node=)
     ($node_major) = node_version() =~ /^v(\d{1,3})\./;
