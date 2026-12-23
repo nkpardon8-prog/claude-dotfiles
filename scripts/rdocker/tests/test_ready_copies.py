@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import signal
+import subprocess
 import sys
 import threading
 import time
@@ -31,9 +32,15 @@ case "$dst" in *"/.junk-"*)
   while [ -e '%(d)s/slow' ]; do sleep 0.1; done ;;
 esac
 [ -e '%(d)s/cp-fails' ] && exit 1
+[ -e '%(d)s/cp-switches-off' ] && echo off > '%(d)s/share'
 %(cp)s "$src" "$dst"
 """
-DF = "#!/bin/sh\necho head\necho \"fs 100000000 0 $(cat '%s/free')000000 0%% /\"\n"     # "free" holds a percent
+# "free" holds a percent; "claims" is a run that takes every ready copy just before the helper looks again
+DF = """#!/bin/sh
+[ -e '%(d)s/claims' ] && for r in "$2"/.ready-*; do mv "$r" '%(d)s/claimed.'$$; done 2>/dev/null
+echo head
+echo "fs 100000000 0 $(cat '%(d)s/free')000000 0%% /"
+"""
 
 
 def tree(top):
@@ -62,7 +69,7 @@ class ReadyCopies(unittest.TestCase):
         self.store = os.path.join(self.root, "deps")
         self.slow = os.path.join(self.d, "slow")
         cp = "/bin/cp -cR" if sys.platform == "darwin" else "/bin/cp -a --reflink=auto"
-        for name, text in (("fake-cp", CP % {"d": self.d, "cp": cp}), ("fake-df", DF % self.d)):
+        for name, text in (("fake-cp", CP % {"d": self.d, "cp": cp}), ("fake-df", DF % {"d": self.d})):
             wfile(os.path.join(self.d, name), text)
             os.chmod(os.path.join(self.d, name), 0o755)
         self.free(90)
@@ -74,8 +81,9 @@ class ReadyCopies(unittest.TestCase):
                      "server/package-lock.json": "{}"})
 
     def tearDown(self):
-        if os.path.exists(self.slow):
-            os.unlink(self.slow)
+        for p in (self.slow, os.path.join(self.d, "claims")):
+            if os.path.exists(p):
+                os.unlink(p)
         self.until(self.helper_gone)
         for d, dirs, _ in os.walk(self.d):
             for n in dirs:
@@ -216,7 +224,7 @@ class ReadyCopies(unittest.TestCase):
         self.assertEqual(os.getsid(helper) != os.getsid(0), True)
         with open(os.path.join(self.root, "slots", "0")) as f:
             fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        ps = tr.subprocess.run(["ps", "-o", "nice=,ppid=,args=", "-p", str(helper)], capture_output=True, text=True).stdout
+        ps = subprocess.run(["ps", "-o", "nice=,ppid=,args=", "-p", str(helper)], capture_output=True, text=True).stdout
         self.assertRegex(ps, r"^\s*(19|20)\s+1\s+rrun-runner ready-copies")
         os.unlink(self.slow)
         self.until(lambda: self.ready() and not self.alive(helper))
@@ -255,10 +263,50 @@ class ReadyCopies(unittest.TestCase):
         self.assertEqual(os.stat(os.path.join(old, "ro")).st_mode & 0o777, 0o555)
         os.unlink(os.path.join(old, ".rr-deps-stamp"))
         was = ino(old)
+        shared = os.path.join(self.d, "shared")                         # a file in it that is used elsewhere too
+        os.chmod(os.path.join(old, "ro", "f"), 0o444)
+        os.link(os.path.join(old, "ro", "f"), shared)
         wfile(self.slow, "")
         self.assertIn(READY, self.run_in("a" * 12).err)
         self.assertNotEqual(ino(old), was)
         self.until(lambda: not [e for e in self.named(".junk-") if ino(os.path.join(self.store, e)) == was])
+        self.assertEqual(os.stat(shared).st_mode & 0o777, 0o444)
+
+    def set_up_again(self, wt):
+        os.unlink(os.path.join(self.nm(wt), ".rr-deps-stamp"))
+        return self.run_in(wt)
+
+    def test_nothing_is_left_for_a_helper_that_will_not_come(self):
+        _, ready = self.stocked()
+        with open(os.path.join(self.root, "state", "ready.lock")) as f:
+            fcntl.flock(f, fcntl.LOCK_EX)                               # no helper works from here on
+            for i in range(7):
+                os.mkdir(os.path.join(self.store, ".junk-" + ("%x" % i) * 32))
+            self.set_up_again("a" * 12)
+            self.assertEqual(len(self.named(".junk-")), 8)
+            self.set_up_again("a" * 12)
+            self.assertEqual(len(self.named(".junk-")), 8)
+            for e in self.named(".junk-"):
+                subprocess.run("chmod -R u+rwx {0}; rm -rf {0}".format(os.path.join(self.store, e)), shell=True, check=True)
+            self.free(5)
+            self.set_up_again("a" * 12)
+            self.assertEqual(self.named(".junk-"), [])
+            self.free(90)
+            wfile(os.path.join(self.d, "cp-switches-off"), "")          # sharing goes off during the set-up
+            self.set_up_again("a" * 12)
+            self.assertEqual(self.named(".junk-"), [])
+
+    def test_one_helper_makes_at_most_four_copies(self):
+        self.stocked()
+        n = len(self.copies())
+        self.run_in("b" * 12)
+        wfile(os.path.join(self.d, "claims"), "")
+        self.until(lambda: len(self.copies()) > n and self.helper_gone())
+        self.run_in("c" * 12)
+        time.sleep(0.5)
+        self.until(self.helper_gone)
+        made = [h for _, h in self.copies()[n:]]
+        self.assertEqual(max(made.count(h) for h in made), 4)
 
     # ------------------------------------------------------------------ limits
     def test_no_copies_are_made_or_kept_when_the_disk_is_low(self):

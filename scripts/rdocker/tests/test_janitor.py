@@ -508,6 +508,22 @@ class RrHousekeeping(unittest.TestCase):
         gone = [a.split("entry ")[1].split(" ")[0] for a in J.acts if "store entry" in a]
         self.assertEqual(gone, [fresh, entry])
 
+    def test_a_store_entry_is_renamed_before_it_is_deleted(self):
+        """A run or the store helper may be copying it: it must lose the whole entry, never half of it."""
+        entry, log = os.path.join(self.R, "deps", "1" * 32), os.path.join(self.home, "removed")
+        os.makedirs(os.path.join(entry, "node_modules"))
+        os.utime(entry, (r.time.time() - 3 * DAY,) * 2)
+        with open(os.path.join(self.home, "RRLogRemove.pm"), "w") as f:
+            f.write("package RRLogRemove;\nuse File::Path ();\nno warnings;\nmy $rm = \\&File::Path::remove_tree;\n"
+                    "*File::Path::remove_tree = sub { open(my $l, '>>', '%s'); print {$l} \"$_[0]\\n\"; $rm->(@_) };\n1;\n" % log)
+        env = self.env()
+        with mock.patch.object(self, "env", lambda: dict(env, PERL5OPT="-I%s -MRRLogRemove" % self.home)):
+            self.run_hk()
+        self.assertFalse(os.path.exists(entry))
+        with open(log) as f:
+            gone = [os.path.basename(p) for p in f.read().split() if "/deps/" in p]
+        self.assertEqual(gone, [".junk-" + "1" * 32])
+
     def test_npm_cache_kept_while_a_run_holds_a_slot(self):
         cache = os.path.join(self.home, ".npm", "_cacache")
         os.makedirs(cache)

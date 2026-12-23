@@ -316,7 +316,8 @@ empty_trash() {   # $1 = rr; low priority, so a big delete does not starve the r
   # shellcheck disable=SC2086
   find "$t" -mindepth 1 -maxdepth 1 -exec nice -n 19 $io rm -rf {} + 2>/dev/null && return 0
   [ "$(id -u)" != 0 ] || return 0                   # root needs no write bit
-  chmod -R u+rwx "$t" 2>/dev/null                   # read-only directories
+  # only directories: a file's mode is shared with every other hard link to it
+  find "$t" -mindepth 1 -type d ! -perm -700 -exec chmod u+rwx {} \; 2>/dev/null
   find "$t" -mindepth 1 -maxdepth 1 -exec nice -n 19 rm -rf {} + 2>/dev/null
 }
 

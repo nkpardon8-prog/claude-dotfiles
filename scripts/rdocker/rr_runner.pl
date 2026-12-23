@@ -1842,15 +1842,18 @@ sub store_clone {    # -> 'clone' or 'ready' when $dir/node_modules is now a cop
 # Ready copies (commands/docker.md, "Ready copies"): $ROOT/deps/.ready-<key>/node_modules is a whole clone of
 # entry <key>, made by a background helper. $ROOT/deps/.junk-<32 hex> is garbage by its name alone: a copy still
 # being made (renamed to .ready-<key> once whole) or a node_modules a run replaced.
-use constant { READY_MAX => 4, READY_USED_S => 3600 };
+use constant { READY_MAX => 4, READY_USED_S => 3600, JUNK_MAX => 8 };
 use constant DISK_LOW => { darwin => [25, 10], linux => [20, 25] };    # free %, GB: rd-tune's PRUNE_MIN_FREE_*
 
 sub junk_path { "$ROOT/deps/.junk-" . rand_hex() }
 
-sub set_aside {
+sub set_aside {    # left to the store helper only when one will come for it; else deleted here
     my ($p) = @_;
     $store_work = 1;
-    rename($p, junk_path()) or remove_tree($p);
+    my $dir = "$ROOT/deps";
+    my $junk = () = glob("$dir/.junk-*");
+    return if $junk < JUNK_MAX && !disk_low($dir) && !tend_stop() && rename($p, junk_path());
+    remove_tree($p);
 }
 
 sub claim_ready {    # -> 1 when $t is now this run's own whole copy of entry $key
@@ -1894,9 +1897,10 @@ sub lowest_priority {
 
 sub tend_stop { share_level() eq 'off' || (slots_cap() // 1) == 0 || share_guard($OS, 0) ne '' }
 
-# Looks again after letting go of the lock: a run that found it held relies on us to see its work.
+# Looks again after letting go of the lock: a run that found it held relies on us to see its work. At most
+# READY_MAX copies are tried, so runs that keep claiming never keep one helper going: the next run starts another.
 sub tend_loop {
-    my %failed;
+    my ($made, %failed) = (0);
     while (tend_next(\%failed)) {
         my $lock = open_nofollow(mk("$ROOT/state") . '/ready.lock', O_RDWR);
         flock($lock, LOCK_EX | LOCK_NB) or return;
@@ -1904,6 +1908,7 @@ sub tend_loop {
             return if tend_stop();
             my $ok = $do eq 'make' ? make_ready($name) : $do eq 'retire' ? retire_ready($name) : delete_junk($name);
             $failed{"$do $name"} = 1 unless $ok;
+            return if $do eq 'make' && ++$made >= READY_MAX;
         }
         close $lock;
     }
@@ -1973,7 +1978,8 @@ sub retire_ready { rename("$ROOT/deps/.ready-$_[0]", junk_path()) }
 sub delete_junk {
     my $p = "$ROOT/deps/$_[0]";
     return 1 if tend_cmd('/bin/rm', '-rf', $p);
-    tend_cmd('/bin/chmod', '-R', 'u+rwx', $p);    # read-only directories
+    # only directories: a file's mode is shared with every other hard link to it
+    tend_cmd('/usr/bin/find', $p, qw(-type d ! -perm -700 -exec /bin/chmod u+rwx {} ;));
     tend_cmd('/bin/rm', '-rf', $p);
 }
 

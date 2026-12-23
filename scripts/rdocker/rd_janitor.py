@@ -504,21 +504,21 @@ if (defined $store_age && opendir(my $dd, "$R/deps")) {
         my $p = "$R/deps/$e";
         next if -l $p || !-d _;
         my $age = time - mtime($p);
-        if    ($e =~ /^[0-9a-f]{32}$/)          { next if $age < $store_age }
+        my $junk;
+        if ($e =~ /^([0-9a-f]{32})$/) { next if $age < $store_age; $junk = $1 }
         elsif ($e =~ /^\.tmp-[0-9a-f]{32}\.\d+$/) { next if $age < 3600 }
         # the runner's ready copies and junk (rr_runner.pl tend_store): cheap to remake, so before any entry
         elsif ($e =~ /^\.(?:ready|junk)-([0-9a-f]{32})$/) {
             next if $age < ($store_age < 3600 ? 0 : 3600);
-            printf "RRHK store %s %d\n", $e, $age / 3600;
-            next if $dry;
-            # renamed first: a run may claim a ready copy at any moment, and must never get half of one
-            my $junk = "$R/deps/.junk-$1";
-            remove_tree($junk) if $p eq $junk || rename($p, $junk);
-            next;
+            $junk = $1;
         }
         else                                    { next }
         printf "RRHK store %s %d\n", $e, $age / 3600;
-        remove_tree($p, { safe => 1 }) unless $dry;
+        next if $dry;
+        if (!defined $junk) { remove_tree($p, { safe => 1 }); next }
+        # renamed first: a run may be copying or claiming it, and must never get half of it
+        $junk = "$R/deps/.junk-$junk";
+        remove_tree($junk) if $p eq $junk || rename($p, $junk);
     }
 }
 # npm's download cache: cleared above $npm_max_mb, and only while no rrun run is in progress (we
