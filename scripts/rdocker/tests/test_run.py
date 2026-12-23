@@ -6,6 +6,7 @@ repo under the temp HOME's ~/rr, and the real stdin framing/heartbeat/signals ar
 FAKE_SSH_DOWN=1 makes it fail like an unreachable host (255); FAKE_SSH_DROP=1 runs the remote
 command and then reports a dropped connection (255) like a mid-run network loss.
 """
+import contextlib
 import fcntl
 import io
 import json
@@ -20,12 +21,14 @@ import types
 import threading
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import rdmods  # noqa: E402
 
 rd_run = rdmods.owner("rrun")
 rd_common = rdmods.owner("RRUN_STATE")
+import rd_pool  # noqa: E402
 ENTRY = os.path.join(rdmods.STAGE, "rdocker.py")
 RRUN = os.path.join(rdmods.STAGE, "rrun")
 
@@ -351,10 +354,67 @@ class RunTest(RunBase):
         self.assertEqual(rd_run.deps_dirs(top, "", ["node", "scripts/x.mjs"]),
                          ["admin-client", "client", "server"])
 
+    def test_every_send_of_a_run_has_the_code_it_was_started_with(self):
+        """A commit made while the run waited: neither the old commit nor a new diff has what was uncommitted before."""
+        cfg = dict(rd_common.DEFAULTS, host="w")
+        wfile(os.path.join(self.wt, "mod.txt"), "the new test\n")
+        wt = rd_run.with_snapshot(cfg, rd_run.resolve_worktree(self.wt), [])
+        sent = []
+
+        class Stop(Exception):
+            pass
+
+        def frames(h, wt, argv, env, deps, tar, envs, deleted, *a, **k):
+            sent.append((wt["sha"], tar, deleted))
+            raise Stop
+
+        def send(t0):
+            with mock.patch.object(rd_run, "push"), mock.patch.object(rd_run, "runner_frames", frames), \
+                    mock.patch.object(rd_run, "_EDIT_NOTED", []), contextlib.redirect_stderr(io.StringIO()) as err, \
+                    self.assertRaises(Stop):
+                rd_run.attempt(rd_pool.Host("w", cfg), wt, ["true"], [], rd_run.Timing(False), t0,
+                               rd_pool.classify(["true"]), True, deps=[])
+            return err.getvalue()
+        waited = time.monotonic() - 60
+        self.assertNotIn("changed since", send(waited))
+        subprocess.run(["git", "-C", self.wt, "commit", "-q", "-am", "while it waited"], check=True)
+        wfile(os.path.join(self.wt, "del.txt"), "a later edit\n")
+        self.assertIn("changed since", send(waited))
+        self.assertEqual(sent[0], sent[1])
+        with tarfile.open(fileobj=io.BytesIO(sent[1][1])) as t:
+            self.assertEqual(t.extractfile("mod.txt").read(), b"the new test\n")
+            self.assertNotIn("del.txt", t.getnames())
+
+    def test_the_snapshot_is_taken_before_the_run_waits_for_anything(self):
+        src = {"at": None}
+
+        def lanes(*a, **k):
+            wfile(os.path.join(self.wt, "mod.txt"), "an edit during the wait\n")
+
+        def prepare(cfg, wt, *a):
+            with tarfile.open(fileobj=io.BytesIO(wt["overlay"][0])) as t:
+                src["at"] = t.extractfile("mod.txt").read()
+            raise SystemExit
+        wfile(os.path.join(self.wt, "mod.txt"), "as started\n")
+        here = os.getcwd()
+        self.addCleanup(os.chdir, here)
+        os.chdir(self.wt)
+        with mock.patch.object(rd_run, "take_wt_lanes", lanes), mock.patch.object(rd_run, "cache_prepare", prepare), \
+                self.assertRaises(SystemExit):
+            rd_run._rrun(["npx", "vitest", "run"], [], dict(os.environ))
+        self.assertEqual(src["at"], b"as started\n")
+
+    def test_the_overlay_is_against_the_commit_that_is_sent(self):
+        """A commit can land between reading HEAD and listing the changes."""
+        sha = rd_run.resolve_worktree(self.wt)["sha"]
+        wfile(os.path.join(self.wt, "mod.txt"), "x\n")
+        subprocess.run(["git", "-C", self.wt, "commit", "-q", "-am", "in between"], check=True)
+        self.assertIn("mod.txt", rd_run.build_overlay(dict(rd_common.DEFAULTS), self.wt, sha)[1])
+
     def test_overlay_and_deleted(self):
         self.dirty()
         cfg = dict(rd_common.DEFAULTS)
-        tar, files, envs, deleted = rd_run.build_overlay(cfg, self.wt, ["", "sub"])
+        tar, files, envs, deleted = rd_run.build_overlay(cfg, self.wt, "HEAD", ["", "sub"])
         self.assertEqual(sorted(files), ["mod.txt", "new.txt", "run.sh", "staged.txt"])
         # sub/.env.local -> a file outside the worktree: skipped; deep/.env: not a root/cwd/deps
         # dir; sub/.env.inside -> a worktree file: fine
@@ -366,7 +426,7 @@ class RunTest(RunBase):
             self.assertEqual(t.extractfile(mem["sub/.env.test.inside"]).read(), b"a\n")
             self.assertEqual(mem[".env"].mode, 0o600)
             self.assertEqual(mem["run.sh"].mode, 0o700)
-        self.assertEqual(rd_run.build_overlay(cfg, self.wt)[2], [".env"])     # root only
+        self.assertEqual(rd_run.build_overlay(cfg, self.wt, "HEAD")[2], [".env"])     # root only
         # ... and on the "mini": the mirror has them, deleted/ignored/node_modules/symlinks do not
         r = self.rrun("/bin/sh", "-c", "cd .. && find . -path ./.git -prune -o -type f -print | LC_ALL=C sort; "
                       "cat mod.txt staged.txt", cwd=os.path.join(self.wt, "sub"))   # cwd sub => sub/.env*

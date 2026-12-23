@@ -622,6 +622,10 @@ that one worker, even while others sit idle.
   `RRUN_HOST`, else `routed`; the runs.log field of the same name). lock / slot / retry are inside `start_s`. `RRUN_TIMING=1` also prints the stages
   on stderr.
   `rdocker status` has an `rrun` row (last run, runs in flight) and an `rrun job` row per run in flight.
+- **Which code a run tests:** the worktree as it was when you started the run: one snapshot (the commit plus what was
+  uncommitted), used for every move, retry, shard and the result cache. You can edit and commit while it waits; a
+  run sent later than that says `this worktree changed since the run was started` and still tests the snapshot, so
+  start a new run for the newer code.
 - **Result cache (on the agent Mac, `~/.local/state/rdocker/cache/`, about 200 MB, least recently used out).**
   When the code rrun would ship AND the command match a recent run, rrun replays that run's output and
   exits with its code instead of running it again, with one stderr line: `rrun: cached result (same code +
