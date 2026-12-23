@@ -1854,6 +1854,7 @@ sub set_aside {    # left to the store helper only when one will come for it; el
     my $junk = () = glob("$dir/.junk-*");
     return if $junk < JUNK_MAX && !disk_low($dir) && !tend_stop() && rename($p, junk_path());
     remove_tree($p);
+    rename($p, junk_path()) if -e $p;    # a directory without any permission: only delete_junk opens those
 }
 
 sub claim_ready {    # -> 1 when $t is now this run's own whole copy of entry $key

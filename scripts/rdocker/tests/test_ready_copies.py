@@ -273,8 +273,26 @@ class ReadyCopies(unittest.TestCase):
         self.assertEqual(os.stat(shared).st_mode & 0o777, 0o444)
 
     def set_up_again(self, wt):
+        was = ino(self.nm(wt))
         os.unlink(os.path.join(self.nm(wt), ".rr-deps-stamp"))
-        return self.run_in(wt)
+        r = self.run_in(wt)
+        self.assertIn("(no npm ci)", r.err)
+        self.assertNotEqual(ino(self.nm(wt)), was)
+        return r
+
+    def test_a_tree_that_cannot_be_deleted_here_is_moved_out_of_the_way(self):
+        self.stocked()
+        with open(os.path.join(self.root, "state", "ready.lock")) as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            for i in range(8):
+                os.mkdir(os.path.join(self.store, ".junk-" + ("%x" % i) * 32))
+            shut = os.path.join(self.nm("a" * 12), "shut")
+            os.mkdir(shut)
+            wfile(os.path.join(shut, "f"), "")
+            os.chmod(shut, 0)
+            self.set_up_again("a" * 12)
+        self.run_in("b" * 12)
+        self.until(lambda: self.helper_gone() and not self.named(".junk-"))
 
     def test_nothing_is_left_for_a_helper_that_will_not_come(self):
         _, ready = self.stocked()
