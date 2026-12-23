@@ -117,7 +117,7 @@ chmod +x "$T/osascript"
 
 export AUTO_COMPACT_TEST_NO_FIRE=1 AUTO_COMPACT_TEST_OSASCRIPT="$T/osascript"
 export AUTO_COMPACT_POLL_SEC=0.2 AUTO_COMPACT_KEY_GAP_SEC=0.1 AUTO_COMPACT_LOOK_SEC=2
-export AUTO_COMPACT_READY_TIMEOUT_SEC=8 AUTO_COMPACT_BOX_TIMEOUT_SEC=2 AUTO_COMPACT_COMPACT_TIMEOUT_SEC=8
+export AUTO_COMPACT_GHOST_WAIT_SEC=1 AUTO_COMPACT_READY_TIMEOUT_SEC=8 AUTO_COMPACT_BOX_TIMEOUT_SEC=2 AUTO_COMPACT_COMPACT_TIMEOUT_SEC=8
 export AUTO_COMPACT_RESUME_DELAY_SEC=0.2 AUTO_COMPACT_ACCEPT_SEC=2 AUTO_COMPACT_CONFIRM_SEC=5
 unset PANE_PANEL_ID PANE_RUNPANE_BIN TERM_PROGRAM TMUX STY CLAUDE_CODE_SESSION_ID
 export CLAUDE_SESSION_ID="$SID"
@@ -154,23 +154,29 @@ expect "nothing of this arming left, lock free" "$([ ! -e "$SP" ] && [ ! -e "$SP
 stop_hook; wait_helper
 expect "the next Stop types nothing" "$([ "$(pairs)" = 1+1 ] && echo 1)"
 
-echo "== owner's draft in the box: untouched, bounded, owner told =="
+echo "== owner's draft in the box: our text taken back out, never submitted, owner told =="
 reset; arm; printf 'half-typed thought' > "$STUB/box"
 stop_hook; wait_helper
-expect "nothing written at all" "$([ "$(writes)" = 0 ] && echo 1)"
-expect "draft exactly as it was" "$([ "$(cat "$STUB/box")" = "half-typed thought" ] && echo 1)"
+expect "draft kept, plus one empty line; nothing submitted" "$([ "$(cat "$STUB/box"; echo .)" = "half-typed thought
+." ] && [ ! -s "$SUBMITTED" ] && echo 1)"
+expect "recognised as a draft" "$(logged 'deliver-draft-detected')"
 expect "notified with the exact commands" "$(logged "notify .*/compact .*/post-compact-resume $SID")"
-rm -f "$STUB/box"; stop_hook; wait_helper
-expect "that arming is spent: a later Stop types nothing" "$([ "$(writes)" = 0 ] && [ "$(dispatched)" = 1 ] && echo 1)"
+n=$(writes); rm -f "$STUB/box"; stop_hook; wait_helper
+expect "that arming is spent: a later Stop types nothing" "$([ "$(writes)" = "$n" ] && [ "$(dispatched)" = 1 ] && echo 1)"
+
+echo "== a draft still being typed is not touched =="
+reset; arm; printf 'a' > "$STUB/box"; AUTO_COMPACT_GHOST_WAIT_SEC=4 AUTO_COMPACT_BOX_TIMEOUT_SEC=3 stop_hook
+for _k in b c d e f g h; do sleep 0.4; printf '%s' "$_k" >> "$STUB/box"; done; wait_helper
+expect "nothing written" "$([ "$(writes)" = 0 ] && [ "$(cat "$STUB/box")" = abcdefgh ] && logged 'reason=box-not-empty')"
 
 echo "== a draft with a blank first row and a typed divider is not an empty box =="
 reset; arm; printf '\n──────────' > "$STUB/box"; AUTO_COMPACT_READY_TIMEOUT_SEC=2 stop_hook; wait_helper
 expect "nothing written" "$([ "$(writes)" = 0 ] && echo 1)"
 
-echo "== Claude's grey suggestion reads like a draft: not typed over =="
-reset; arm; printf 'run the tests' > "$STUB/ghost"; stop_hook; wait_helper
-expect "nothing written" "$([ "$(writes)" = 0 ] && echo 1)"
-expect "logged as box text" "$(logged 'reason=box-not-empty')"
+echo "== Claude's grey suggestion: replaced by our text, delivered =="
+reset; arm; printf 'lmk when the canvas is ready' > "$STUB/ghost"; stop_hook; wait_helper
+expect "one pair, suggestion never submitted" "$([ "$(pairs)" = 1+1 ] && [ "$(wc -l < "$SUBMITTED" | tr -d ' ')" = 2 ] && echo 1)"
+expect "logged as a suggestion" "$(logged deliver-suggestion-replaced)"
 
 echo "== the known placeholder is an empty box =="
 reset; arm; printf 'Try "how does <filepath> work?"' > "$STUB/ghost"; stop_hook; wait_helper

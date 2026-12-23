@@ -26,10 +26,13 @@
 # Terminal specifics (measured on Claude 2.1.353): `do script` always appends a Return, so text goes
 # in with a trailing backslash, which makes that Return a newline; Enter is DEL + Return; clearing is
 # one DEL per character. Each write re-reads the box in the same osascript call and does nothing when
-# it changed since we judged it. Text in the box cannot be told from Claude's grey suggestion and
-# cannot be probed safely, so it counts as the owner's draft. In Pane the first keystroke can be
-# tested before Enter: a suggestion vanishes, a draft stays and gets our characters taken back out
-# (that was a write, so it ends the delivery).
+# it changed since we judged it.
+#
+# Text in an idle box may be Claude's grey suggestion or the owner's draft; the screen cannot tell them
+# apart, and Claude shows suggestions even when the setting is off. So our text goes in and is judged
+# before Enter: a suggestion vanishes, a draft stays and gets our characters taken back out (that was a
+# write, so it ends the delivery). In Terminal the text must first sit unchanged for GHOST_WAIT seconds,
+# and a restored draft keeps one empty line at the cursor: the Return `do script` adds must not submit it.
 #
 # Accepted: an owner who types Claude's literal placeholder text reads as an empty box.
 # Accepted: a box holding only spaces reads as empty.
@@ -61,6 +64,7 @@ POLL="${AUTO_COMPACT_POLL_SEC:-1}"
 STABLE="${AUTO_COMPACT_STABLE_POLLS:-2}"
 READY_TIMEOUT="${AUTO_COMPACT_READY_TIMEOUT_SEC:-1800}"
 BOX_TIMEOUT="${AUTO_COMPACT_BOX_TIMEOUT_SEC:-300}"
+GHOST_WAIT="${AUTO_COMPACT_GHOST_WAIT_SEC:-20}"
 KEY_GAP="${AUTO_COMPACT_KEY_GAP_SEC:-0.8}"
 LOOK="${AUTO_COMPACT_LOOK_SEC:-5}"
 ACCEPT="${AUTO_COMPACT_ACCEPT_SEC:-10}"
@@ -76,7 +80,7 @@ CHANGES_MAX=3
 trap 'rm -f "$SENTINEL" "$CONSUMED" 2>/dev/null' EXIT
 
 bad_args() { ac_log "deliver-helper abort sid=$SID reason=$1"; exit 0; }
-for _v in "$STABLE" "$READY_TIMEOUT" "$BOX_TIMEOUT" "$LOOK" "$ACCEPT" "$COMPACT_TIMEOUT" "$CONFIRM" "$CALL_TIMEOUT"; do
+for _v in "$STABLE" "$READY_TIMEOUT" "$BOX_TIMEOUT" "$GHOST_WAIT" "$LOOK" "$ACCEPT" "$COMPACT_TIMEOUT" "$CONFIRM" "$CALL_TIMEOUT"; do
   case "$_v" in ''|*[!0-9]*) bad_args "bad-tunable value=$_v" ;; esac
 done
 for _v in "$POLL" "$KEY_GAP" "$RESUME_DELAY"; do
@@ -107,6 +111,7 @@ now() { perl -MTime::HiRes=clock_gettime -e 'print int clock_gettime(8)'; }
 # <via>_type <text>   → put <text> in the box, not submitted
 # <via>_enter         → submit the box
 # <via>_clear <count> → delete <count> characters (and the newline our typing may have left)
+# <via>_untype <count> → take <count> characters of ours out of the owner's draft, never submitting it
 # Writers print typed | changed (positively nothing written) | failed (unknown).
 
 # fd 9 closed: nothing a tool leaves running may keep the delivery lock.
@@ -121,6 +126,7 @@ pane_read() { rp panels screen --panel "$TARGET" --limit 60 | jq -r 'select(.ok 
 pane_type() { rp_write --text "$1"; }
 pane_enter() { rp_write --keys enter; }
 pane_clear() { rp_write --keys "backspace$(repeat ,backspace "$1")"; }
+pane_untype() { pane_clear "$(($1 - 1))"; }
 
 # One argument (tty) reads the tab; three (tty, box, payload) type the payload only if the prompt box
 # still starts with <box>. 10095 is the prompt mark.
@@ -164,9 +170,10 @@ DEL=$'\177'
 terminal_type() { terminal_write "$1\\"; }
 terminal_enter() { terminal_write "$DEL"; }
 terminal_clear() { terminal_write "$(repeat "$DEL" "$(($1 + 1))")"; }
+terminal_untype() { terminal_write "$(repeat "$DEL" "$(($1 + 1))")\\"; }
 
 # Every write goes through here.
-write() {  # write <type|enter|clear> [arg] → rc 0 typed; WROTE holds the outcome
+write() {  # write <type|enter|clear|untype> [arg] → rc 0 typed; WROTE holds the outcome
   ac_claude_is "$CLAUDE_PID" "$CLAUDE_START" "$CLAUDE_TTY" || identity_lost
   WROTE=$("${VIA}_$1" "${2:-}")
   [ "$WROTE" = "typed" ]
@@ -297,8 +304,8 @@ give_back() { mv -f "$CONSUMED" "$SENTINEL" 2>/dev/null || give_up sentinel-not-
 
 # ------------------------------------------------------------------ steps
 
-# Sets VERDICT: ready (empty box) | maybe-ghost (Pane: text that may be Claude's suggestion) |
-# box-text (idle, but the box holds text we must leave alone) | busy; DETAIL is for the log.
+# Sets VERDICT: ready (empty box) | maybe-ghost (text that may be Claude's suggestion) |
+# box-text (idle, but the box holds text we must leave alone, or Terminal text younger than GHOST_WAIT) | busy; DETAIL is for the log.
 check_ready() {
   local tstate
   VERDICT=busy
@@ -309,19 +316,26 @@ check_ready() {
   [ "$ACTIVITY" = "idle" ] || { DETAIL="$DETAIL screen-$ACTIVITY"; return; }
   case "$COMPOSER" in
     empty) VERDICT=ready ;;
-    text) if [ "$VIA" = "pane" ] && ! box_is /compact && ! box_is "$RESUME"; then VERDICT=maybe-ghost; else VERDICT=box-text; fi ;;
+    text) if box_is /compact || box_is "$RESUME"; then VERDICT=box-text; else VERDICT=maybe-ghost; fi ;;
   esac
 }
 
 # Returns once the session has been ready for STABLE polls, with the same box each time.
 wait_ready() {
-  local start box_since="" streak=0 prev="" last="" t
+  local start box_since="" held_since="" streak=0 prev="" last="" t
   start=$(now)
   while :; do
     still_wanted
     check_ready
+    t=$(now)
+    if [ "$VERDICT" = "maybe-ghost" ] && [ "$VIA" = "terminal" ]; then
+      [ -n "$held_since" ] && [ "$HELD" = "$prev" ] || held_since="$t"
+      [ $((t - held_since)) -ge "$GHOST_WAIT" ] || VERDICT=box-text
+    else
+      held_since=""
+    fi
     [ "$DETAIL" != "$last" ] && ac_log "deliver-helper sid=$SID $WHERE wait=pre-compact screen=$VERDICT composer/transcript=$DETAIL"
-    last="$DETAIL"; t=$(now)
+    last="$DETAIL"
     case "$VERDICT" in
       ready|maybe-ghost)
         if [ "$streak" -gt 0 ] && [ "$HELD" = "$prev" ]; then streak=$((streak + 1)); else streak=1; fi
@@ -385,7 +399,7 @@ type_ours() {
       return 0
     fi
     if [ -n "$before" ] && box_is "$before$text"; then
-      write clear "$((${#text} - 1))"
+      write untype "${#text}"
       sleep "$KEY_GAP"
       read_screen
       [ "$HELD" = "$before" ] || return 1
@@ -426,7 +440,7 @@ deliver_resume() {
   local before="" rc=2
   [ "$COMPOSER" = "absent" ] && return
   [ "$COMPOSER" = "text" ] && before="$HELD"
-  if [ -z "$before" ] || { [ "$VIA" = "pane" ] && ! box_is "$RESUME"; }; then type_ours "$RESUME" resume "$before"; rc=$?; fi
+  if [ -z "$before" ] || ! box_is "$RESUME"; then type_ours "$RESUME" resume "$before"; rc=$?; fi
   if [ "$rc" = "0" ] && press_enter resume; then
     RESUMED=1
     ac_log "deliver-resume-queued sid=$SID $WHERE"
