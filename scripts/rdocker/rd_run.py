@@ -579,7 +579,7 @@ def push(cfg, wt):
     url = os.environ.get("RRUN_GIT_URL") or "ssh://%s/%s" % (cfg["host"], bare)
     env = dict(os.environ, GIT_SSH_COMMAND=" ".join(shlex.quote(a) for a in ["ssh"] + ssh_opts()),
                GIT_TERMINAL_PROMPT="0")
-    base = base_refspecs(cfg, wt["top"])
+    base = wt["base"] if "base" in wt else base_refspecs(cfg, wt["top"])
     env_file_guard(cfg, wt, base)        # rrun and rd_warm both push here: nothing ships past it
     limit = float(cfg.get("rr_push_timeout_s", PUSH_TIMEOUT_S) or PUSH_TIMEOUT_S)
     try:
@@ -722,9 +722,10 @@ def build_overlay(cfg, top, sha, env_dirs=("",)):
 
 
 def with_snapshot(cfg, wt, deps):
-    """wt plus what this run ships besides its commit, taken once: every move, retry, shard and hedge, and the
-    result cache, then have the same code, however long the run waits."""
-    return dict(wt, overlay=build_overlay(cfg, wt["top"], wt["sha"], env_dirs_for(wt, deps)))
+    """wt plus what this run ships besides its commit (overlay, base refspecs), taken once: every move, retry, shard
+    and hedge, and the result cache, then have the same code, however long the run waits."""
+    return dict(wt, overlay=build_overlay(cfg, wt["top"], wt["sha"], env_dirs_for(wt, deps)),
+                base=base_refspecs(cfg, wt["top"]))
 
 
 _EDIT_NOTED = []
@@ -858,13 +859,8 @@ def cache_prepare(cfg, wt, argv, env_pairs, deps, job, outputs):
     why = rd_cache.why_not_static(argv, job, outputs, env)
     if why:
         return None, why
-    if "overlay" not in wt:
-        return None, "could not list the worktree"
     tar, _files, envs, deleted = wt["overlay"]
-    try:
-        base = base_refspecs(cfg, wt["top"])
-    except (RunError, OSError) as e:
-        return None, "could not list the worktree (%s)" % e
+    base = wt["base"]
     why = rd_cache.env_files_why(tar, envs) or \
         rd_cache.why_not_script(argv, wt["relcwd"], shipped_reader(wt, tar, deleted))
     if why:
@@ -2439,8 +2435,8 @@ def _rrun(argv, env_args, environ0):
     deps = deps_dirs(wt["top"], wt["relcwd"], argv) if wt else []
     try:
         wt = with_snapshot(cfg, wt, deps) if wt else wt
-    except (RunError, OSError):
-        pass                         # attempt() tries again, and says why it cannot
+    except (RunError, OSError) as e:
+        return infra(EXIT_NEVER_RAN, "could not read this worktree's files (%s); never ran" % e, "rerun it")
     if not opts.where:
         timing.mark("resolve")
         try:                         # fds stay open (and locked) until we exit or exec
@@ -3782,14 +3778,9 @@ def attempt(h, wt, argv, env_pairs, timing, t0, job, pool, outputs=(), deps=None
         return "lost", "%s unreachable (%s)" % ("Mac mini" if h.name == "mini" else h.name, e)
     timing.mark("push", "push_s")
     deps = deps_dirs(wt["top"], wt["relcwd"], argv) if deps is None else deps
-    try:
-        if "overlay" not in wt:
-            wt = with_snapshot(cfg, wt, deps)
-        elif time.monotonic() - t0 > 5:
-            note_edits_since(cfg, wt, deps)
-        tar, files, envs, deleted = wt["overlay"]
-    except RunError as e:
-        return "local", "could not list the worktree (%s)" % e
+    if time.monotonic() - t0 > 5:
+        note_edits_since(cfg, wt, deps)
+    tar, files, envs, deleted = wt["overlay"]
     if len(tar) > OVERLAY_WARN_BYTES:
         note("sending %.1f MB of uncommitted/untracked files" % (len(tar) / 1048576.0))
     timing.mark("overlay (%d files, %d env, %d deleted, %d bytes)" % (len(files), len(envs),

@@ -404,6 +404,16 @@ class RunTest(RunBase):
             rd_run._rrun(["npx", "vitest", "run"], [], dict(os.environ))
         self.assertEqual(src["at"], b"as started\n")
 
+    def test_a_run_whose_files_cannot_be_read_never_runs(self):
+        here = os.getcwd()
+        self.addCleanup(os.chdir, here)
+        os.chdir(self.wt)
+        for error in (OSError("disk"), rd_run.RunError("git")):
+            with mock.patch.object(rd_run, "build_overlay", side_effect=error), \
+                    mock.patch.object(rd_run, "take_wt_lanes", side_effect=AssertionError("went on")):
+                rc = rd_run._rrun(["npx", "vitest", "run"], [], dict(os.environ))
+            self.assertEqual((int(rc), rc.klass), (rd_run.EXIT_NEVER_RAN, "infra"))
+
     def test_the_overlay_is_against_the_commit_that_is_sent(self):
         """A commit can land between reading HEAD and listing the changes."""
         sha = rd_run.resolve_worktree(self.wt)["sha"]
