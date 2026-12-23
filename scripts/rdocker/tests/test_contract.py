@@ -438,10 +438,10 @@ class AfterGo(unittest.TestCase):
             def run(self):
                 return 70                    # e.g. a full disk while it made the spool, after GO
         h = rd_pool.Host("w", dict(rd_common.DEFAULTS, host="w"))
-        wt = {"top": "/x", "relcwd": "", "wt12": "0" * 12, "sha": "0" * 40, "slug": "app.12345678"}
+        wt = {"top": "/x", "relcwd": "", "wt12": "0" * 12, "sha": "0" * 40, "slug": "app.12345678",
+              "overlay": (b"", [], [], []), "base": []}
         job = rd_pool.classify(["npx", "vitest", "run"])
         with mock.patch.object(rd_run, "push", return_value=[]), \
-                mock.patch.object(rd_run, "build_overlay", return_value=(b"", [], [], [])), \
                 mock.patch.object(rd_run, "runner_frames", return_value=([], "0" * 32)), \
                 mock.patch.object(rd_run, "record"), mock.patch.object(rd_run, "Session", FakeSession), \
                 mock.patch.object(rd_run, "reattach", return_value=None) as ra:

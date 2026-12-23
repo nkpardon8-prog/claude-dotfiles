@@ -297,11 +297,11 @@ class Client(unittest.TestCase):
     def test_no_env_file_ships_from_a_policy_repo(self):
         ws = self.git_ws()
         cfg = dict(CFG, rr_env_allow=[".env", ".env.local", ".env.*"])
-        _tar, files, envs, _deleted = rd_run.build_overlay(cfg, ws, ["", "apps/web"])
+        _tar, files, envs, _deleted = rd_run.build_overlay(cfg, ws, "HEAD", ["", "apps/web"])
         self.assertEqual(envs, [])
         self.assertEqual(sorted(f for f in files if ".env" in f), [".env.example"])    # a template may ship
         # sanity: the same repo without the policy would have shipped them (the test sees a leak)
-        _tar, files, envs, _deleted = rd_run.build_overlay({"rr_env_allow": [".env"]}, ws, [""])
+        _tar, files, envs, _deleted = rd_run.build_overlay({"rr_env_allow": [".env"]}, ws, "HEAD", [""])
         self.assertEqual(envs, [".env"])
         self.assertIn("apps/web/.env.staging", files)
 

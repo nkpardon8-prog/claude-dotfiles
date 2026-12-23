@@ -760,7 +760,7 @@ wt = rd_run.resolve_worktree(os.getcwd())
 argv = ["vitest", "run"]
 job = rd_pool.classify(argv, [], os.getcwd())
 deps = rd_run.deps_dirs(wt["top"], wt["relcwd"], argv)
-crun, why = rd_run.cache_prepare(cfg, wt, argv, {}, deps, job, [])
+crun, why = rd_run.cache_prepare(cfg, rd_run.with_snapshot(cfg, wt, deps), argv, {}, deps, job, [])
 print(crun.key)
 '''
 

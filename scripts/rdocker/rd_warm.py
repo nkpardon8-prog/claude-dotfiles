@@ -323,7 +323,7 @@ def prepare(h, repo):
     """Run the runner's prepare for repo on h -> (outcome, detail). outcome: warmed / busy / lost
     / deps-failed / error."""
     try:
-        tar, _files, envs, deleted = rd_run.build_overlay(h.cfg, repo["top"], env_dirs=())
+        tar, _files, envs, deleted = rd_run.build_overlay(h.cfg, repo["top"], repo["sha"], env_dirs=())
     except rd_run.RunError as e:
         return "error", "could not list the worktree (%s)" % e
     frames, nonce = rd_run.runner_frames(h, repo, WARM_ARGV, {}, repo["deps"], tar, envs, deleted,

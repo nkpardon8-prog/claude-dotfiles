@@ -13,8 +13,8 @@ SENDS with every run (nothing trusted is kept on the mini). One run:
     per worker at a time from this Mac: push_lock, cross-process - the base refs are shared); the
     remote receive-pack creates the bare repo the first time. Push fails => the mini is out =>
     run locally (RDOCKER_MODE=local), unless RRUN_STRICT=1 (exit 75: infra, never ran)
-  4 overlay tar = tracked files changed vs HEAD + untracked (not ignored) + allowlisted env files
-    from the repo root, the cwd and the deps dirs only; deleted = tracked files changed vs HEAD
+  4 overlay tar = tracked files changed vs the sent commit + untracked (not ignored) + allowlisted env files
+    from the repo root, the cwd and the deps dirs only; deleted = tracked files changed vs it
     that no longer exist
   5 ssh -T host /usr/bin/perl -e <loader>; stdin = runner script frame, header frame, tar, then a
     heartbeat byte every 15 s ("INT 1\\n" on the first Ctrl-C / TERM - a reconnect that sends it again is
@@ -579,7 +579,7 @@ def push(cfg, wt):
     url = os.environ.get("RRUN_GIT_URL") or "ssh://%s/%s" % (cfg["host"], bare)
     env = dict(os.environ, GIT_SSH_COMMAND=" ".join(shlex.quote(a) for a in ["ssh"] + ssh_opts()),
                GIT_TERMINAL_PROMPT="0")
-    base = base_refspecs(cfg, wt["top"])
+    base = wt["base"] if "base" in wt else base_refspecs(cfg, wt["top"])
     env_file_guard(cfg, wt, base)        # rrun and rd_warm both push here: nothing ships past it
     limit = float(cfg.get("rr_push_timeout_s", PUSH_TIMEOUT_S) or PUSH_TIMEOUT_S)
     try:
@@ -665,8 +665,9 @@ def regular_file(path, follow):
     return st if st_mod.S_ISREG(st.st_mode) else None
 
 
-def build_overlay(cfg, top, env_dirs=("",)):
-    """-> (tar bytes, files, env_files, deleted). files = tracked files changed vs HEAD that exist
+def build_overlay(cfg, top, sha, env_dirs=("",)):
+    """-> (tar bytes, files, env_files, deleted). files = tracked files changed vs sha (the commit that is sent: a
+    diff against a HEAD that moved on would leave out what was committed since) that exist
     + untracked not-ignored files (regular files only; symlinks are never followed). env files =
     rr_env_allow matches in env_dirs (see env_file_candidates); one whose realpath is not a regular
     file inside the worktree (e.g. a symlink to ~/secrets/.env) is skipped with a notice; 0600.
@@ -676,7 +677,7 @@ def build_overlay(cfg, top, env_dirs=("",)):
     policy = rd_pnpm.repo_policy(cfg, top)
     if policy:
         env_dirs = ()
-    changed = zsplit(git_out(["diff", "-z", "--name-only", "--no-renames", "HEAD", "--"], top))
+    changed = zsplit(git_out(["diff", "-z", "--name-only", "--no-renames", sha, "--"], top))
     untracked = zsplit(git_out(["ls-files", "-z", "-o", "--exclude-standard"], top))
     rtop = os.path.realpath(top)
     envs = []
@@ -718,6 +719,29 @@ def build_overlay(cfg, top, env_dirs=("",)):
             t.addfile(ti, io.BytesIO(data))
             (shipped_env if is_env else shipped).append(rel)
     return (buf.getvalue() if shipped or shipped_env else b""), shipped, shipped_env, deleted
+
+
+def with_snapshot(cfg, wt, deps):
+    """wt plus what this run ships besides its commit (overlay, base refspecs), taken once: every move, retry, shard
+    and hedge, and the result cache, then have the same code, however long the run waits."""
+    return dict(wt, overlay=build_overlay(cfg, wt["top"], wt["sha"], env_dirs_for(wt, deps)),
+                base=base_refspecs(cfg, wt["top"]))
+
+
+_EDIT_NOTED = []
+
+
+def note_edits_since(cfg, wt, deps):
+    if _EDIT_NOTED:
+        return
+    try:
+        now = resolve_worktree(wt["top"])
+        same = now["sha"] == wt["sha"] and with_snapshot(cfg, wt, deps)["overlay"] == wt["overlay"]
+    except (RunError, OSError):
+        return
+    if not same:
+        _EDIT_NOTED.append(1)
+        note("this worktree changed since the run was started: testing the code as it was then, not the newer edits")
 
 
 def env_dirs_for(wt, deps):
@@ -830,16 +854,13 @@ def shipped_reader(wt, tar, deleted):
 
 def cache_prepare(cfg, wt, argv, env_pairs, deps, job, outputs):
     """-> (rd_cache.Run, None) for a cacheable run (its key = what would ship + the command), else
-    (None, why not). Builds the same overlay and env attempt() ships."""
+    (None, why not). The same overlay and env attempt() ships."""
     env = ship_env(cfg, env_pairs, wt["top"])
     why = rd_cache.why_not_static(argv, job, outputs, env)
     if why:
         return None, why
-    try:
-        base = base_refspecs(cfg, wt["top"])
-        tar, _files, envs, deleted = build_overlay(cfg, wt["top"], env_dirs_for(wt, deps))
-    except (RunError, OSError) as e:
-        return None, "could not list the worktree (%s)" % e
+    tar, _files, envs, deleted = wt["overlay"]
+    base = wt["base"]
     why = rd_cache.env_files_why(tar, envs) or \
         rd_cache.why_not_script(argv, wt["relcwd"], shipped_reader(wt, tar, deleted))
     if why:
@@ -2412,6 +2433,10 @@ def _rrun(argv, env_args, environ0):
     if refused is not None:
         return refused
     deps = deps_dirs(wt["top"], wt["relcwd"], argv) if wt else []
+    try:
+        wt = with_snapshot(cfg, wt, deps) if wt else wt
+    except (RunError, OSError) as e:
+        return infra(EXIT_NEVER_RAN, "could not read this worktree's files (%s); never ran" % e, "rerun it")
     if not opts.where:
         timing.mark("resolve")
         try:                         # fds stay open (and locked) until we exit or exec
@@ -3753,10 +3778,9 @@ def attempt(h, wt, argv, env_pairs, timing, t0, job, pool, outputs=(), deps=None
         return "lost", "%s unreachable (%s)" % ("Mac mini" if h.name == "mini" else h.name, e)
     timing.mark("push", "push_s")
     deps = deps_dirs(wt["top"], wt["relcwd"], argv) if deps is None else deps
-    try:
-        tar, files, envs, deleted = build_overlay(cfg, wt["top"], env_dirs_for(wt, deps))
-    except RunError as e:
-        return "local", "could not list the worktree (%s)" % e
+    if time.monotonic() - t0 > 5:
+        note_edits_since(cfg, wt, deps)
+    tar, files, envs, deleted = wt["overlay"]
     if len(tar) > OVERLAY_WARN_BYTES:
         note("sending %.1f MB of uncommitted/untracked files" % (len(tar) / 1048576.0))
     timing.mark("overlay (%d files, %d env, %d deleted, %d bytes)" % (len(files), len(envs),
