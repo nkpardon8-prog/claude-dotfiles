@@ -1103,7 +1103,7 @@ sub join_waiters {
     if (!eval { write_file($f, "$joined\n"); 1 }) {
         my $why = $@;
         unlink $f;
-        die $why if $lost;    # a signal to the runner, not a failed write
+        die $why if $lost || $owner_stop;    # a signal to the runner, not a failed write
         return '';
     }
     if ($h{priority}) {
@@ -1454,7 +1454,7 @@ sub take_slot {
         @held = () if @try;
         @held = grep { slot_held("$dir/$_") } 0 .. $n - 1 if $behind;
         # seconds a free slot is left to the runs that came before this one, counted before any slot is locked
-        my $ahead = !$offered && $deadline - time > 2 * OFFER_MAX_S ? waiters_ahead() : 0;
+        my $ahead = @try && !$offered && $deadline - time > 2 * OFFER_MAX_S ? waiters_ahead() : 0;
         my $offer = $ahead ? 1 + $ahead / 2 : 0;
         $offer = OFFER_MAX_S if $offer > OFFER_MAX_S;
         my $offering = 0;
