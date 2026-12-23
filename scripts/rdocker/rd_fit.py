@@ -48,7 +48,7 @@ def replay(rows):
         before = row["t"]
         out["runs"] += sum(learned for _, learned in history.add(row).values())
         running = []
-        for r in history.live.values():
+        for r in history.running().values():
             size, known = history.sizes.of(r["key"])
             out["known"] += known
             out["judged"] += 1

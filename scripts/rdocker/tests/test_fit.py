@@ -80,7 +80,7 @@ class Fit(unittest.TestCase):
         got = perl("""our ($now, @judged); BEGIN { *CORE::GLOBAL::time = sub () { $now } }
             my ($wgate, $label, $fit_shadow_at);
             sub fit_verdict { push @judged, $now; (fit => []) } sub log_open { undef }
-            """ + runner_subs("FIT_SHADOW_EVERY_S", "fit_shadow") + """
+            """ + runner_subs("FIT_SHADOW_EVERY_S", "record_only", "fit_shadow") + """
             for (100, 105, 114, 115, 129, 130) { $now = $_; fit_shadow('waiting') }
             print JSON::PP->new->encode(\\@judged);""", [])
         self.assertEqual(got, [100, 115, 130])
@@ -88,7 +88,7 @@ class Fit(unittest.TestCase):
     def test_a_shadow_error_is_swallowed_and_the_runners_own_signal_is_not(self):
         got = perl("""my ($wgate, $label, $fit_shadow_at, $err);
             sub FIT_SHADOW_EVERY_S () { 15 } sub fit_verdict { die $err } sub log_open { undef }
-            """ + runner_subs("fit_shadow") + """
+            """ + runner_subs("record_only", "fit_shadow") + """
             my @out;
             for (["broken"], [{ code => 143 }]) {
                 $err = $_->[0];
@@ -105,10 +105,14 @@ class Fit(unittest.TestCase):
     def test_a_break_in_the_record_is_not_counted(self):
         self.assertEqual(rd_fit.replay([row(0, []), row(5000, [])])["min"], 0)
 
+    def test_replay_leaves_a_run_missing_from_the_sample_out(self):
+        rows = [row(0, [job("a")]), row(15, [job("a")]), row(30, [])]
+        self.assertEqual(rd_fit.replay(rows)["judged"], 2)
+
     def test_a_run_seen_once_counts_only_when_it_is_already_over(self):
         events = [dict(event="admitted", run=r, wgate="-", fit=[], known=True, mb=1000) for r in ("big", "small", "twice")]
         rows = [row(0, [job("big", mb=1500), job("small"), job("twice", mb=1500)]), row(15, []),
-                row(30, [job("twice", mb=1500)]), row(45, [])]
+                row(20, []), row(30, [job("twice", mb=1500)]), row(45, []), row(50, [])]
         self.assertEqual(rd_fit.shadow_summary(events, rows)["outgrew"]["known"], {"runs": 2, "over": 2})
 
     def test_shadow_summary(self):
@@ -120,7 +124,7 @@ class Fit(unittest.TestCase):
                  json.dumps(dict(t=1, run="e", event="admitted", wgate="-", fit="no-data")),
                  "garbage", "[]", '{"fit": [], "mb": "x"}', "[" * 100000]
         rows = [row(0, [job(r) for r in "abcd"]), row(15, [job("a", mb=900), job("b", mb=900, db_mb=200), job("c"), job("d")]),
-                row(30, [job("d")])]
+                row(30, [job("d")]), row(45, [job("d")])]
         out = rd_fit.shadow_summary(rd_fit.shadow_events(lines), rows)
         self.assertEqual(out, {
             "admitted": 4, "waiting": 2, "no_data": 1, "waited_but_fit": {"spare": 1},

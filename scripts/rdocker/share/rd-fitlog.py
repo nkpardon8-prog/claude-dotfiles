@@ -4,7 +4,7 @@
 Every INTERVAL_S it appends one JSON line to ~/rr/log/fit.jsonl:
   {"t", "free_mb", "total_mb", "cores", "busy" (cores in use, whole machine), "io" (PSI some avg10 %, or null),
    "wait": runs waiting for a slot,
-   "jobs": [{"run" (rdocker.rrun label), "slot", "start", "started" (the command; null in the setup), "repo",
+   "jobs": [{"run" (rdocker.rrun label), "slot", "start", "started" (its command; null in the setup), "repo",
             "cmd", "mb", "db_mb", "cpu_s", "db_cpu_s"}]}
 mb = private memory of the job's process tree; db_mb = anonymous + shared memory of its labelled containers
 (null on a Mac: they live in the Colima VM). cpu_s / db_cpu_s only grow while a job runs.
@@ -76,7 +76,7 @@ class Sizes:
         self.runs, self.typical_size = {}, None
 
     def finished(self, key, run, t, mb, cores):
-        """A run may end twice: its slot file was gone for a moment."""
+        """A run may end twice: its slot file was gone for a while."""
         before = self.runs.pop(key, [])
         mb = max([mb] + [r[2] for r in before if r[0] == run])
         self.runs[key] = ([r for r in before if r[0] != run] + [(run, t, mb, cores)])[-LAST_RUNS:]
@@ -114,36 +114,43 @@ class History:
     """Follows the rows of fit.jsonl: what each running job uses now, and the Sizes of those that ended."""
 
     def __init__(self):
-        self.sizes, self.live, self.t = Sizes(), {}, None
+        self.sizes, self.live = Sizes(), {}
+
+    def running(self):
+        """The runs of the last row; `live` also holds those missing from it alone."""
+        return {run: r for run, r in self.live.items() if not r["missing"]}
 
     def add(self, row):
-        """-> {run: (highest MB, learned from)} of the runs that ended since the last row. Only a run seen at two
-        moments of its command is learned from: its setup says nothing about the job. Memory is the whole job's,
-        cores are the command's."""
+        """-> {run: (highest MB, learned from)} of the runs that ended: missing from two rows in a row. Only a run seen
+        at two moments of its command is learned from: its setup says nothing about the job. Memory is the whole
+        job's; cores are the CPU since the last sample before the command, over the command's time."""
         t, usage = row["t"], []
         for j in row["jobs"]:
             mb, cpu = j["mb"] + (j["db_mb"] or 0), j["cpu_s"] + (j["db_cpu_s"] or 0)
-            if not (math.isfinite(mb) and math.isfinite(cpu)):
+            if not (math.isfinite(mb) and math.isfinite(cpu) and math.isfinite(j.get("started") or 0)):
                 raise ValueError("not a number in %r" % j)
-            usage.append((str(j["run"]), command_key(j.get("repo", ""), j["cmd"]), bool(j.get("started")), mb, cpu))
-        gap = t - self.t if self.t is not None else 0
-        self.t = t
+            usage.append((str(j["run"]), command_key(j.get("repo", ""), j["cmd"]), j.get("started"), mb, cpu))
         for run, key, started, mb, cpu in usage:
-            r = self.live.setdefault(run, {"key": key, "t0": None, "cpu": cpu, "used": 0.0, "cores": 0.0, "max_mb": 0})
-            used = max(0.0, cpu - r["cpu"])     # a restarted watcher counts from less
+            r = self.live.setdefault(run, {"key": key, "t": t, "cpu": 0.0, "used": 0.0, "cores": 0.0, "max_mb": 0,
+                                           "started": None, "command_samples": 0})
+            started = r["started"] if started is None else started
+            gap, used = t - r["t"], max(0.0, cpu - r["cpu"])     # a restarted watcher counts from less
             if 0 < gap <= MAX_GAP_S:
                 r["cores"] = used / gap
-            if r["t0"] is not None:
+            if started is not None:
                 r["used"] += used
-            elif started:
-                r["t0"] = t
-            r.update(t=t, mb=mb, max_mb=max(r["max_mb"], mb), cpu=cpu)
+                r["command_samples"] += 1
+            r.update(t=t, started=started, mb=mb, max_mb=max(r["max_mb"], mb), cpu=cpu, missing=False)
         ended = {}
         for run in set(self.live) - {u[0] for u in usage}:
-            r = self.live.pop(run)
-            learned = r["t0"] is not None and r["t"] > r["t0"]
+            r = self.live[run]
+            if not r["missing"]:
+                r["missing"] = True
+                continue
+            del self.live[run]
+            learned = r["command_samples"] > 1 and r["t"] > r["started"]
             if learned:
-                self.sizes.finished(r["key"], run, r["t"], r["max_mb"], r["used"] / (r["t"] - r["t0"]))
+                self.sizes.finished(r["key"], run, r["t"], r["max_mb"], r["used"] / (r["t"] - r["started"]))
             ended[run] = (r["max_mb"], learned)
         return ended
 
@@ -189,7 +196,7 @@ def fit_text(row, history):
     while True:
         text = json.dumps({
             "t": row["t"], "cores": row["cores"], "busy": row["busy"], "free_mb": row["free_mb"],
-            "jobs": {run: rounded(r["mb"], r["cores"]) for run, r in history.live.items()},
+            "jobs": {run: rounded(r["mb"], r["cores"]) for run, r in history.running().items()},
             "sizes": {k: rounded(*history.sizes.of(k)[0]) for k in keys},
             "typical": rounded(*history.sizes.typical())}, separators=(",", ":"))
         if len(text) <= MAX_FIT_BYTES or not keys:
@@ -221,7 +228,7 @@ def held_jobs(root):
     jobs = []
     for path in glob.glob(os.path.join(root, "slots", "*.own")):
         own = dict(p.split("=", 1) for p in read(path, 8192).rstrip("\n").split("\t") if "=" in p)
-        started = own.get("started", "")
+        started = re.match(r"(\S+) ([0-9]{1,12})\n\Z", read(path[:-4] + ".started", 256))
         who = read(path[:-4] + ".who", 4096).split()
         try:
             pid, start, slot = int(own["pid"]), int(own["start"]), int(os.path.basename(path)[:-4])
@@ -231,7 +238,7 @@ def held_jobs(root):
         except (KeyError, ValueError, OSError):
             continue
         jobs.append({"run": own.get("label", ""), "slot": slot, "start": start, "pid": pid,
-                     "started": int(started) if re.match(r"[0-9]{1,12}\Z", started) else None,
+                     "started": int(started[2]) if started and started[1] == own.get("label") else None,
                      "repo": who[0] if len(who) > 1 and who[1] == own["start"] else "", "cmd": own.get("cmd", "")})
     return sorted(jobs, key=lambda j: j["slot"])
 
@@ -280,12 +287,15 @@ class Tracker:
     parent exits, and CPU of a process that is gone is kept."""
 
     def __init__(self):
-        self.members, self.cpu_gone, self.db_cpu = {}, {}, {}
+        self.members, self.cpu_gone, self.db_cpu, self.missing = {}, {}, {}, set()
 
     def forget_finished(self, live_runs):
-        for table in (self.members, self.cpu_gone, self.db_cpu):
-            for run in set(table) - live_runs:
-                del table[run]
+        """Missing from two samples in a row, as in History."""
+        missing = set(self.members) - live_runs
+        for run in missing & self.missing:
+            for table in (self.members, self.cpu_gone, self.db_cpu):
+                table.pop(run, None)
+        self.missing = missing
 
     def tree_usage(self, run, root_pid, processes, children):
         before = self.members.get(run, {})
@@ -387,9 +397,9 @@ def append(path, row):
 
 
 def attempt(step, *args):
-    """One failed write or odd sample costs that sample, not the watcher."""
+    """-> what the step returns, None when it fails: that costs one sample, not the watcher."""
     try:
-        step(*args)
+        return step(*args)
     except Exception as e:
         print("rd-fitlog: %s: %s: %s" % (step.__name__, type(e).__name__, e), file=sys.stderr, flush=True)
 
@@ -400,18 +410,19 @@ def publish(path, row, history):
 
 
 def main():
-    root, tracker = os.path.expanduser("~/rr"), Tracker()
-    row, state = sample(root, tracker, None)
+    root, tracker, state = os.path.expanduser("~/rr"), Tracker(), None
     if "--once" in sys.argv[1:]:
-        print(json.dumps(row, indent=1))
+        print(json.dumps(sample(root, tracker, None)[0], indent=1))
         return
     log = os.path.join(root, "log", "fit.jsonl")
-    history = history_from(log, row["t"])
+    history = history_from(log, time.time())
     while True:
-        attempt(append, log, row)
-        attempt(publish, os.path.join(root, "state", "fit.json"), row, history)
+        sampled = attempt(sample, root, tracker, state)
+        if sampled:
+            row, state = sampled
+            attempt(append, log, row)
+            attempt(publish, os.path.join(root, "state", "fit.json"), row, history)
         time.sleep(INTERVAL_S)
-        row, state = sample(root, tracker, state)
 
 
 if __name__ == "__main__":

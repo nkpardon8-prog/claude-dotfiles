@@ -373,7 +373,7 @@ that one worker, even while others sit idle.
 - **Measured use, recorded only (no admission acts on it):** `share/rd-fitlog.py` samples a worker every 15 s
   into `~/rr/log/fit.jsonl` (each running job's memory and CPU, containers included on Linux) and publishes
   `~/rr/state/fit.json`: use now per run, and a size per repo + command (`--shard` values joined; highest memory
-  of its last 20 runs x 1.2, p75 cores, from 3 runs on; 14 days unused = dropped; only runs whose command started, `started=` in `slots/<i>.own`,
+  of its last 20 runs x 1.2, p75 cores, from 3 runs on; 14 days unused = dropped; only runs whose command started, `slots/<i>.started`,
   so a setup that failed never makes a size too low; memory is the whole job's, cores the command's). At each admission, and at most
   every 15 s of a slot wait, the runner writes to `~/rr/log/fit-shadow.jsonl` what those sizes would have said:
   `event` admitted / waiting, `wgate`, `fit` = blockers (`cpu` / `memory` / `disk`; `[]` = it fits) or `"no-data"`
@@ -526,7 +526,7 @@ that one worker, even while others sit idle.
 - **Who owns a job.** Every job carries its caller: `session:<CLAUDE_CODE_SESSION_ID>` (else
   `pid:<parent pid>`), the window's `/line` caption (`~/.claude/session-status/<id>.txt`, one file
   read) and this machine's name. On the worker it is in `~/rr/slots/<i>.own` (beside `<i>.who`, which
-  keeps its 4 fields; `started=<epoch>` joins once the command itself runs), the runner's process title (`rrun-runner owner=session:... window=... from=...`)
+  keeps its 4 fields), the runner's process title (`rrun-runner owner=session:... window=... from=...`)
   and the command's env (`RRUN_OWNER`). **`rrun --jobs`** lists every running job on every worker
   (worker, start, running, owner, from, command); **`rrun --mine`** only yours. `rdocker status` has an
   `rrun job` row per run of this machine (worker, start, owner, pid, command). **Never kill a job that

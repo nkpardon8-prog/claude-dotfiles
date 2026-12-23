@@ -1702,36 +1702,66 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(self.run_runner(["true"], env_extra=self.fit_env()).rc, 0)
         self.assertEqual(self.shadow()[0]["fit"], ["memory"])
 
-    def test_fit_shadow_time_is_part_of_the_slot_wait(self):
-        """A slow shadow (1.5 s here) comes out of the wait's 2 s, not on top of them."""
+    def perl_module(self, name, body):
+        """env for a runner that loads this module first."""
         lib = os.path.join(self.d, "lib")
-        os.makedirs(lib)
-        wfile(os.path.join(lib, "SlowShadow.pm"), "package SlowShadow;\nuse JSON::PP ();\nno warnings;\n"
-              "my $encode = \\&JSON::PP::encode;\n"
-              "*JSON::PP::encode = sub { select undef, undef, undef, 1.5; $encode->(@_) };\n1;\n")
-        self.holding("0")
-        r = self.run_runner(["true"], wait_min=2 / 60, env_extra=dict(self.fit_env(), PERL5OPT="-I%s -MSlowShadow" % lib))
-        self.assertEqual(r.rc, 73, r.err)
-        self.assertLess(float(re.search(r" BUSY ([\d.]+)", r.err).group(1)), 3)
+        os.makedirs(lib, exist_ok=True)
+        wfile(os.path.join(lib, name + ".pm"), "package %s;\nno warnings;\n%s\n1;\n" % (name, body))
+        return dict(self.fit_env(), PERL5OPT="-I%s -M%s" % (lib, name))
 
-    def test_the_slot_file_says_when_the_command_started(self):
-        """rd-fitlog.py learns only from runs that reached their command: not yet in the setup, there once the
-        command runs, attached and detached alike."""
-        seen = os.path.join(self.d, "setup.own")
+    def test_fit_shadow_time_is_part_of_the_slot_wait(self):
+        """A slow shadow (1.5 s here) comes out of the wait's 4 s, not on top of them."""
+        env = self.perl_module("SlowShadow", "use JSON::PP (); my $encode = \\&JSON::PP::encode;\n"
+                               "*JSON::PP::encode = sub { open my $m, '>>', '%s/slow'; print $m 'x'; close $m;\n"
+                               "select undef, undef, undef, 1.5; $encode->(@_) };" % self.d)
+        self.holding("0")
+        r = self.run_runner(["true"], wait_min=4 / 60, env_extra=env)
+        self.assertEqual(r.rc, 73, r.err)
+        self.assertLess(float(re.search(r" BUSY ([\d.]+)", r.err).group(1)), 5)
+        with open(os.path.join(self.d, "slow")) as f:
+            self.assertEqual(f.read(), "x")
+
+    def test_fit_shadow_leaves_the_last_seconds_of_a_wait_alone(self):
+        self.holding("0")
+        self.assertEqual(self.run_runner(["true"], wait_min=2 / 60, env_extra=self.fit_env()).rc, 73)
+        self.assertFalse(os.path.exists(os.path.join(self.root, "log", "fit-shadow.jsonl")))
+
+    def test_the_start_of_the_command_is_written_beside_an_untouched_own(self):
+        """rd-fitlog.py learns only from runs that reached their command: slots/<i>.started is not there in the
+        setup, there once the command runs, attached and detached alike, and gone with the .own."""
+        slot, seen = os.path.join(self.root, "slots", "0"), os.path.join(self.d, "setup.own")
         npm = os.path.join(self.bin, "npm")
         with open(npm) as f:
             fake = f.read()
-        wfile(npm, fake.replace("#!/bin/sh\n", "#!/bin/sh\ncat '%s'/slots/0.own > '%s'\n" % (self.root, seen), 1))
+        show = "ls -i '%s.own'; cat '%s.own'; cat '%s.started' 2>/dev/null" % (slot, slot, slot)
+        wfile(npm, fake.replace("#!/bin/sh\n", "#!/bin/sh\n{ %s; } > '%s'\n" % (show, seen), 1))
         for kw in ({}, {"run_id": str(uuid.uuid4())}):
             shutil.rmtree(self.mirror, True)
             t = int(time.time())
-            r = self.run_runner(["/bin/sh", "-c", "cat '%s'/slots/0.own" % self.root], **kw)
+            r = self.run_runner(["/bin/sh", "-c", show], **kw)
             self.assertEqual(r.rc, 0, r.err)
             with open(seen) as f:
-                self.assertNotIn("started=", f.read())
-            own = dict(x.split("=", 1) for x in r.out.splitlines()[0].split("\t"))
-            self.assertGreaterEqual(int(own["started"]), t)
-            self.assertEqual(list(own)[-1], "cmd")
+                setup = f.read().splitlines()
+            lines = r.out.splitlines()
+            self.assertEqual((len(setup), len(lines)), (2, 3))
+            if not kw:                                             # (a detached run's keeper writes its own .own)
+                self.assertEqual(lines[:2], setup)
+            label, epoch = lines[2].split(" ")
+            self.assertIn("\tlabel=%s\t" % label, lines[1])
+            self.assertGreaterEqual(int(epoch), t)
+            self.wait_until(lambda: not os.path.exists(slot + ".started"))
+
+    def test_a_signal_while_the_start_is_written_still_stops_the_run(self):
+        env = self.perl_module("TermAtStart", "*CORE::GLOBAL::rename = sub ($$) { if ($_[1] =~ /\\.started$/) {\n"
+                               "open my $m, '>>', '%s/hit'; print $m 'x'; close $m; kill 'TERM', $$ }\n"
+                               "CORE::rename($_[0], $_[1]) };" % self.d)
+        ran = os.path.join(self.d, "ran")
+        for kw in ({}, {"run_id": str(uuid.uuid4())}):
+            r = self.run_runner(["touch", ran], env_extra=env, **kw)
+            self.assertNotEqual(r.rc, 0, r.err)
+        self.assertFalse(os.path.exists(ran))
+        with open(os.path.join(self.d, "hit")) as f:
+            self.assertEqual(f.read(), "xx")
 
     def test_fit_shadow_a_sampled_run_that_ended_is_not_outside_work(self):
         for jobs, want in (({"gone": [100, 7.5]}, []), ({}, ["cpu"])):
@@ -1748,7 +1778,7 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(self.shadow()[0]["fit"], ["cpu", "memory", "disk"])
         self.fit_file()
         self.held_by(0, "other", "true")
-        r = self.run_runner(["true"], wait_min=0.05, wait_every=1, env_extra=self.fit_env())
+        r = self.run_runner(["true"], wait_min=0.1, wait_every=1, env_extra=self.fit_env())
         self.assertEqual(r.rc, 73, r.err)
         self.assertEqual([(e["event"], e["wgate"], e["fit"]) for e in self.shadow()], [("waiting", "full", [])])
 

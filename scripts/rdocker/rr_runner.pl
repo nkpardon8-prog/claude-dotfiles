@@ -266,9 +266,9 @@ sub main {
     await_go();
     $started = 1;
     $t_spawn = time;
-    return detach($argv, \%env, $cwd) if defined $run_id;    # its keeper writes the slot files again
-    { local $supervising = 1; write_own() }    # a signal in here is supervise's to act on, below
+    return detach($argv, \%env, $cwd) if defined $run_id;
     my ($c0, @r0) = (child_cpu(), rusage_children());
+    mark_started();
     my ($pid, $o_r, $e_r) = spawn($argv, \%env, $cwd, 'RELAY');
     status('STARTED');
     my $rc = supervise($pid, relay => [[$o_r, \*STDOUT], [$e_r, \*STDERR]],
@@ -1171,9 +1171,6 @@ sub wait_line {
 my $slot_t;
 sub write_slot_files {
     write_file($who, "$h{repo_slug} $slot_t $$ $h{wt12}\n");
-    write_own();
-}
-sub write_own {
     $own = $who =~ s/\.who$/.own/r;
     eval { write_file($own, join("\t", "id=" . ($owner_id // '?'), "name=" . ($owner_name // ''),
         "client=" . ($h{owner_client} // ''), "start=$slot_t", "pid=$$",
@@ -1184,9 +1181,25 @@ sub write_own {
         # timeout_s: the command's hard cap (whole seconds, rounded up; 0 = none), only when the client
         # sent one: rd-doctor reads 0 as "no limit", so an old client's missing cap must stay missing
         # (the doctor then uses its class limit, the dashboard its 95 min fallback).
-        timeout_field(),
-        # started: when the command was spawned (absent during the setup): rd-fitlog.py sizes no other run
-        (defined $t_spawn ? 'started=' . int($t_spawn) : ()), "cmd=" . redact_argv()) . "\n") };
+        timeout_field(), "cmd=" . redact_argv()) . "\n") };
+}
+# Runs a step that only records: its error never reaches the run, the runner's own signals (fail and the handlers
+# die with a hash) do.
+sub record_only {
+    my ($step) = @_;
+    eval { $step->() };
+    die $@ if ref $@ eq 'HASH';
+}
+# <i>.started ("<run label> <epoch>"), when the command was spawned: rd-fitlog.py sizes no run without it. A file of
+# its own, so .own is never rewritten under rd-doctor; one left by an earlier holder has another label.
+sub mark_started {
+    record_only(sub {
+        my $f = $who =~ s/\.who$/.started/r;
+        unlink "$f.tmp";
+        sysopen(my $fh, "$f.tmp", O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600) or return;
+        print {$fh} $label, ' ', int(time), "\n";
+        close $fh and rename "$f.tmp", $f;
+    });
 }
 sub timeout_field {
     my $t = num_or($h{timeout_s}, undef);
@@ -1400,7 +1413,7 @@ sub fit_verdict {
 my $fit_shadow_at;
 sub fit_shadow {
     my ($event) = @_;
-    eval {
+    record_only(sub {
         return if $event eq 'waiting' && defined $fit_shadow_at && time - $fit_shadow_at < FIT_SHADOW_EVERY_S;
         $fit_shadow_at = time;
         my $line = JSON::PP->new->canonical->encode({ t => int(time), run => $label, event => $event,
@@ -1408,9 +1421,7 @@ sub fit_shadow {
         my $fh = log_open('fit-shadow.jsonl') or return;
         syswrite $fh, "$line\n";
         close $fh;
-    };
-    # a shadow error never reaches the run; the runner's own signals (fail and the handlers die with a hash) do
-    die $@ if ref $@ eq 'HASH';
+    });
 }
 
 sub take_slot {
@@ -1485,7 +1496,7 @@ sub take_slot {
             $said = time;
             status(wait_line($dir, $n, $behind ? 'push' : $gate ? '' : $heavy_ok ? 'mem' : 'heavy', \@held));
         }
-        fit_shadow('waiting');
+        fit_shadow('waiting') if $deadline - time >= 3;    # the last tries for a slot are never late for a log line
         my $left = $deadline - time;
         # never SLOT here: the client reads SLOT as an admission (it drops a pending move); BUSY carries the wait
         if ($left <= 0) { status(sprintf 'BUSY %.1f', time - $t_wait0); fail(undef, 73) }
@@ -2571,6 +2582,7 @@ sub detach {
         ($stdin_open, $last_hb, $touched, $away) = (0, time, time, 0);
         write_slot_files() if $who;      # the slot's pid is ours now
         my ($c0, @r0) = (child_cpu(), rusage_children());
+        mark_started() if $who;
         my ($pid, $o_r, $e_r) = spawn($argv, $env, $cwd, 'RELAY');
         my $rc = supervise($pid, relay => [[$o_r, $sp{out}], [$e_r, $sp{err}]],
                            grace => num_or($h{exit_grace}, 10), timeout => num_or($h{timeout_s}, 0));
@@ -2758,7 +2770,7 @@ sub finish {
     eval { pg_down() };                # the lane's Postgres goes whatever the result (never KEPT)
     eval { containers($rc) } if $started;
     leave_waiters();
-    unlink $own if $own;
+    unlink $own, $own =~ s/\.own$/.started/r if $own;
     if ($who) { unlink $who; close $lock_fh }
     close $heavy_fh if $heavy_fh;
     remove_tree($tmp) if $tmp;
