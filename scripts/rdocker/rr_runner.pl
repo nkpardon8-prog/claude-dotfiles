@@ -1100,7 +1100,12 @@ sub join_waiters {
     mkdir $d, 0700 unless -d $d;
     my $f = "$d/$$";
     $joined = sprintf '%.3f', time;
-    eval { write_file($f, "$joined\n") } or return '';
+    if (!eval { write_file($f, "$joined\n"); 1 }) {
+        my $why = $@;
+        unlink $f;
+        die $why if $lost;    # a signal to the runner, not a failed write
+        return '';
+    }
     if ($h{priority}) {
         my $fh;
         $pushfh = $fh if sysopen($fh, $f, O_RDWR | O_NOFOLLOW) && flock($fh, LOCK_EX | LOCK_NB);
@@ -1448,7 +1453,11 @@ sub take_slot {
         my @try = $gate ? (0 .. ($spare ? $n : $base) - 1) : ();
         @held = () if @try;
         @held = grep { slot_held("$dir/$_") } 0 .. $n - 1 if $behind;
-        my $offer = 0;        # seconds a free slot is left to the runs that came before this one
+        # seconds a free slot is left to the runs that came before this one, counted before any slot is locked
+        my $ahead = !$offered && $deadline - time > 2 * OFFER_MAX_S ? waiters_ahead() : 0;
+        my $offer = $ahead ? 1 + $ahead / 2 : 0;
+        $offer = OFFER_MAX_S if $offer > OFFER_MAX_S;
+        my $offering = 0;
         my ($sg, $gapped);    # spare_gate's answer, once this pass reaches the spare indexes (held over all of them)
         for my $i (@try) {
             if ($i >= $base && !$sg) {
@@ -1466,10 +1475,9 @@ sub take_slot {
                 close $fh;
                 last;
             }
-            if ($got && !$offered && $deadline - time > OFFER_MAX_S && (my $ahead = waiters_ahead())) {
+            if ($got && $offer) {
                 close $fh;
-                $offer = 1 + $ahead / 2;
-                $offer = OFFER_MAX_S if $offer > OFFER_MAX_S;
+                $offering = 1;
                 last;
             }
             if ($got && $sg && !spare_recheck($dir, $n, $sg)) {    # over the refill limit after all
@@ -1500,7 +1508,7 @@ sub take_slot {
         }
         close $sg->{fh} if $sg && $sg->{fh};
         if ($heavy_fh) { close $heavy_fh; undef $heavy_fh }
-        $offered = $offer > 0;
+        $offered = $offering;
         if ($offered) {
             my $end = time + $offer;
             while ((my $left = $end - time) > 0) {
@@ -1521,8 +1529,9 @@ sub take_slot {
         my $left = $deadline - time;
         # never SLOT here: the client reads SLOT as an admission (it drops a pending move); BUSY carries the wait
         if ($left <= 0) { status(sprintf 'BUSY %.1f', time - $t_wait0); fail(undef, 73) }
-        # a push job and the oldest waiter see a freed slot before the others look again
-        my $poll = $h{priority} || !waiters_ahead() ? 1 : 5;
+        # a push job and the two oldest waiters see a freed slot before the others look again (the second may
+        # have just become the oldest)
+        my $poll = $h{priority} || waiters_ahead() < 2 ? 1 : 5;
         my $nap = $left < $poll ? $left : $poll;
         $nap = $every if $every < $nap;
         pump($nap);    # EOF or Ctrl-C while we wait = the user gave up

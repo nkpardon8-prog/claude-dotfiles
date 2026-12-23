@@ -799,10 +799,21 @@ class RunnerTest(unittest.TestCase):
     def test_a_new_run_leaves_a_free_slot_to_a_waiter_only_for_a_moment(self):
         os.makedirs(os.path.join(self.root, "wait"))
         wfile(os.path.join(self.root, "wait", str(os.getpid())), "%.3f\n" % (time.time() - 60))   # never takes it
-        t0 = time.time()
         r = self.run_runner(["true"], stamps={"dirs": []})
         self.assertEqual(r.rc, 0, r.err)
-        self.assertTrue(1.0 <= time.time() - t0 < 8.0, time.time() - t0)
+        waited = float(re.search(r" SLOT (\d+\.\d)", r.err).group(1))
+        self.assertGreaterEqual(waited, 1.4)
+        self.assertLess(waited, 5)
+
+    def test_a_waiting_line_that_cannot_be_written_never_stops_a_run(self):
+        d = os.path.join(self.root, "wait")
+        os.makedirs(d)
+        os.chmod(d, 0o500)
+        try:
+            r = self.run_runner(["true"], stamps={"dirs": []})
+        finally:
+            os.chmod(d, 0o700)
+        self.assertEqual(r.rc, 0, r.err)
 
     def test_a_push_waiting_for_a_heavy_slot_holds_back_heavy_jobs_only(self):
         big = dict(RR_OS="linux", RR_TEST="1", RR_PROC=self.meminfo(64 << 20))

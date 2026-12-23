@@ -457,7 +457,7 @@ that one worker, even while others sit idle.
   and 1-min load per CPU <= `rr_spare_max_load` 1.5, re-checked every 5 s). **Oldest first:** a run that finds
   a free slot while older runs wait on that worker leaves it for 1.5 to 4 s, longer the more are ahead, and
   takes it if it is still free: an older run that cannot use the slot (heavy slot, memory) never blocks it.
-  The oldest waiter looks every 1 s, the others every 5 s; a dev push still goes before all of them. A run that
+  The two oldest waiters look every 1 s, the others every 5 s; a dev push still goes before all of them. A run that
   moves to another worker starts at the back of that worker's line. **Spare slots grow one at a
   time (2026-11-25):** load1 lags a burst by about a minute, so runs arriving together all saw room
   (nickmbp ran 8 jobs at load 31.8 on 18 threads). A spare slot is taken under the worker-wide flock
