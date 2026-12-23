@@ -1906,6 +1906,7 @@ sub tend_loop {
             $failed{"$do $name"} = 1 unless $ok;
             $made++ if $do eq 'make';
         }
+        flock($lock, LOCK_UN);    # close alone keeps it: tend_store's POSIX::close left PerlIO's count of this fd too high
         close $lock;
     }
 }

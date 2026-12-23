@@ -35,9 +35,14 @@ esac
 [ -e '%(d)s/cp-switches-off' ] && echo off > '%(d)s/share'
 %(cp)s "$src" "$dst"
 """
-# "free" holds a percent; "claims" is a run that takes every ready copy just before the helper looks again
+# "free" holds a percent; "claims" is a run that takes every ready copy just before the helper looks again; "late"
+# is a run that leaves junk after the helper's last look under its lock (its second look that finds no work)
 DF = """#!/bin/sh
 [ -e '%(d)s/claims' ] && for r in "$2"/.ready-*; do mv "$r" '%(d)s/claimed.'$$; done 2>/dev/null
+if [ -e '%(d)s/late' ] && [ -d "$(echo "$2"/.ready-*)" ] && [ ! -d "$(echo "$2"/.junk-*)" ]; then
+  echo look >> '%(d)s/late'
+  [ "$(wc -l < '%(d)s/late')" -eq 2 ] && mkdir "$2/.junk-99999999999999999999999999999999"
+fi
 echo head
 echo "fs 100000000 0 $(cat '%(d)s/free')000000 0%% /"
 """
@@ -318,6 +323,7 @@ class ReadyCopies(unittest.TestCase):
     def test_the_next_copy_is_made_before_the_junk_is_deleted(self):
         self.stocked()
         n = len(self.copies())
+        self.until(lambda: not self.alive(self.copies()[-1][1]))
         junk = os.path.join(self.store, ".junk-" + "1" * 32)
         os.mkdir(junk)
         wfile(self.slow, "")
@@ -326,6 +332,16 @@ class ReadyCopies(unittest.TestCase):
         self.assertTrue(os.path.isdir(junk))
         os.unlink(self.slow)
         self.until(lambda: self.ready() and self.helper_gone() and not self.named(".junk-"))
+
+    def test_junk_left_just_as_the_helper_lets_go_of_its_lock_is_deleted(self):
+        self.stocked()
+        late = os.path.join(self.d, "late")
+        wfile(late, "")
+        self.run_in("b" * 12)
+        self.until(lambda: open(late).read().count("look") >= 2 and self.helper_gone())
+        time.sleep(0.5)
+        self.until(self.helper_gone)
+        self.assertEqual(self.named(".junk-"), [])
 
     def test_one_helper_makes_at_most_six_copies(self):
         self.stocked()
