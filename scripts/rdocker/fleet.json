@@ -276,7 +276,7 @@
       "roles": [
         "worker"
       ],
-      "enabled": false,
+      "enabled": true,
       "ts_key_expiry": "2027-06-22"
     }
   ],
