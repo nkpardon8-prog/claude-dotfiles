@@ -250,8 +250,8 @@
       "os": "linux",
       "wsl": false,
       "speed": 1.44,
-      "max_slots": 6,
-      "heavy_slots": 2,
+      "max_slots": 4,
+      "heavy_slots": 1,
       "mem_gb": 15,
       "name": "dell2",
       "roles": [
