@@ -224,10 +224,15 @@ box_is() { [ "$COMPOSER" = "text" ] && [ "$(bare "$HELD")" = "$(bare "$1")" ]; }
 #   unknown = no decisive record. Local commands and bookkeeping records are skipped.
 # Queue operations seen in real transcripts: enqueue; dequeue and remove (one line); popAll (all). The
 # queue lives in memory, so a restarted Claude (a SessionStart other than compact) begins with none.
+# A finished-job notice for a job this session did not start is a subagent's: it waits in the same queue until that
+# subagent takes it, so it never counts here.
 transcript_state() {
   tail -c 8388608 "$TRANSCRIPT" 2>/dev/null | python3 -I -c '
-import json, sys
-state, queued = "unknown", 0
+import json, re, sys
+state, queued, started = "unknown", 0, set()
+def for_a_subagent(text):
+    job = re.search(r"<tool-use-id>([^<]+)</tool-use-id>", text) if text.startswith("<task-notification>") else None
+    return bool(job) and job.group(1) not in started
 for line in sys.stdin:
     try:
         d = json.loads(line)
@@ -235,6 +240,8 @@ for line in sys.stdin:
         continue
     kind, sub, op = d.get("type"), d.get("subtype"), d.get("operation")
     if kind == "queue-operation":
+        if op in ("enqueue", "remove") and for_a_subagent(str(d.get("content") or "")):
+            continue
         queued = queued + 1 if op == "enqueue" else 0 if op == "popAll" else max(0, queued - 1)
     elif kind == "attachment":
         hook = (d.get("attachment") or {}).get("hookName")
@@ -245,6 +252,7 @@ for line in sys.stdin:
     elif kind == "assistant" or (kind == "user" and not d.get("isMeta") and not d.get("isCompactSummary")):
         c = (d.get("message") or {}).get("content")
         if isinstance(c, list):
+            started.update(x.get("id") for x in c if isinstance(x, dict) and x.get("type") == "tool_use")
             c = " ".join(str(x.get("text") or "") for x in c if isinstance(x, dict))
         c = str(c or "").lstrip()
         if kind == "user" and c.startswith(("<local-command", "<command-name>", "<command-message>")):
