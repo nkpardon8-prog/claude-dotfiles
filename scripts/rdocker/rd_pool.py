@@ -644,7 +644,7 @@ def mac_load_pl():
 
 
 def node_dir_pl():
-    """rr_runner.pl's own `sub node_dir` (which node a run uses: RR_NODE through mise, else brew's), for
+    """rr_runner.pl's own `sub node_dir` (which node a run uses: RR_NODE, own mise, else brew's), for
     the probe's full deps stamp. Missing: a stand-in that turns the exact setup state off (NODE_DIR_OK 0)."""
     sub = _runner_pl(r"^sub node_dir \{.*?^\}\n")
     sub = sub and re.sub(r"(?m)^\s*print STDERR .*\n", "", sub)     # the probe prints only its JSON line

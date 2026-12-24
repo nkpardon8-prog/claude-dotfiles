@@ -3525,7 +3525,7 @@ sub colima_stop_if_off {
     _exit(0);
 }
 
-sub node_dir {    # $RR_NODE (from the header env) = a mise node version; else brew's node
+sub node_dir {    # $RR_NODE (from the header env) = a mise node version; else own mise's node, else brew's
     my $v = $h{env}{RR_NODE} // $ENV{RR_NODE};
     if (defined $v && $v =~ /^[A-Za-z0-9._-]+$/) {
         my ($mise) = grep { -x } '/opt/homebrew/bin/mise', "$ENV{HOME}/.local/bin/mise", '/usr/local/bin/mise', '/usr/bin/mise';
@@ -3534,15 +3534,16 @@ sub node_dir {    # $RR_NODE (from the header env) = a mise node version; else b
             close $ph;
             return $1 if $p =~ m{^(/.*)/node\s*$};
         }
-        print STDERR "rrun-runner: RR_NODE=$v not found via mise; using brew node\n";
+        print STDERR "rrun-runner: RR_NODE=$v not found via mise; using the default node\n";
     }
-    return '/opt/homebrew/opt/node/bin' if -d '/opt/homebrew/opt/node/bin';
-    # Linux server / a Mac worker's rd user without brew node: mise's global node
-    my ($mise) = grep { -x } "$ENV{HOME}/.local/bin/mise", '/opt/homebrew/bin/mise', '/usr/local/bin/mise', '/usr/bin/mise';
+    # the job user's own mise holds the pool's node, Homebrew's moves on its own; other mises only without brew's
+    my $brew = -d '/opt/homebrew/opt/node/bin' ? '/opt/homebrew/opt/node/bin' : undef;
+    my ($mise) = grep { -x } "$ENV{HOME}/.local/bin/mise",
+        $brew ? () : ('/opt/homebrew/bin/mise', '/usr/local/bin/mise', '/usr/bin/mise');
     if ($mise && open(my $ph, '-|', $mise, 'which', 'node')) {
         my $p = <$ph> // '';
         close $ph;
         return $1 if $p =~ m{^(/.*)/node\s*$};
     }
-    undef;
+    $brew;
 }

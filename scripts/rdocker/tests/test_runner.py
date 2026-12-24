@@ -24,6 +24,7 @@ import uuid
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import rdmods  # noqa: E402
 from rd_fit import rd_fitlog  # noqa: E402
+import rd_pool  # noqa: E402
 
 RUNNER = os.path.join(rdmods.STAGE, "rr_runner.pl")
 SLUG = "demo-repo.ab12"
@@ -2498,6 +2499,61 @@ docker rm; echo "rc18=$?"
 docker stop mine; echo "rc19=$?"
 echo "proj=$COMPOSE_PROJECT_NAME"
 '''
+
+class NodeDir(unittest.TestCase):
+    """`sub node_dir`: which node a job's PATH starts with. The sub's own text, from the runner and from
+    the pool probe (rd_pool.node_dir_pl), run with Homebrew and mise looked up in a temp dir."""
+
+    def setUp(self):
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="rr-node-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.brew = os.path.join(self.tmp, "brew", "opt", "node", "bin")
+
+    def mise(self, script):
+        p = os.path.join(self.tmp, ".local", "bin", "mise")
+        os.makedirs(os.path.dirname(p))
+        with open(p, "w") as f:
+            f.write("#!/bin/sh\n" + script + "\n")
+        os.chmod(p, 0o755)
+
+    def node_dirs(self, rr_node=None):
+        with open(RUNNER) as f:
+            runner = re.search(r"(?ms)^sub node_dir \{.*?^\}\n", f.read()).group(0)
+        got = []
+        for sub in (runner, rd_pool.node_dir_pl()):
+            for real, fake in (("/opt/homebrew", "brew"), ("/usr/local", "local"), ("/usr/bin/mise", "usr-mise")):
+                sub = sub.replace(real, os.path.join(self.tmp, fake))
+            env = {"HOME": self.tmp, "PATH": "/usr/bin:/bin"}
+            if rr_node:
+                env["RR_NODE"] = rr_node
+            got.append(subprocess.run(["/usr/bin/perl", "-e", "my %h = (env => {});\n" + sub + "print node_dir() // '';"],
+                                      env=env, capture_output=True, text=True, check=True).stdout)
+        self.assertEqual(got[0], got[1], "the pool probe and the runner disagree")
+        return got[0]
+
+    def test_the_users_own_mise_node_wins_over_homebrews(self):
+        os.makedirs(self.brew)
+        self.mise("echo /own/25/bin/node")
+        self.assertEqual(self.node_dirs(), "/own/25/bin")
+
+    def test_without_an_own_mise_it_is_homebrews_node(self):
+        os.makedirs(self.brew)
+        self.assertEqual(self.node_dirs(), self.brew)
+
+    def test_without_homebrews_node_it_is_mises(self):
+        self.mise("echo /own/25/bin/node")
+        self.assertEqual(self.node_dirs(), "/own/25/bin")
+
+    def test_rr_node_wins(self):
+        os.makedirs(self.brew)
+        self.mise('[ "$3" = --tool ] && echo /asked/$4/bin/node || echo /own/25/bin/node')
+        self.assertEqual(self.node_dirs(rr_node="22"), "/asked/node@22/bin")
+
+    def test_a_broken_own_mise_leaves_homebrews_node(self):
+        os.makedirs(self.brew)
+        self.mise("echo 'mise ERROR broken' >&2; exit 1")
+        self.assertEqual(self.node_dirs(), self.brew)
+
 
 class DetachedRuns(RunnerTest):
     """Phase B (2026-11-11): a header run_id makes the run survive a lost link - a keeper owns the
