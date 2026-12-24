@@ -43,7 +43,8 @@ Behavior:
     scanner. A matching segment is rewritten only when the match is in unquoted text, its head is
     a node package runner (npm/node/npx/pnpm/yarn/bun) after plain NAME=value assignments, it is
     not a pipe target, and it has no parens / braces / input redirect. A $(...) / backtick is opaque
-    text (scan / subst_end); when the command is routed, every one must sit after a segment's head
+    text (scan / subst_end); when the command is routed, every one up to the end of the last routed
+    segment (all of them when the command holds a loop or a function) must sit after a segment's head
     and match subst_ok's exact grammar (git diff --name-only / git ls-files / find <relative dirs>,
     piped only into grep / head / tail / sort / uniq; no $, ~, .., absolute path): it expands here
     before rrun. Any word naming this Mac (localhost...) or --inspect anywhere, or a command over
@@ -128,6 +129,8 @@ VALUE_RE = re.compile(r"[A-Za-z0-9_./:@%+,=-]*")   # fullmatch
 UNSAFE_IN_SEGMENT = re.compile(r"\$\(|`|[(){}<]")
 WORD_RE = re.compile(r"[^ \t]+")                 # the only separators we accept: space, tab
 STATE_WORDS = {"export", "declare", "typeset", "source"}
+ANSI_ESCAPED_QUOTE_RE = re.compile(r"\$'[^']*\\'")          # $'..\'..': scan() would end the quote too early
+REPLAY_RE = re.compile(r"\b(for|while|until|repeat|select|foreach|function)\b|\(\s*\)")   # a later line can feed an earlier one
 KEYWORDS = {"then", "do", "else", "elif", "!", "{", "("}
 # Wrappers between the assignments and the node runner. heavy-slot.sh (a LAPTOP concurrency gate)
 # is dropped: the job no longer runs on the laptop and the mini has its own slots. The others stay
@@ -242,7 +245,7 @@ HEAVY_LOOK_RE = re.compile(
     r"(^|[\s;&|(/])(tsc|vitest|jest|eslint)(\s|$)|test:db|run-guard-tier|test-with-db"
     r"|\b(npm|pnpm|yarn|bun)\b[^\n;&|]*?\s(test|t|typecheck|type-check|lint|check|verify|build)([:\s]|$)"
     r"|\b(npm|pnpm|yarn|bun)\b[^\n;&|]*?\srun\s+(-\S+\s+)*(test|typecheck|type-check|lint|check|verify|build)"
-    r"|\bnode\b[^\n;&|]*?\s\S*(check|guard|selftest|verify)\S*\.[mc]?js")
+    r"|\bnode\b[^\n;&|]*?\s\S*(check|guard|selftest|verify|route-matrix-extract)\S*\.[mc]?js")
 # rd_run.short_argv's userinfo rule, widened: userinfo may hold `/` (a password)
 URL_USERINFO_RE = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*://)[^\s@'\"]*@")
 ASSIGN_VALUE_RE = re.compile(r"(^|[\s;&|(])([A-Za-z_][A-Za-z0-9_]*)=(\"[^\"]*\"|'[^']*'|\S*)")
@@ -1229,7 +1232,7 @@ def route(cmd, patterns, depth=0, builds=None, cwd=None, why=None):
     if any(c not in " \t\n" and unicodedata.category(c) in ("Zs", "Zl", "Zp", "Cc", "Cf")
            for c in cmd):
         return why_no(why, "odd-whitespace")                  # odd whitespace: words unclear
-    scanned = scan(cmd)
+    scanned = None if ANSI_ESCAPED_QUOTE_RE.search(cmd) else scan(cmd)
     if scanned is None:
         return why_no(why, "unsure-quoting")
     segs, masked, shape, subs = scanned
@@ -1266,7 +1269,8 @@ def route(cmd, patterns, depth=0, builds=None, cwd=None, why=None):
             hits.append((s, e, op))
     if not hits:
         return why_no(why, "not-heavy")
-    if not all(subst_ok(cmd[a:b]) for a, b in subs):
+    until = len(cmd) if REPLAY_RE.search(masked) else hits[-1][1]   # nothing past the last routed segment reaches it
+    if not all(subst_ok(cmd[a:b]) for a, b in subs if a < until):
         return why_no(why, "subst")                           # output may be a laptop path / hide work
     fwd = forwarded(cmd, masked, segs, cwds, subs, hits[-1][0], why)
     if fwd is None:

@@ -126,7 +126,7 @@ NEGATIVE = [
     "npm run test:db && FOO='a b' npm run test:db:rls",   # one unsure hit -> touch none
     "ls -la",
     # a substitution outside subst_ok's exact grammar (git diff --name-only / ls-files / find + filters)
-    "npm run test:db $(echo x)", "npm run test:db `echo x`", "npm run test:db && echo $(date)",
+    "npm run test:db $(echo x)", "npm run test:db `echo x`", "D=$(date) && npm run test:db",
     # assignment values beyond [A-Za-z0-9_./:@%+,=-]*: the shell would expand/split them
     "FOO=*.ts npm run test:db",
     "FOO=~/x npm run test:db",
@@ -263,7 +263,7 @@ NEVER = [
     "yarn test", "pnpm test", "pnpm typecheck", "bun run test",
     # unclear / remote / container / heredoc / substitution / pipe target
     "cat <<EOF\nnpx vitest run a\nEOF", "ssh hp npx vitest run a", "docker run node npx vitest run a",
-    "docker compose run app npm test", "npx tsc --noEmit -p $(pwd)", "npm run test:nope && echo $(date)",
+    "docker compose run app npm test", "npx tsc --noEmit -p $(pwd)", "D=$(date) && npm run test:nope",
     "echo x | npx vitest run a", "cd $D && npx vitest run a", "cd /tmp && npx vitest run a",
     "npx -p typescript -c 'tsc -p tsconfig.check.json'", "bash -c \"npx vitest run a\"",
     # opt-outs
@@ -594,6 +594,20 @@ class ClosedGaps(HookBase):
                 "npx vitest run $(git ls-files | grep -r x)", "npx vitest run $(git ls-files | tail -f)",
                 "npx vitest run $(git ls-files > f)", "npx vitest run $(echo src/a.test.ts)",
                 "N=$(git rev-list --count HEAD..origin/dev) && echo $N && npm run -s check:update-record"):
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(self.at(cmd))
+
+    def test_substitution_after_the_last_routed_segment_does_not_keep_it_here(self):
+        for tail in ("; L=$(grep -n a out.txt); echo $L", "\nL=`date`", " > out.txt 2>&1\nsed -n $(wc -l < out.txt)p out.txt"):
+            with self.subTest(tail=tail):
+                self.assertEqual(self.at("npx vitest run a" + tail), "rrun npx vitest run a" + tail)
+        self.assertEqual(self.at("npm run test:db && echo $(date)"), "rrun npm run test:db && echo $(date)")
+        for cmd in ("L=$(date); npx vitest run $L; echo $(date)",                 # one before it still counts
+                    "npx vitest run a; L=$(date); npx vitest run $L",             # ... and one between two runs
+                    "for i in 1 2; do\nnpx vitest run $L\nL=$(date)\ndone",       # a later line feeds the next round
+                    "while true; do\nnpx vitest run $L\nL=$(date)\ndone",
+                    "t() {\nnpx vitest run $L\n}\nL=$(date)\nt",                  # ... or the call of a function
+                    "npx vitest run $'\\';' \\' $(pwd)/src"):                      # $'\\'': one command, not two
             with self.subTest(cmd=cmd):
                 self.assertIsNone(self.at(cmd))
 
