@@ -127,6 +127,9 @@ DEFAULTS = {
     "rr_spare_min_free_pct": 25,       #    free memory % (kern.memorystatus_level) at least this
     "rr_spare_max_load": 1.5,          #    and 1-min load per CPU at most this
     "rr_spare_gap_s": 60,              #    and one more spare slot per this many s at most (0 = off; refills free)
+    "rr_small": 1,                     # checks measured under both limits run on the agent's own Mac (rd_small); 0 = off
+    "rr_small_s": 10,
+    "rr_small_mb": 400,
     "rr_cont_aware": 1,                # pool: learn each worker's base slots + ceiling and price contention
                                        #   from its runs.log (rd_pool slowdown / knee); 0 = the constant base
     "rr_knee_gain": 0.10,              #   base = the last job count still adding this much throughput

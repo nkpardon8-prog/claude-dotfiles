@@ -1,0 +1,28 @@
+{
+  "dentall.87b21b48": {
+    "scripts/admin-api-reference.mjs --check": {"runs": 20, "p90_s": 0.4, "p90_mb": 65},
+    "scripts/check-ai-kb-corpus.mjs": {"runs": 242, "p90_s": 2.1, "p90_mb": 66},
+    "scripts/check-ai-kb-drift.mjs": {"runs": 45, "p90_s": 1.0, "p90_mb": 65},
+    "scripts/check-alert-text-no-em-dash.mjs --self-test": {"runs": 5, "p90_s": 5.1, "p90_mb": 171},
+    "scripts/check-broadcast-receipts-access.mjs": {"runs": 6, "p90_s": 4.2, "p90_mb": 64},
+    "scripts/check-db-docs-updated.mjs": {"runs": 10, "p90_s": 1.0, "p90_mb": 65},
+    "scripts/check-guard-integrity.mjs": {"runs": 806, "p90_s": 6.6, "p90_mb": 88},
+    "scripts/check-guard-integrity.mjs --list": {"runs": 6, "p90_s": 1.5, "p90_mb": 51},
+    "scripts/check-live-patient-filter.mjs": {"runs": 13, "p90_s": 1.0, "p90_mb": 95},
+    "scripts/check-migration-expand-contract.mjs": {"runs": 8, "p90_s": 1.2, "p90_mb": 68},
+    "scripts/check-migration-function-guc-set.mjs": {"runs": 7, "p90_s": 0.9, "p90_mb": 65},
+    "scripts/check-migration-manifest.mjs": {"runs": 95, "p90_s": 0.9, "p90_mb": 65},
+    "scripts/check-migration-rls-framing.mjs": {"runs": 10, "p90_s": 1.7, "p90_mb": 242},
+    "scripts/check-migration-sql-present.mjs": {"runs": 11, "p90_s": 0.6, "p90_mb": 65},
+    "scripts/check-rls-coverage.mjs": {"runs": 7, "p90_s": 2.0, "p90_mb": 115},
+    "scripts/check-runbook-sql-framing.mjs": {"runs": 38, "p90_s": 3.6, "p90_mb": 114},
+    "scripts/check-runbook-sql-framing.mjs --self-test": {"runs": 5, "p90_s": 0.2, "p90_mb": 51},
+    "scripts/check-server-runtime-imports.mjs": {"runs": 6, "p90_s": 8.2, "p90_mb": 253},
+    "scripts/check-update-record.mjs": {"runs": 991, "p90_s": 2.1, "p90_mb": 119, "needs": ["markdown-it"]},
+    "scripts/check-update-record.mjs --base": {"runs": 6, "p90_s": 0.6, "p90_mb": 64, "needs": ["markdown-it"]},
+    "scripts/check-update-record.mjs --help": {"runs": 12, "p90_s": 0.5, "p90_mb": 58, "needs": ["markdown-it"]},
+    "scripts/check-update-record.mjs --strict": {"runs": 5, "p90_s": 0.5, "p90_mb": 65, "needs": ["markdown-it"]},
+    "scripts/update-harness/check-harness-integrity.mjs": {"runs": 40, "p90_s": 0.9, "p90_mb": 66},
+    "scripts/update-harness/route-triggers.mjs --base": {"runs": 142, "p90_s": 1.5, "p90_mb": 114, "needs": ["markdown-it"]}
+  }
+}
