@@ -309,10 +309,10 @@ trim_rr() {   # $1 = rr; root on Linux (the timer)
   return 0
 }
 
-empty_trash() {   # $1 = rr; low priority, so a big delete does not starve the runs
+empty_trash() {   # $1 = rr; low priority, so a big delete does not starve the runs (normal I/O when low on space)
   local t="$1/.trash" io=""
   [ -d "$t" ] && [ ! -L "$t" ] || return 0
-  command -v ionice >/dev/null 2>&1 && io="ionice -c3"
+  command -v ionice >/dev/null 2>&1 && ! disk_low "$1" && io="ionice -c3"
   # shellcheck disable=SC2086
   find "$t" -mindepth 1 -maxdepth 1 -exec nice -n 19 $io rm -rf {} + 2>/dev/null && return 0
   [ "$(id -u)" != 0 ] || return 0                   # root needs no write bit
@@ -570,11 +570,11 @@ main() {
 case "${1:-}" in
   --source) ;;
   bench) bench ;;
-  prune)   # low priority: nice 19 plus background I/O (macOS taskpolicy -b, Linux ionice -c3); a Mac that is low
-    #        on space keeps normal I/O: throttled deletes lose the race against the jobs filling its small volume
+  prune)   # low priority: nice 19 plus background I/O (macOS taskpolicy -b, Linux ionice -c3); a worker low
+    #        on space keeps normal I/O: throttled deletes lose the race against the jobs filling ~/rr
     set -- /bin/bash "$SELF" __prune
     if command -v taskpolicy >/dev/null 2>&1; then disk_low "$(rr_root)" || set -- taskpolicy -b "$@"
-    elif command -v ionice >/dev/null 2>&1; then set -- ionice -c3 "$@"; fi
+    elif command -v ionice >/dev/null 2>&1; then disk_low "$(rr_root)" || set -- ionice -c3 "$@"; fi
     locked "$(rr_root)/state/prune.lock" nice -n 19 "$@" ;;
   prune-loop)   # detaches itself (own session, no terminal) once it holds the lock; prints its pid
     # shellcheck disable=SC2016  # Perl

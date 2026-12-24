@@ -1236,6 +1236,24 @@ class Tune(unittest.TestCase):
         self.assertEqual(self.mac_prune(10).returncode, 0)                # 90 % free
         self.assertEqual(read(log), "-b\n")
 
+    def test_linux_deletes_are_throttled_only_while_there_is_space(self):
+        log = os.path.join(self.tmp, "ionice.log")
+        fake = os.path.join(self.bin, "ionice")
+        with open(fake, "w") as f:
+            f.write('#!/bin/sh\necho "$1" >> "%s"\nshift\nexec "$@"\n' % log)
+        os.chmod(fake, 0o755)
+        gone = self.mirror(0, 3 * 3600)
+        self.tune(RD_DF_CMD=self.fake_df(85))                             # low
+        self.assertFalse(os.path.exists(gone))
+        self.assertFalse(os.path.exists(log))
+        gone = self.mirror(1, 3 * 86400)                                  # room: only the 2-day rule takes it
+        r = subprocess.run(["/bin/bash", TUNE, "prune"], capture_output=True, text=True, timeout=60,
+                           env=rdmods.child_env(self.tmp, self.bin, RD_CONF=self.conf(), RD_RR_ROOT=self.rr, RD_OS="Linux",
+                                                RD_NO_SERVICES="1", RD_DF_CMD=self.fake_df(10)))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(os.path.exists(gone))
+        self.assertIn("-c3", read(log))
+
     def test_prune_is_single_instance(self):
         m = self.mirror(0, 3 * 3600)
         lock = os.path.join(self.rr, "state", "prune.lock")
