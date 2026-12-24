@@ -1043,7 +1043,7 @@ def judge_pnpm(dec, cwd, top):
 
 def script_vetoed(name, body):
     """True when an npm script must stay here by its NAME (SCRIPT_VETO_RE, every script; exempt only
-    an exact CHECKER_ALLOW name whose body is exactly `node scripts/check-<x>.mjs`) or, for a
+    an exact CHECKER_ALLOW name whose body fully matches CHECKER_BODY_RE) or, for a
     checker-category name, by its BODY (CHECKER_BODY_VETO_RE)."""
     exempt = name in CHECKER_ALLOW and isinstance(body, str) and CHECKER_BODY_RE.fullmatch(body.strip())
     if SCRIPT_VETO_RE.search(name) and not exempt:
