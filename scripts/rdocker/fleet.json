@@ -266,11 +266,12 @@
       "port": 22,
       "user": "rd",
       "os": "linux",
-      "wsl": false,
+      "wsl": true,
       "speed": 0.62,
-      "max_slots": 4,
-      "heavy_slots": 1,
-      "mem_gb": 8,
+      "max_slots": 2,
+      "heavy_slots": 0,
+      "classes": ["light", "normal", "db"],
+      "mem_gb": 10,
       "name": "win1",
       "roles": [
         "worker"
