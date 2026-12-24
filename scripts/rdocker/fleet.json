@@ -129,7 +129,7 @@
         "worker"
       ],
       "speed": 2.8,
-      "max_slots": 2,
+      "max_slots": 3,
       "heavy_slots": 0,
       "mem_gb": 8,
       "enabled": true,
@@ -147,7 +147,7 @@
         "worker"
       ],
       "speed": 3.6,
-      "max_slots": 3,
+      "max_slots": 6,
       "heavy_slots": 0,
       "mem_gb": 16,
       "enabled": true,
