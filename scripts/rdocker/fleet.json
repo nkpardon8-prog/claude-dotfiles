@@ -41,8 +41,8 @@
         "worker"
       ],
       "speed": 1.52,
-      "max_slots": 8,
-      "heavy_slots": 6,
+      "max_slots": 6,
+      "heavy_slots": 3,
       "mem_gb": 32,
       "enabled": true,
       "ts_key_expiry": "2027-05-09",
@@ -59,8 +59,8 @@
         "worker"
       ],
       "speed": 3.0,
-      "max_slots": 12,
-      "heavy_slots": 10,
+      "max_slots": 10,
+      "heavy_slots": 8,
       "mem_gb": 64,
       "enabled": true,
       "classes": [
@@ -302,7 +302,7 @@
       "os": "linux",
       "wsl": true,
       "speed": 0.62,
-      "max_slots": 4,
+      "max_slots": 2,
       "heavy_slots": 0,
       "classes": ["light", "normal", "db"],
       "mem_gb": 10,
