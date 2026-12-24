@@ -74,6 +74,9 @@ launchctl bootout system/com.rdocker.rrmount 2>/dev/null || true
 launchctl bootstrap system "$MP" 2>/dev/null || true
 mount | grep -q " on $RR (apfs" || { say "the capped volume is not mounted at $RR; refusing"; exit 1; }
   mdutil -i off "$RR" >/dev/null 2>&1 || true
+# Time Machine's local snapshots keep deleted checkouts alive: the volume fills although rd-tune prunes it
+tmutil addexclusion -v "$RR" >/dev/null 2>&1 || say "Time Machine may still copy $RR: add rdocker-rr in System Settings > General > Time Machine > Options"
+tmutil deletelocalsnapshots "$RR" >/dev/null 2>&1 || true
   # the Docker VM and the package caches live under the cap too
   for d in colima npm cache; do as_rd mkdir -p "$RR/home/$d"; done
   [ -d "$RD/.npm" ] && [ ! -L "$RD/.npm" ] && { as_rd rsync -a "$RD/.npm/" "$RR/home/npm/"; rm -rf "$RD/.npm"; }
