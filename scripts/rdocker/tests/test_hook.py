@@ -509,7 +509,7 @@ class ClosedGaps(HookBase):
         "test": "vitest run", "typecheck": "tsc --noEmit",
         "check:update-record": "node scripts/check-update-record.mjs",
         "check:update-record:strict": "UPDATE_RECORD_STRICT=true node scripts/check-update-record.mjs",
-        "check:tenant-context-coverage": "node scripts/check-tenant-context-coverage.mjs",
+        "check:tenant-context-coverage": "node --max-old-space-size=4096 scripts/check-tenant-context-coverage.mjs",
         "check:dev-db-guard:self-test": "node scripts/_lib/dev-db-guard.selftest.mjs",
         "check:ui-mirror-coverage": "node client/scripts/check-ui-mirror-coverage.mjs",
         "check:patient-link-origins": "node scripts/check-patient-link-origins.mjs",
@@ -547,6 +547,9 @@ class ClosedGaps(HookBase):
     def setUp(self):
         super().setUp()
         self.dent = project(self.home, "dentall-x", scripts=self.DENTALL)
+        for d in ("scripts", os.path.join("client", "scripts")):
+            os.makedirs(os.path.join(self.dent, d), exist_ok=True)
+            self.write(os.path.join(d, "route-matrix-extract.mjs"), "")
 
     def at(self, command, cwd=None, **extra):
         out = self.hook(dict(self.bash(command), cwd=cwd or self.dent), **extra)
@@ -662,7 +665,10 @@ class ClosedGaps(HookBase):
                 ("cd client && node ../scripts/check-update-record.mjs", "cd client && rrun node ../scripts/check-update-record.mjs"),
                 ("node --max-old-space-size=4096 scripts/check-patient-link-origins.mjs",
                  "rrun node --max-old-space-size=4096 scripts/check-patient-link-origins.mjs"),
-                # an exact CHECKER_ALLOW name whose body is exactly `node scripts/check-<x>.mjs`
+                ("node scripts/check-tenant-context-coverage.mjs > /tmp/t.log 2>&1",
+                 "rrun node scripts/check-tenant-context-coverage.mjs > /tmp/t.log 2>&1"),
+                ("node scripts/route-matrix-extract.mjs", "rrun node scripts/route-matrix-extract.mjs"),   # NODE_ALLOW
+                # an exact CHECKER_ALLOW name whose body is exactly `node [heap flag] scripts/check-<x>.mjs`
                 ("npm run -s check:update-record 2>&1 | tail", "rrun npm run -s check:update-record 2>&1 | tail"),
                 ("npm run check:tenant-context-coverage", "rrun npm run check:tenant-context-coverage"),
                 ("npm run check:patient-link-origins", "rrun npm run check:patient-link-origins"),
@@ -671,6 +677,8 @@ class ClosedGaps(HookBase):
                 self.assertEqual(self.at(cmd), want)
         for cmd in ("node scripts/check-small.mjs",                    # no package.json script runs it
                     "node scripts/gen-demo-endpoints.mjs",             # not a check
+                    "node scripts/route-matrix-extract.mjs --write-baseline",   # writes into the worktree
+                    "node client/scripts/route-matrix-extract.mjs",    # NODE_ALLOW is by exact path
                     "node scripts/check-writes.mjs",                   # its script writes (--write)
                     "npm run check:writes", "npm run check:cov",       # body writes / coverage
                     "node client/scripts/check-ui-mirror-coverage.mjs --write", "node scripts/check-update-record.mjs -w",

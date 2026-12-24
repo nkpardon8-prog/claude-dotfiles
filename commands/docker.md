@@ -191,12 +191,13 @@ that one worker, even while others sit idle.
       `verify*` / `test*` script in this repo's package.json runs exactly that file, with a body that is
       ONLY `node [that flag] <file>` (dentall's `node scripts/check-update-record.mjs`, a selftest a
       check script names). Never with an `UPDATE_*=` prefix on the command. A file no package.json
-      script names (a one-off selftest the guard tier runs) stays here.
+      script names (a one-off selftest the guard tier runs) stays here, except the paths in `NODE_ALLOW`
+      (`scripts/route-matrix-extract.mjs`, 4 GB; its `--write-baseline` run stays here).
     - Script names: the name veto (watch / dev / serve / e2e / ui / fix / update / snap / coverage /
       cov / debug / inspect / install ...) applies to EVERY script. Exempt only an exact list of
       dentall checkers (`CHECKER_ALLOW` in the hook: `check:update-record`, `check:rls-coverage`,
       `check:tenant-context-coverage`, `check:ci-entrypoints`, `check:patient-link-origins` ...) whose
-      body is exactly `node scripts/check-<x>.mjs`. A checker-category body (`check*` / `verify*` /
+      body is exactly `node [--max-old-space-size=N] scripts/check-<x>.mjs`. A checker-category body (`check*` / `verify*` /
       `lint*` / `typecheck*`) may not use `--inspect*`, `c8`, `nyc`, `--coverage`, `--update`, `-u`,
       `--watch` or set ANY `VAR=` first (so `check:update-record:strict` stays here). A script whose
       name or body says build, or that runs (`npm|pnpm|yarn|bun [flags] run|run-script [flags] <x>`,

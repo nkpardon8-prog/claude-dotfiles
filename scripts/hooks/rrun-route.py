@@ -82,7 +82,7 @@ Behavior:
   * `node [--max-old-space-size=N] <file.mjs>` routes when a check / lint / typecheck / verify / test
     package.json script runs exactly that file (node_check_script); check* / verify* script NAMES
     are vetoed like every script, except an exact CHECKER_ALLOW name whose body is exactly `node
-    scripts/check-<x>.mjs`; a checker BODY may not --inspect / c8 / nyc / --coverage / --update / -u /
+    [--max-old-space-size=N] scripts/check-<x>.mjs`; a checker BODY may not --inspect / c8 / nyc / --coverage / --update / -u /
     --watch / set any VAR=. A script whose name or body builds, runs one that does, or holds a runner
     call script_builds cannot follow past its flags, only ever meets the build rule. Any body with
     -u / --update / UPDATE_*= / *SNAPSHOT*= stays here.
@@ -117,7 +117,7 @@ import unicodedata
 PREFILTER = ("test:db", "rehearse:migrations", "test-with-db", "check:db-all", "run-guard-tier",
              "check:server-test-typecheck", "--noEmit", "vitest", "check", "lint", "typecheck",
              "type-check", "verify", "test", "jest", "eslint", "max-old-space-size", "build", "tsc",
-             "npm t")
+             "npm t", "route-matrix-extract")
 SKIP_MARKERS = ("rrun", "RRUN=0", "real-od/", "doctor-drive", "--approve=browser")
 # A local coordinator that fans its own work out to the pool (dentall `run-guard-tier.mjs <tier> --fanout N`):
 # it must stay on the agent's machine; its children are explicit `rrun ... --shard k/N` jobs.
@@ -171,7 +171,9 @@ CHECKER_ALLOW = {
     "check:patient-create-chokepoint:self-test", "check:patient-link-bundle", "check:patient-link-bundle:self-test",
     "check:patient-link-origins", "check:rls-coverage", "check:tenant-context-coverage", "check:update-record",
     "check:upload-scan-coverage", "check:workflow-test-coverage"}
-CHECKER_BODY_RE = re.compile(r"node scripts/check-[A-Za-z0-9._-]+\.mjs")         # fullmatch
+CHECKER_BODY_RE = re.compile(r"node (--max-old-space-size=[0-9]+ )?scripts/check-[A-Za-z0-9._-]+\.mjs")         # fullmatch
+# 4 GB checkers (rd_pool._BIG_CHECK_RE) that no package.json script names, by path in the repo; a --write* run stays here
+NODE_ALLOW = {"scripts/route-matrix-extract.mjs"}
 CHECKER_NAME_RE = re.compile(r"^(check|verify|lint|typecheck|type-check)([:._-]|$)")
 # a checker's body (and a `node` script's npm body) must not attach a debugger, measure coverage,
 # update, watch, or set ANY variable first
@@ -1111,7 +1113,8 @@ def node_check_script(core, cwd, top):
     test npm script of this repo runs (its body: optional NAME=value, then `node [that flag] <the
     same file>`, one command, no watch / serve / write) -> True. The npm form of that script already
     routes by category; this is the same job typed directly (dentall's `node scripts/check-*.mjs`,
-    `*.selftest.mjs`). A script no package.json names stays here: it may be a quick one-off."""
+    `*.selftest.mjs`). A script no package.json names stays here, unless it is in NODE_ALLOW: it may be a
+    quick one-off."""
     i = 1
     while i < len(core) and NODE_FLAG_RE.fullmatch(core[i]):
         i += 1
@@ -1126,6 +1129,8 @@ def node_check_script(core, cwd, top):
     target = os.path.realpath(os.path.join(cwd, core[i]))
     if not target.startswith(rtop + os.sep):
         return False
+    if os.path.relpath(target, rtop) in NODE_ALLOW and os.path.isfile(target):
+        return True
     d = os.path.normpath(cwd)
     while True:
         pj = os.path.join(d, "package.json")
