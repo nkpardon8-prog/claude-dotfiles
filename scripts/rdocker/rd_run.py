@@ -116,6 +116,7 @@ import uuid
 import rd_cache
 import rd_common
 import rd_pnpm
+import rd_small
 import rd_pool
 
 HEARTBEAT_S = 15
@@ -2073,6 +2074,20 @@ def run_local(argv, env_pairs, why=None, pool_down=False):
         return 127
 
 
+def run_small(cfg, key, argv, env_pairs, t0):
+    """A small check (rd_small.decide) on this Mac: no slot, no worktree lane (it only reads)."""
+    flush_std()
+    mark_started()
+    try:
+        rc, _secs, mb = rd_small.run(cfg, key, argv, dict(os.environ, RDOCKER_MODE="local", RRUN="0", **env_pairs))
+    except OSError as e:
+        note("%s: %s" % (argv[0], e))
+        rc, mb = 127, 0
+    ROUTE_EXTRA["small_mb"] = int(mb)
+    record("local", argv, rc, time.monotonic() - t0)
+    return rc
+
+
 def fallback(argv, env_pairs, why, t0, job=None, pool=False, pool_down=False):
     """The one local-run path of a job rrun could not (or need not) run on a worker. pool_down (host_loop
     "fallback": every worker unreachable, or a pool-side failure twice): route.log `fallback-local` and
@@ -2432,6 +2447,16 @@ def _rrun(argv, env_args, environ0):
     refused = argv_refusal(cfg, wt, argv)
     if refused is not None:
         return refused
+    if wt and not outputs and not opts.host and not job.get("priority") and os.environ.get("RRUN_STRICT") != "1":
+        small, why_not = rd_small.decide(cfg, argv, os.getcwd(), wt["top"], wt["slug"])
+        if small and opts.where:
+            note("small check: %s" % ("goes to the pool now: " + why_not if why_not else "would run on this Mac"))
+            if not why_not:
+                return 0
+        elif small and not why_not:
+            return run_small(cfg, small, argv, env_pairs, t0)
+        elif small:
+            ROUTE_EXTRA["small_skip"] = route_why(why_not)
     deps = deps_dirs(wt["top"], wt["relcwd"], argv) if wt else []
     try:
         wt = with_snapshot(cfg, wt, deps) if wt else wt
