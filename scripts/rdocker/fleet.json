@@ -291,7 +291,7 @@
       "roles": [
         "worker"
       ],
-      "enabled": true,
+      "enabled": false,
       "ts_key_expiry": "none"
     },
     {
