@@ -99,6 +99,17 @@
         ]
       },
       {
+        "matcher": "startup|resume",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash $HOME/.claude-dotfiles/scripts/worktree-park.sh hook",
+            "timeout": 180,
+            "statusMessage": "Checking for a parked worktree..."
+          }
+        ]
+      },
+      {
         "matcher": "startup|resume|clear|compact",
         "hooks": [
           {
