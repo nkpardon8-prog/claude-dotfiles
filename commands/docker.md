@@ -777,6 +777,8 @@ DATABASE_URL`, `ECONNREFUSED` to a DB port) keeps its exit and class and gets on
 failures mention DATABASE_URL - likely no test DB on <worker>; rerun with npm run test:db`: a hint,
 never a verdict (a real failure must not hide behind it). The fix is placement: a suite that needs a
 DB is a db job.
+One that says `INFRA: postgres never became ready` also keeps its exit and class and gets `rrun: a test database
+never came up on <worker> ... rerun with RRUN_NOT=<worker>`: the database container was too slow to start there.
 A failed vitest run (`npx vitest run`, a one-`vitest run` npm script, `npm run test:db`; `cd dir &&` / `--prefix` kept)
 gets one advisory line, `rrun: next: rerun only the N failing files: rrun <same command, those files, no --shard>`;
 none when unsure (infra exit, >50 files, a lost shard, FAIL lines that disagree with vitest's summary).

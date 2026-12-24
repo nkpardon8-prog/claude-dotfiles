@@ -1158,6 +1158,8 @@ HEAP_OOM_RE = re.compile(r"JavaScript heap out of memory|Ineffective mark-compac
 NO_DB_RE = re.compile(r"Environment variable not found: (?:TEST_)?DATABASE_URL|(?:TEST_)?DATABASE_URL (?:is )?"
                       r"not (?:found|set|defined)|ECONNREFUSED (?:127\.0\.0\.1|::1|\[::1\]|localhost|0\.0\.0\.0)"
                       r":(?:5432|54\d\d|55\d\d\d|3306)\b")
+# a repo's own provisioning giving up on a database container that did start (a worker with a slow disk)
+DB_NEVER_READY_RE = re.compile(r"\bINFRA: postgres (?:container )?never became ready")
 
 
 TOOL_NAME_RE = re.compile(r"^[\w.+@-]+$")
@@ -1405,6 +1407,7 @@ class Session:
         self.no_db_n = 0                     # lines of the command's output with the missing-test-DB signature
         self.missing = None                  # the last "<tool>: command not found" its output named (exit 127)
         self.no_file = None                  # the last script file an interpreter said is not there (NO_FILE_RE)
+        self.db_never_ready = False          # its output says the test database it started never came up
         self.heap_oom = False                # its output has node's "JavaScript heap out of memory"
         self.vfail = {}                      # files vitest's FAIL lines named (in order; rerun_hint, capped)
         self.vfail_n = None                  # the failed-file count of vitest's last summary line
@@ -1495,6 +1498,7 @@ class Session:
         if files:
             self.last_file, self.last_file_at = files[-1], time.monotonic()
         self.no_db_n += sum(1 for ln in s.splitlines() if NO_DB_RE.search(ln))
+        self.db_never_ready = self.db_never_ready or bool(DB_NEVER_READY_RE.search(s))
         self.heap_oom = self.heap_oom or bool(HEAP_OOM_RE.search(s))
         if self.vfail is not None:
             self.collect_failures(s)
@@ -3892,8 +3896,8 @@ def attempt(h, wt, argv, env_pairs, timing, t0, job, pool, outputs=(), deps=None
             return "lost", "lost %s before the command started (it never ran there)" % label(h)
         if att is not None:
             rc = att.final_rc
-            for k in ("exit_rc", "exit_at", "used_docker", "other_base", "timed_out", "gone", "no_db_n", "heap_oom", "no_file",
-                      "vfail", "vfail_n"):
+            for k in ("exit_rc", "exit_at", "used_docker", "other_base", "timed_out", "gone", "no_db_n", "heap_oom",
+                      "db_never_ready", "no_file", "vfail", "vfail_n"):
                 setattr(sess, k, getattr(att, k))
     secs = time.monotonic() - t0
     if not sess.go_sent:
@@ -3990,6 +3994,13 @@ def attempt(h, wt, argv, env_pairs, timing, t0, job, pool, outputs=(), deps=None
             RESULT["after"].append("rrun: %s%d failure%s mention%s DATABASE_URL - likely no test DB on %s; rerun "
                                    "with npm run test:db" % (sess.tag, sess.no_db_n, "" if one else "s",
                                                              "s" if one else "", h.name))
+        if rc != 0 and sess.db_never_ready:
+            # advisory too: other parts of the same command may have failed for real
+            if cache is not None:
+                cache.taint("its test database never came up")
+            RESULT["after"].append("rrun: %sa test database never came up on %s (usually a slow or busy disk there), so "
+                                   "the tests that needed it did not run: not a code failure; rerun with RRUN_NOT=%s"
+                                   % (sess.tag, h.name, h.name))
         if rc != 0 and sess.heap_oom:
             # advisory too (the class stays the command's); never cached: a worker with more RAM (or a
             # bigger NODE_OPTIONS heap, which is in the key) gets a different verdict
@@ -4000,7 +4011,8 @@ def attempt(h, wt, argv, env_pairs, timing, t0, job, pool, outputs=(), deps=None
                                    "12 GB above, unless NODE_OPTIONS sets --max-old-space-size); rerun with "
                                    "NODE_OPTIONS=--max-old-space-size=8192 or the repo's own wrapper script, not a "
                                    "code fix" % (sess.tag, h.name))
-        if lane is not None and not (sess.no_db_n or sess.heap_oom):   # those hints name the real next step
+        # those hints name the real next step
+        if lane is not None and not (sess.no_db_n or sess.heap_oom or sess.db_never_ready):
             lane.vfails = None if sess.vfail is None else (list(sess.vfail), sess.vfail_n)
     elif sess.gone:
         # the worker says the run's result is lost and cannot prove it never ran: it may have run,
@@ -4115,7 +4127,7 @@ def reattach(h, sess, lane=None):
                     sess.timing)
         for k in ("host_name", "tag", "timeout_s", "silent_s", "stdout_out", "stderr_out", "run_id",
                   "out_off", "err_off", "started", "last_out", "last_file", "last_file_at", "no_db_n",
-                  "heap_oom", "no_file", "vfail", "vfail_n", "ints"):
+                  "heap_oom", "db_never_ready", "no_file", "vfail", "vfail_n", "ints"):
             setattr(a, k, getattr(prev, k))  # ints: a Ctrl-C / TERM that went down with the link is sent again
         a.ready = a.go_sent = True           # GO went long ago: never again
         a.mux = False

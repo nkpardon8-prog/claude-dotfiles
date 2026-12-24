@@ -248,6 +248,17 @@ class NoTestDb(test_run.RunBase):
         self.assertNotIn("mention", r.stderr)
         self.assertTrue(self.last_lines(r)[-1].startswith("rrun: pass (exit 0"))
 
+    def test_a_database_that_never_came_up_adds_a_hint_never_changes_the_result(self):
+        r = self.rrun("/bin/sh", "-c", "echo 'INFRA: postgres never became ready' >&2; exit 1")
+        self.assertEqual(r.returncode, 1, r.stderr)
+        cls, hint = self.last_lines(r)[-2:]
+        self.assertTrue(cls.startswith("rrun: fail (exit 1"), r.stderr)
+        self.assertTrue(hint.startswith("rrun: a test database never came up on mini"), r.stderr)
+        self.assertTrue(hint.endswith("rerun with RRUN_NOT=mini"), r.stderr)
+        r = self.rrun("/bin/sh", "-c", "echo 'INFRA: postgres never became ready' >&2; exit 0")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("never came up", r.stderr)
+
     def test_node_heap_oom_adds_a_hint_never_changes_the_result(self):
         """2026-11-13/14: 39 raw `npx tsc -p tsconfig.vitest.json` runs aborted (134) at node's heap limit
         on hp and were rerun as is after "fix the code"; the repo's wrapper (8 GB heap) passed every run."""
