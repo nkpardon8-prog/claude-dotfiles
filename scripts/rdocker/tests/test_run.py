@@ -886,7 +886,8 @@ class HangsAndOwners(RunBase):
         os.makedirs(os.path.join(self.home, ".claude", "session-status"))
         wfile(os.path.join(self.home, ".claude", "session-status", "sess-1.txt"), "billing window\nx\n")
         ready = os.path.join(self.d, "ready")
-        p = self.popen("/bin/sh", "-c", "touch %s; sleep 4" % ready, CLAUDE_CODE_SESSION_ID="sess-1")
+        p = self.popen("/bin/sh", "-c", "touch %s; until [ -e %s.end ]; do sleep 0.1; done" % (ready, ready), CLAUDE_CODE_SESSION_ID="sess-1")
+        self.addCleanup(wfile, ready + ".end", "")                 # a failed assert must not leave it running
         end = time.time() + 30
         while not os.path.exists(ready):
             self.assertLess(time.time(), end, "never started")
@@ -905,6 +906,7 @@ class HangsAndOwners(RunBase):
         (a,) = st["active"].values()
         self.assertEqual((a["owner"], a["name"], a["host"]), ("session:sess-1", "billing window", "mini"))
         self.assertEqual(a["cap_s"], 30 * 60)
+        wfile(ready + ".end", "")
         p.communicate(timeout=30)
         self.assertEqual(p.returncode, 0)
         o = rd_run.owner_info({})

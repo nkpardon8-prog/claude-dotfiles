@@ -6,6 +6,7 @@ the pool: an unknown check, a missing package, a check that outgrew the limits h
 import fcntl
 import json
 import os
+import random
 import re
 import shlex
 import shutil
@@ -21,6 +22,9 @@ STATE_PATH = os.path.join(rd_common.STATE_DIR, "small.json")
 KEEP, OVER_TO_POOL, STATE_DAYS = 5, 2, 7     # 2 of a check's last 5 runs here over a limit: the pool for 7 days
 AT_ONCE = 4                                  # small checks running on this Mac at one time, all windows together
 TURN_WAIT_S = 20                             # a turn frees in seconds, a pool slot in minutes
+CALM_WAIT_S = 180                            # busy spells of a Mac last a minute or two, the pool's queue half an hour
+CALM_POLL_S = 5
+PASSING = {"short of memory", "processor is full", "swapping"}
 SLOW_X = 2                                   # a busy Mac stretches a run: only this many times rr_small_s counts as outgrown
 HANG_S = 300
 MIN_FREE_PCT, MAX_LOAD_PER_CPU = 20, 1.5
@@ -128,8 +132,9 @@ def take_turn():
         time.sleep(0.25)
 
 
-def decide(cfg, argv, cwd, top, slug):
-    """-> (key, why_not): key None = not a known small check; why_not "" = run it here."""
+def decide(cfg, argv, cwd, top, slug, wait_s=CALM_WAIT_S, say=lambda text: None):
+    """-> (key, why_not): key None = not a known small check; why_not "" = run it here. A busy Mac gets wait_s to
+    calm down; no turn is held meanwhile."""
     if not cfg.get("rr_small", 1):
         return None, ""
     key = check_key(argv, cwd, top)
@@ -142,9 +147,23 @@ def decide(cfg, argv, cwd, top, slug):
         return key, "a package it needs is not installed here"
     if outgrown(key):
         return key, "it outgrew the limit here"
-    if take_turn() is None:
-        return key, "%d small checks already run here" % AT_ONCE
-    return key, overloaded()                 # read after the wait: what this Mac looks like now
+    give_up, told = time.monotonic() + wait_s, False
+    while True:
+        why = overloaded()
+        if not why:
+            turn = take_turn()
+            if turn is None:
+                return key, "%d small checks already run here" % AT_ONCE
+            why = overloaded()               # read again after the wait for a turn
+            if not why:
+                return key, ""
+            os.close(turn)
+        if why not in PASSING or time.monotonic() >= give_up:
+            return key, why
+        if not told:
+            say("this Mac is busy (%s): waiting up to %d s for it to calm down, then the pool" % (why, wait_s))
+            told = True
+        time.sleep(CALM_POLL_S * random.uniform(0.7, 1.3))
 
 
 def run(cfg, key, argv, env):

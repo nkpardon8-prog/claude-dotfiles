@@ -2074,6 +2074,16 @@ def run_local(argv, env_pairs, why=None, pool_down=False):
         return 127
 
 
+def small_or_pool(cfg, argv, wt, wait_s):
+    """rd_small.decide, where INT/TERM/HUP during its wait raise _Stopped (nothing has started yet)."""
+    old = {s: signal.signal(s, _stop) for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
+    try:
+        return rd_small.decide(cfg, argv, os.getcwd(), wt["top"], wt["slug"], wait_s=wait_s, say=note)
+    finally:
+        for s, h in old.items():
+            signal.signal(s, h)
+
+
 def run_small(cfg, key, argv, env_pairs, t0):
     """A small check (rd_small.decide) on this Mac: no slot, no worktree lane (it only reads)."""
     flush_std()
@@ -2448,7 +2458,11 @@ def _rrun(argv, env_args, environ0):
     if refused is not None:
         return refused
     if wt and not outputs and not opts.host and not job.get("priority") and os.environ.get("RRUN_STRICT") != "1":
-        small, why_not = rd_small.decide(cfg, argv, os.getcwd(), wt["top"], wt["slug"])
+        try:
+            small, why_not = small_or_pool(cfg, argv, wt, 0 if opts.where or codex_quick(job) else rd_small.CALM_WAIT_S)
+        except _Stopped as e:
+            return Rc(128 + e.signum, "infra", "stopped while waiting for this Mac to calm down; nothing ran",
+                      "rerun it if you still need the result")
         if small and opts.where:
             note("small check: %s" % ("goes to the pool now: " + why_not if why_not else "would run on this Mac"))
             if not why_not:

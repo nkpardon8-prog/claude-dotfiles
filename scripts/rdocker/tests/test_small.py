@@ -5,6 +5,7 @@ import signal
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -74,8 +75,29 @@ class Decide(unittest.TestCase):
             self.assertIn("node", self.decide("npm run check:ai-kb")[1])
 
     def test_an_overloaded_mac_sends_all_of_them_to_the_pool(self):
-        with mock.patch.object(rd_small, "overloaded", lambda: "swapping"):
-            self.assertEqual(self.decide("npm run check:ai-kb")[1], "swapping")
+        said = []
+        with mock.patch.object(rd_small, "overloaded", lambda: "swapping"), mock.patch.object(rd_small, "CALM_POLL_S", 0.01):
+            got = rd_small.decide(CFG, ["npm", "run", "check:ai-kb"], self.top, self.top, SLUG, wait_s=0.1, say=said.append)
+        self.assertEqual((got[1], len(said)), ("swapping", 1))
+
+    def test_a_short_busy_spell_is_waited_out_without_holding_a_turn(self):
+        looks = iter(["short of memory", "", "processor is full", "", ""])      # busy, calm, busy again once it has a turn, calm
+        turns = []
+
+        def turn():
+            turns.append(os.open(os.devnull, os.O_RDONLY))
+            return turns[-1]
+        with mock.patch.object(rd_small, "overloaded", lambda: next(looks)), mock.patch.object(rd_small, "take_turn", turn), \
+                mock.patch.object(rd_small, "CALM_POLL_S", 0.01):
+            self.assertEqual(self.decide("npm run check:ai-kb"), ("scripts/check-ai-kb-corpus.mjs", ""))
+        self.assertEqual((len(turns), next(looks, "used up")), (2, "used up"))
+        self.assertEqual(turns[0], turns[1])                     # the first was closed: its number is free again
+        os.close(turns[1])
+
+    def test_a_reason_that_does_not_pass_is_not_waited_for(self):
+        with mock.patch.object(rd_small, "overloaded", lambda: "its memory could not be read"), \
+                mock.patch.object(rd_small.time, "sleep", side_effect=AssertionError("waited")):
+            self.assertIn("could not be read", self.decide("npm run check:ai-kb")[1])
 
     def test_two_runs_over_a_limit_send_it_back_to_the_pool(self):
         key = "scripts/check-ai-kb-corpus.mjs"
@@ -160,21 +182,21 @@ class Overloaded(unittest.TestCase):
 class Routing(unittest.TestCase):
     """rd_run's gate in front of rd_small: a dev push, a pinned run and a run with outputs never stay here."""
 
-    def small_asked(self, outputs=(), priority=False, **env):
+    def small_asked(self, outputs=(), priority=False, codex=False, asked=None, **env):
         wt = {"top": "/t", "slug": SLUG, "relcwd": "", "wt12": "0" * 12}
-        asked = mock.Mock(return_value=("k", ""))
+        asked = asked or mock.Mock(return_value=("k", ""))
         ran = mock.Mock(return_value=0)
         stop = mock.Mock(side_effect=rd_run.RunError("the pool path"))
         with mock.patch.multiple(rd_run, resolve_worktree=lambda _c: wt, sandbox_block=lambda: None,
                                  resolve_outputs=lambda *_a: list(outputs), classify_job=lambda *_a: ({"cls": "light"}, wt),
-                                 under_safe_push=lambda: priority, codex_quick=lambda _j: False,
+                                 under_safe_push=lambda: priority, codex_quick=lambda _j: codex,
                                  argv_refusal=lambda *_a: None, deps_dirs=lambda *_a: [], with_snapshot=stop,
                                  run_small=ran, note=lambda _m: None), \
                 mock.patch.object(rd_small, "decide", asked), mock.patch.dict(os.environ, env):
             for name in ("RRUN", "RRUN_REMOTE", "RRUN_STRICT"):
                 if name not in env:
                     os.environ.pop(name, None)
-            rd_run._rrun(["node", "x.mjs"], (), {})
+            self.rc = rd_run._rrun(["node", "x.mjs"], (), {})
         return ran.called
 
     def test_who_may_stay_here(self):
@@ -183,6 +205,17 @@ class Routing(unittest.TestCase):
         self.assertFalse(self.small_asked(outputs=["dist"]))
         self.assertFalse(self.small_asked(RRUN_HOST="hp"))
         self.assertFalse(self.small_asked(RRUN_STRICT="1"))
+
+    def test_who_waits_for_a_busy_mac(self):
+        for kw, wait_s in (({}, rd_small.CALM_WAIT_S), ({"codex": True}, 0), ({"RRUN_WHERE": "1"}, 0)):
+            asked = mock.Mock(return_value=("k", ""))
+            self.small_asked(asked=asked, **kw)
+            self.assertEqual(asked.call_args[1]["wait_s"], wait_s, kw)
+
+    def test_a_stop_while_waiting_ends_it_with_a_result_and_nothing_run(self):
+        before = signal.getsignal(signal.SIGTERM)
+        self.assertFalse(self.small_asked(asked=mock.Mock(side_effect=lambda *_a, **_k: os.kill(os.getpid(), signal.SIGTERM) or time.sleep(5))))
+        self.assertEqual((int(self.rc), signal.getsignal(signal.SIGTERM)), (128 + signal.SIGTERM, before))
 
 
 class RunHere(unittest.TestCase):
