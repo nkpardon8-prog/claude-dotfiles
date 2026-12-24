@@ -3132,6 +3132,9 @@ MOVE_POLL_S = 15.0       # rr_move_poll_s: how often a waiting job re-plans (one
 MOVE_FIRST_S = 3.0       # rr_move_first_s: ...first this long after the attempt's first WAIT (2026-11-25: a job
 #                          that lost the race to a "free" slot - concurrent clients probe the same snapshot -
 #                          waited 15 s before any re-plan; 409 min of such waits on 2026-11-24)
+MOVE_FAR_AHEAD = 3       # with this many runs ahead of it here...
+MOVE_FAR_X = 4           # ...a job re-plans this many times less often (2026-12-24: ~95 waiting jobs' probes took
+#                          1.7 of hp's 8 cores and 2.0 of the laptop's 7)
 MOVE_TICK_S = 0.5        # how often the Mover looks for that first WAIT
 MOVE_GAIN_RATIO = 0.25   # rr_move_gain_ratio: another worker must finish this much sooner (of the finish here)...
 MOVE_MIN_GAIN_S = 30.0   # rr_move_min_gain_s: ...plus this, so a rough estimate never moves a job for nothing
@@ -3139,7 +3142,7 @@ MOVE_MIN_GAIN_S = 30.0   # rr_move_min_gain_s: ...plus this, so a rough estimate
 
 class Mover:
     """Watches one attempt's slot wait (after the runner's first WAIT, before READY). It re-plans
-    rr_move_first_s after that first WAIT, then every rr_move_poll_s; when another worker's predicted
+    rr_move_first_s after that first WAIT, then every rr_move_poll_s (x MOVE_FAR_X far back in line); when another worker's predicted
     finish (its eta: queue + setup + run, a slow worker on its pessimistic run) beats the finish here -
     the queue from this job's own place in line (the runner's `ahead`), then setup + run - by
     MOVE_GAIN_RATIO of it + MOVE_MIN_GAIN_S, it asks the session to leave for the earliest such worker
@@ -3213,7 +3216,7 @@ class Mover:
                 due = s.wait_since + self.first
             if time.monotonic() < due:
                 continue
-            due = time.monotonic() + self.poll
+            due = time.monotonic() + self.poll * (MOVE_FAR_X if s.ahead >= MOVE_FAR_AHEAD else 1)
             c, here, p = self.candidate(s)
             if c is None or self.stopped.is_set():
                 continue

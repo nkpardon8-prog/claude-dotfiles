@@ -952,6 +952,22 @@ class MoverUnit(unittest.TestCase):
         self.assertEqual(err.getvalue(), "")
 
 
+    def test_a_job_far_back_in_line_replans_less_often(self):
+        def replans(ahead):
+            ctx = mock.Mock(left=set(), moves=0, cfg={"rr_move_poll_s": 0.1, "rr_move_first_s": 0})
+            sess = rd_run.Session({"rr_wait_min": 5}, [], "0" * 32, rd_run.Timing(False))
+            sess.wait_since, sess.ahead = time.monotonic(), ahead
+            mv = rd_run.Mover(ctx, mock.Mock(name="hp"), mock.Mock(session=sess))
+            with mock.patch.object(mv, "candidate", return_value=(None, None, None)) as cand:
+                mv.start()
+                time.sleep(1.3)
+                mv.stop()
+                mv.thread.join(2)
+            return cand.call_count
+        near, far = replans(2), replans(3)
+        self.assertGreaterEqual(near, 6)
+        self.assertTrue(2 <= far <= 4, far)
+
     def test_plans_price_the_lane_each_worker_takes_next(self):
         """probe_lanes: the mirror ids of process lanes 0.. (enough for rr_shard_max shards, past every
         lane held) and per worker the lane its next run takes (take_lane: the lowest free); the Mover's

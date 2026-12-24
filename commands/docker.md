@@ -483,7 +483,8 @@ that one worker, even while others sit idle.
   (2026-11-13):** the job waits there for all of `rr_wait_min` (30) → exit 73; before, a runner answered
   busy after 120 s and the job hopped to another worker (68 bounces a day, 15,025 s, one DB test 367 s
   between hp and the laptop). While it waits, rrun re-plans `rr_move_first_s` (3 s) after the runner's
-  first WAIT, then every `rr_move_poll_s` (15 s) (2026-11-25: a job that lost the race to a slot the
+  first WAIT, then every `rr_move_poll_s` (15 s; four times less often with 3 or more runs ahead of it, because the checks
+  themselves load the workers) (2026-11-25: a job that lost the race to a slot the
   probe showed free - concurrent clients read the same snapshot - waited 15 s before any re-plan;
   2026-11-24 had 409 min of such waits); when another worker's predicted finish beats the finish here
   (the queue from its own place in line, then setup + run; with no queue estimate here: the typical
