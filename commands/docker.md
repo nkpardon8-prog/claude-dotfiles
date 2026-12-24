@@ -502,7 +502,9 @@ that one worker, even while others sit idle.
   (the queue from its own place in line, then setup + run; with no queue estimate here: the typical
   hold x `rr_queue_overrun_x` per run up to and including this one, never 0) by `rr_move_gain_ratio`
   (25 %) of it + `rr_move_min_gain_s` (30 s), it moves to the earliest-finishing worker that clears
-  that bar (`rrun: moving to w2: it finishes in about 4 min, this queue on hp in about 9 min (2 ahead); move
+  that bar **and has a slot open now** (free, or overloaded with a slot open; a push job may also pick a full
+  worker, since it takes the next freed slot there). Since 2026-12-24 a full worker is never a move target: the
+  job would rejoin the back of its line (that day 3,447 moves, the next attempt ended busy 1,415 times) (`rrun: moving to w2: it finishes in about 4 min, this queue on hp in about 9 min (2 ahead); move
   1 of 2`; runs.log `moved`) - at most `rr_move_max` (2) times; each move must clear the bar, so no ping-pong. **The runner
   arbitrates a move against its slot:** the client writes `MOVE` and keeps the link open; read during
   the slot wait, the runner ends the run at once (`MOVED <s>`, exit 73, runs.log `moved`); if it had
