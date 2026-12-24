@@ -137,8 +137,7 @@
       "shards": false,
       "classes": [
         "light",
-        "normal",
-        "db"
+        "normal"
       ],
       "max_cost_s": 120
     },
