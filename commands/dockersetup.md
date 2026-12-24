@@ -123,12 +123,14 @@ the lines to paste into Terminal on the new Mac, and hands the bundle out on thi
 - A: Tailscale from its own site, signature checked; the owner then signs in by hand. Also opens Apple's
   command line tools installer when they are missing (jobs need git).
 - B: fetch, sha256 check, `setup-mac-worker.sh` with sudo. It refuses before any change when the Mac is unsuitable
-  (`mac-check.sh precheck`), ends with DONE and the facts, and leaves sharing OFF. Use the `--confine` line on a Mac
+  (`mac-check.sh precheck`), ends with DONE and the facts, and leaves sharing OFF
+  unless built with `--share medium`. `--reporter <fleet name>` adds the dashboard reporter (it waits until `rd` has a
+  node; its key stays in `~rd/.config/rdocker/reporter.json`). Use the `--confine` line on a Mac
   that holds someone's personal files.
 - UNDO: `sudo sh /usr/local/libexec/rdocker-uninstall` (`--dry-run` first).
 
 Then add the Mac to fleet.json, give `rd` node if there is none (mise in `~rd/.local/bin`), check a job, and have
-the owner open it with `rdocker-share low`. Details: `scripts/rdocker/share/README.md`.
+the owner open it with `rdocker-share low` if the line did not. Details: `scripts/rdocker/share/README.md`.
 
 ### Giving a box back: `rdocker remove-server <name> --admin-user <login>`
 The exact reverse of add-server (for a friend who lent us a Linux server). Preview with `--dry-run` (prints

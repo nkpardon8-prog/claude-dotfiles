@@ -73,6 +73,7 @@ for f in /etc/ssh/sshd_config.d/100-rdocker-deny-"${UNAME:-rd}".conf \
   /usr/local/bin/rdocker-share /usr/local/libexec/rdocker-share /usr/local/libexec/rd-worker-mac \
   /usr/local/libexec/rd-tune /usr/local/libexec/rd-runs-public.py /usr/local/libexec/rd-doctor \
   /usr/local/libexec/rd-power-mac /usr/local/libexec/rd-mac-check /usr/local/libexec/rd-confined \
+  /usr/local/libexec/rd-reporter-start \
   /var/log/rd-worker-mac.log /var/log/rd-power-mac.log /var/run/rdocker-sshd.pid; do
   # while the user is still there, so is the rule that keeps it out of Remote Login
   case $f in *-deny-*) if [ "$DRY" = 0 ] && id "${UNAME:-rd}" >/dev/null 2>&1; then left "$f (its user is still here)"; continue; fi ;; esac

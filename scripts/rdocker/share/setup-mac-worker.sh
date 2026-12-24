@@ -32,11 +32,15 @@
 # home) or /Volumes (rd-confined.sh); needs --disk-cap, not with --docker. It stays on in every later re-run.
 #
 #   setup-mac-worker.sh [--user rd] [--owner <login>] [--port 2222] [--ip <tailscale ip>] [--docker]
-#                       [--no-swiftbar] [--no-brew] [--disk-cap <N>g] [--confine]
+#                       [--no-swiftbar] [--no-brew] [--disk-cap <N>g] [--confine] [--reporter <fleet name>]
+#                       [--share low|medium|high]
+#   --reporter  (with --disk-cap) the dashboard reporter, as rd; it waits for a node when there is none yet
+#   --share     the owner's own choice in the line they paste: sets the share switch, as the owner, as the very last
+#               step (so never when the lock check failed). Without it the switch stays as it is (new Mac: off)
 # Never touches system settings (sleep, firewall, Remote Login) and never pushes or edits fleet.json.
 # Env (tests): RD_SETUP_PARSE_ONLY=1 (parse the arguments and the bundle, print them, stop).
 set -eu
-RD_USER=rd OWNER=${SUDO_USER:-} PORT=2222 IP="" DOCKER=0 SWIFTBAR=1 USE_BREW=1 CAP="" CONFINE=0
+RD_USER=rd OWNER=${SUDO_USER:-} PORT=2222 IP="" DOCKER=0 SWIFTBAR=1 USE_BREW=1 CAP="" CONFINE=0 REPORTER="" SHARE=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --user) RD_USER=${2:?}; shift 2 ;;
@@ -48,6 +52,8 @@ while [ $# -gt 0 ]; do
     --no-brew) USE_BREW=0; shift ;;
     --disk-cap) CAP=${2:?}; shift 2 ;;
     --confine) CONFINE=1; shift ;;
+    --reporter) REPORTER=${2:?}; shift 2 ;;
+    --share) SHARE=${2:?}; shift 2 ;;
     *) echo "setup-mac-worker: unknown argument: $1" >&2; exit 1 ;;
   esac
 done
@@ -61,8 +67,14 @@ case $RD_USER in ''|*[!a-z0-9_-]*) echo "setup-mac-worker: bad --user"; exit 1 ;
 case $PORT in ''|*[!0-9]*) echo "setup-mac-worker: bad --port"; exit 1 ;; esac
 case $CAP in '') ;; *[!0-9g]*|*g*g|g|0*|*[!g]) echo "setup-mac-worker: bad --disk-cap (like 40g)"; exit 1 ;; esac
 [ -z "$CAP" ] || [ "$RD_USER" = rd ] || { echo "setup-mac-worker: --disk-cap works for the user rd only"; exit 1; }
+case $REPORTER in *[!a-z0-9-]*) echo "setup-mac-worker: bad --reporter"; exit 1 ;; esac
+if [ -n "$REPORTER" ]; then
+  [ -n "$CAP" ] || { echo "setup-mac-worker: --reporter needs --disk-cap"; exit 1; }
+  [ -f "$SRC/../reporter/rd-reporter.mjs" ] || { echo "setup-mac-worker: reporter/rd-reporter.mjs is not in this bundle"; exit 1; }
+fi
+case $SHARE in ''|low|medium|high) ;; *) echo "setup-mac-worker: bad --share (low, medium or high)"; exit 1 ;; esac
 CONF=/etc/ssh/rdocker/sshd_config
-if grep -q '^ForceCommand /usr/local/libexec/rd-confined$' "$CONF" 2>/dev/null; then CONFINE=1; fi
+if [ -e /usr/local/libexec/rd-confined ] || grep -q '^ForceCommand /usr/local/libexec/rd-confined$' "$CONF" 2>/dev/null; then CONFINE=1; fi
 if [ "$CONFINE" = 1 ] && [ "$DOCKER" = 1 ]; then echo "setup-mac-worker: --confine does not go with --docker"; exit 1; fi
 if [ "$CONFINE" = 1 ] && [ -z "$CAP" ] && ! /sbin/mount | grep -q " on /Users/$RD_USER/rr (apfs"; then
   echo "setup-mac-worker: --confine needs --disk-cap"; exit 1
@@ -74,8 +86,8 @@ KEYS=$(/usr/bin/perl -MJSON::PP -e 'local $/; open my $f, "<", shift or exit 1; 
 NODE_MAJOR=$(/usr/bin/perl -MJSON::PP -e 'local $/; open my $f, "<", shift or exit 1; my $v = decode_json(<$f>)->{pool_node_major}; print $v // ""' "$FLEET")
 [ -n "$KEYS" ] || { echo "setup-mac-worker: fleet.json has no client_keys"; exit 1; }
 if [ "${RD_SETUP_PARSE_ONLY:-}" = 1 ]; then
-  printf 'user=%s owner=%s port=%s ip=%s docker=%s swiftbar=%s brew=%s cap=%s confine=%s node_major=%s keys=%s\n' "$RD_USER" "$OWNER" "$PORT" \
-    "$IP" "$DOCKER" "$SWIFTBAR" "$USE_BREW" "$CAP" "$CONFINE" "$NODE_MAJOR" "$(printf '%s\n' "$KEYS" | wc -l | tr -d ' ')"
+  printf 'user=%s owner=%s port=%s ip=%s docker=%s swiftbar=%s brew=%s cap=%s confine=%s reporter=%s share=%s node_major=%s keys=%s\n' "$RD_USER" "$OWNER" "$PORT" \
+    "$IP" "$DOCKER" "$SWIFTBAR" "$USE_BREW" "$CAP" "$CONFINE" "$REPORTER" "$SHARE" "$NODE_MAJOR" "$(printf '%s\n' "$KEYS" | wc -l | tr -d ' ')"
   exit 0
 fi
 [ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; }
@@ -302,7 +314,9 @@ fi
 
 # ---------------------------------------------------------------------------------- the disk cap
 # before the daemons: rd-doctor would start using ~/rr on the owner's disk
-[ -z "$CAP" ] || sh "$SRC/rd-disk-cap-mac.sh" "$CAP"
+set -- "$CAP"
+[ -z "$REPORTER" ] || set -- "$@" --reporter "$REPORTER"
+[ -z "$CAP" ] || sh "$SRC/rd-disk-cap-mac.sh" "$@"
 
 # ---------------------------------------------------------------------------------- 8. the daemons
 sh "$SRC/install-worker-mac.sh" --user "$RD_USER"
@@ -334,5 +348,6 @@ echo "---- facts"
 sh "$SRC/mac-check.sh" facts
 echo "Tailscale address: $IP"
 echo "ssh host key: $(/usr/bin/ssh-keygen -lf "$D/ssh_host_ed25519_key.pub" | awk '{ print $2 }')"
+[ -z "$SHARE" ] || as_owner /usr/local/libexec/rdocker-share "$SHARE"
 echo "RDOCKER-MAC-WORKER-OK user=$RD_USER ip=$IP port=$PORT share=$(/usr/local/libexec/rdocker-share level 2>/dev/null)"
-echo "DONE: this Mac is ready for the pool steward. Sharing is $(/usr/local/libexec/rdocker-share level); no jobs run while it is off."
+echo "DONE: this Mac is ready for the pool steward. Sharing: $(/usr/local/libexec/rdocker-share level)."

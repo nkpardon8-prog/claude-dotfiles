@@ -117,6 +117,11 @@ that are open to everyone. Setup tries the lock on the Mac itself and stops if a
 re-runs. It guards against ordinary jobs, not against someone attacking macOS's sandbox. Nobody's permissions change;
 `sh /usr/local/libexec/rd-mac-check readable`, run as `rd`, reports what they alone would leave open.
 
+**Dashboard and sharing from the same line.** `--reporter <fleet name>` (with `--disk-cap`) runs the dashboard reporter as
+`rd` (`com.rdocker.reporter-rd`, inside the lock on a locked Mac): Homebrew's node, else `rd`'s own from mise, else it
+tries again every minute. `--share low|medium|high` sets the share switch as the owner, as the last step, and never when
+the lock check failed.
+
 **Taking the pool off a Mac:** `sudo sh /usr/local/libexec/rdocker-uninstall` (`--dry-run` prints it all first)
 removes the services, the `rd` user and home, the `rdocker-rr` volume and the pool's files, and gives the Mac its
 normal sleep back. User, volume and folders go only when setup recorded making them (`/etc/rdocker/created`), so on

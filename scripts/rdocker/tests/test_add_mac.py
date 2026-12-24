@@ -135,7 +135,7 @@ class Precheck(Case):
         t = read(SETUP)
         t = t[t.index("\nset -eu\n"):]
         at = t.index('sh "$SRC/mac-check.sh" precheck "$@"')
-        for change in ("/usr/bin/install ", "/bin/chmod ", "-addUser", "launchctl bootstrap", "rd-disk-cap-mac.sh\" \"$CAP\""):
+        for change in ("/usr/bin/install ", "/bin/chmod ", "-addUser", "launchctl bootstrap", "rd-disk-cap-mac.sh\" \"$@\""):
             self.assertLess(at, t.index(change), change)
 
 
@@ -331,6 +331,47 @@ class Planted(Confined):
             self.start(["/bin/sh", "-c", prog])
             self.assertEqual(self.leaked(), lock == "/nonexistent", lock)
 
+    def test_the_reporter_waits_for_node_and_finds_the_pool_users_own(self):
+        home = self.home
+        start = os.path.join(self.d, "start.sh")
+        with open(start, "w") as f:
+            f.write(read(os.path.join(SHARE, "rd-reporter-start.sh")).replace("/opt/homebrew/bin/node", self.d + "/brew-node"))
+        run = ["/bin/sh", self.script, "--service", "/bin/sh", start]
+        r = self.start(run)
+        self.assertEqual(r.returncode, 75, r.stderr)
+        self.assertIn("no node yet", r.stderr)
+        os.makedirs(os.path.join(home, ".local/bin"))
+        for p, body in ((home + "/.local/bin/mise", '[ "$*" = "which node" ] && echo "%s/own-node"' % home),
+                        (home + "/own-node", 'echo "own $*"; cat "%s"' % self.BLOCKED), (self.d + "/brew-node", 'echo "brew $*"')):
+            if "brew" in p:
+                r = self.start(run)
+                self.assertEqual(r.stdout, "own %s/.local/share/rdocker/reporter/rd-reporter.mjs\n" % home)
+                self.assertIn("Operation not permitted", r.stderr)
+            with open(p, "w") as f:
+                f.write("#!/bin/sh\n%s\n" % body)
+            os.chmod(p, 0o755)
+        self.assertRegex(self.start(run).stdout, "^brew ")
+        block = read(CAP)
+        self.assertIn("<string>/bin/sh</string><string>/usr/local/libexec/rd-reporter-start</string></array>", block)
+        self.assertIn("<key>KeepAlive</key><true/><key>ThrottleInterval</key><integer>60</integer>", block)
+
+    def test_the_reporter_key_is_minted_once_and_never_printed(self):
+        t = read(CAP)
+        step = t[t.index("  as_rd /usr/bin/perl"):t.index("  install -o root -g wheel -m 755 \"$HERE/share/rd-reporter-start.sh")]
+        prog = "as_rd() { /bin/sh '%s' --service \"$@\"; }\nRNAME=minim4\n%s" % (self.script, step)
+        conf = os.path.join(self.home, ".config/rdocker/reporter.json")
+        os.makedirs(os.path.dirname(conf))
+        keys = []
+        for _ in range(2):
+            r = self.start(["/bin/sh", "-euc", prog])
+            self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
+            c = json.loads(read(conf))
+            keys.append(c.pop("key"))
+            self.assertEqual((c["name"], c["role"], c["rrRoot"]), ("minim4", "worker", self.home + "/rr"))
+            self.assertEqual(os.stat(conf).st_mode & 0o777, 0o600)
+        self.assertRegex(keys[0], r"^[0-9a-f]{64}$")
+        self.assertEqual(keys[0], keys[1])
+
     def test_every_other_step_of_root_as_rd_is_in_the_lock_or_loads_nothing(self):
         cap = [ln.strip() for ln in read(CAP).splitlines() if "sudo -u rd" in ln]
         self.assertEqual(len(cap), 2, cap)                     # as_rd itself, and the mkdir before the volume exists
@@ -369,14 +410,47 @@ class SetupOptions(Case):
 
     def test_options(self):
         r = self.parse("--no-brew", "--no-swiftbar", "--disk-cap", "40g", "--confine")
-        self.assertIn("swiftbar=0 brew=0 cap=40g confine=1 ", r.stdout)
+        self.assertIn("swiftbar=0 brew=0 cap=40g confine=1 reporter= share= ", r.stdout)
+        r = self.parse("--disk-cap", "25g", "--reporter", "minim4", "--share", "medium")
+        self.assertIn(" reporter=minim4 share=medium ", r.stdout)
+        for bad in (["--reporter", "minim4"], ["--disk-cap", "25g", "--reporter", "a'b"], ["--share", "off"], ["--share", "max"]):
+            self.assertEqual(self.parse(*bad).returncode, 1, bad)
         for bad in (["--disk-cap", "40"], ["--disk-cap", "g"], ["--disk-cap", "4g0g"], ["--disk-cap", "0g"], ["--confine"],
                     ["--confine", "--docker", "--disk-cap", "40g"], ["--user", "bob", "--disk-cap", "40g"]):
             self.assertEqual(self.parse(*bad).returncode, 1, bad)
 
+    def test_a_mac_once_locked_stays_locked_without_the_flag(self):
+        copy = os.path.join(self.d, "copy")
+        shutil.copytree(SHARE, copy + "/share")
+        shutil.copy(os.path.join(STAGE, "fleet.json"), copy)
+        setup, lock, conf = copy + "/share/setup-mac-worker.sh", self.d + "/rd-confined", self.d + "/sshd_config"
+        with open(setup, "w") as f:
+            f.write(read(SETUP).replace("[ -e /usr/local/libexec/rd-confined ]", "[ -e %s ]" % lock)
+                    .replace("CONF=/etc/ssh/rdocker/sshd_config", "CONF=" + conf))
+        for planted, text in ((None, ""), (lock, "x"), (conf, "ForceCommand /usr/local/libexec/rd-confined\n")):
+            if planted:
+                with open(planted, "w") as f:
+                    f.write(text)
+            r = self.sh(setup, "--disk-cap", "25g", RD_SETUP_PARSE_ONLY="1")
+            self.assertIn("confine=%d " % bool(planted), r.stdout, r.stderr)
+            if planted:
+                os.unlink(planted)
+
+    def test_sharing_opens_last_as_the_owner_and_only_when_the_lock_held(self):
+        t = read(SETUP)
+        end = t[t.index('  [ "$seen" = 0 ] ||'):t.index('echo "RDOCKER-MAC-WORKER-OK')]
+        end = "if true; then\n" + end.replace("/usr/bin/ssh-keygen -lf", "echo").replace('sh "$SRC/mac-check.sh" facts', ":")
+        for seen, share, want in (("0", "medium", "AS-OWNER /usr/local/libexec/rdocker-share medium"), ("0", "", None),
+                                  ("3", "medium", None), ("", "medium", None)):
+            prog = 'say() { echo "$*"; }\nas_owner() { echo "AS-OWNER $*"; }\nD=x IP=1 seen="%s" SHARE="%s"\n%s' % (seen, share, end)
+            r = subprocess.run(["/bin/sh", "-euc", prog], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0 if seen == "0" else 1, r.stderr)
+            self.assertEqual([ln for ln in r.stdout.splitlines() if "AS-OWNER" in ln], [want] if want else [])
+        self.assertEqual(t.count('rdocker-share "$SHARE"'), 1)
+
     def test_the_cap_comes_before_the_daemons_and_leaves_sharing_as_it_was(self):
         t = read(SETUP)
-        self.assertLess(t.index('sh "$SRC/rd-disk-cap-mac.sh" "$CAP"'), t.index('sh "$SRC/install-worker-mac.sh" --user'))
+        self.assertLess(t.index('sh "$SRC/rd-disk-cap-mac.sh" "$@"'), t.index('sh "$SRC/install-worker-mac.sh" --user'))
         restore = re.search(r"^case \$was in .*$", read(CAP), re.M).group(0)
         share = os.path.join(self.d, "share")
         for level, after in (("off", "untouched\n"), ("low", "low\n")):
@@ -391,7 +465,7 @@ class Uninstall(Case):
     UUID = "11111111-2222-3333-4444-555555555555"
     OURS = ["/Library/LaunchDaemons/com.rdocker.%s.plist" % n for n in ("sshd", "worker", "doctor", "power", "runs-public", "rrmount")] + [
         "/etc/ssh/sshd_config.d/100-rdocker-deny-rd.conf", "/etc/ssh/rdocker/sshd_config", "/etc/ssh/rdocker/ssh_host_ed25519_key",
-        "/usr/local/bin/rdocker-share", "/usr/local/libexec/rd-worker-mac", "/usr/local/libexec/rd-confined",
+        "/usr/local/bin/rdocker-share", "/usr/local/libexec/rd-worker-mac", "/usr/local/libexec/rd-confined", "/usr/local/libexec/rd-reporter-start",
         "/usr/local/libexec/rdocker-uninstall", "/var/db/rdocker-disablesleep", "/Users/Shared/rdocker/share",
         "/Users/Shared/rdocker-runs/runs.log", "/Users/rd/.ssh/authorized_keys"]
     THEIRS = ["/Library/LaunchDaemons/com.other.plist", "/etc/ssh/sshd_config", "/etc/ssh/sshd_config.d/100-macos.conf",
@@ -516,6 +590,18 @@ class Bundle(Case):
                     rel = os.path.normpath("share/" + dep.decode())
                     self.assertTrue(rel in files or "server/" + os.path.basename(rel) in files, rel)
 
+    def test_the_reporter_comes_along_only_when_asked_for(self):
+        self.assertNotIn("reporter/rd-reporter.mjs", bundle.contents())
+        files = bundle.contents(reporter="minim4")
+        self.assertEqual(sorted(set(files) - set(bundle.contents())), sorted(bundle.REPORTER_FILES))
+        tarfile.open(fileobj=io.BytesIO(bundle.pack(files))).extractall(self.d)
+        args = bundle.flags("25g", True, "minim4", "medium").split()
+        r = self.sh(os.path.join(self.d, "rdocker-mac/share/setup-mac-worker.sh"), *args, RD_SETUP_PARSE_ONLY="1")
+        self.assertIn("cap=25g confine=1 reporter=minim4 share=medium", r.stdout, r.stderr)
+        os.unlink(os.path.join(self.d, "rdocker-mac/reporter/rd-reporter.mjs"))
+        r = self.sh(os.path.join(self.d, "rdocker-mac/share/setup-mac-worker.sh"), *args, RD_SETUP_PARSE_ONLY="1")
+        self.assertEqual(r.returncode, 1)
+
     def test_a_secret_stops_it(self):
         with self.assertRaises(SystemExit):
             bundle.reduced_fleet(json.dumps({"client_keys": ["not a public key"], "pool_node_major": 25}))
@@ -589,7 +675,7 @@ class Bundle(Case):
         self.assertNotRegex(bundle.PASTE_CHECK.replace(">/dev/null", "").replace("2>&1", ""), r">|\b(sudo|rm|mv|tee|defaults|launchctl|curl)\b")
 
     def test_lines_survive_a_paste(self):
-        for line in (bundle.PASTE_CHECK, bundle.PASTE_TAILSCALE, bundle.paste_setup("0" * 64, "x" * 90, bundle.flags("40g", True)), bundle.UNDO):
+        for line in (bundle.PASTE_CHECK, bundle.PASTE_TAILSCALE, bundle.paste_setup("0" * 64, "x" * 90, bundle.flags("40g", True, "some-fleet-name", "medium")), bundle.UNDO):
             self.assertRegex(line, r"^[ -~]+$")            # one line of plain characters
             self.assertNotRegex(line, r"[!#`]")            # history, a comment, an old-style command
             self.assertLess(len(line), 1024)

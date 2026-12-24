@@ -12,6 +12,7 @@ set -eu
 CAP=${1:?usage: sudo sh rd-disk-cap-mac.sh <CAP e.g. 40g> [--docker] [--reporter NAME]}; shift
 DOCKER=""; RNAME=""
 while [ $# -gt 0 ]; do case $1 in --docker) DOCKER=1; shift ;; --reporter) RNAME=${2:?}; shift 2 ;; *) echo "unknown: $1"; exit 2 ;; esac; done
+case $RNAME in *[!a-z0-9-]*) echo "bad --reporter name"; exit 2 ;; esac
 OWNER=${SUDO_USER:-}
 [ "$(id -u)" = 0 ] && [ -n "$OWNER" ] || { echo "run with sudo from your own account"; exit 1; }
 RD=/Users/rd; RR=$RD/rr; HERE=$(cd "$(dirname "$0")/.." && pwd)   # the bundle root (share/ is in it)
@@ -85,15 +86,20 @@ mount | grep -q " on $RR (apfs" || { say "the capped volume is not mounted at $R
 
 # the dashboard reporter, as rd (only rd can read its ~/rr): a LaunchDaemon with UserName rd; its key is minted
 # here and never printed (the owner pipes it into the dashboard's secret store over ssh)
-if [ -n "$RNAME" ] && [ -f "$HERE/reporter/rd-reporter.mjs" ]; then
+if [ -n "$RNAME" ]; then
+  [ -f "$HERE/reporter/rd-reporter.mjs" ] || { say "reporter/rd-reporter.mjs is not in this bundle"; exit 1; }
   as_rd mkdir -p "$RD/.local/share/rdocker/reporter" "$RD/.config/rdocker"
   as_rd /bin/sh -c 'cat > "$HOME/.local/share/rdocker/reporter/rd-reporter.mjs"' < "$HERE/reporter/rd-reporter.mjs"
-  as_rd /usr/bin/python3 -I -c "import json,os,secrets
-p=os.path.expanduser('~rd/.config/rdocker/reporter.json'); old={}
-try: old=json.load(open(p))
-except Exception: pass
-c={'name':'$RNAME','url':'wss://spine-fleet.zomid777.workers.dev/ingest','key':old.get('key') or secrets.token_hex(32),'role':'worker','rrRoot':'/Users/rd/rr'}
-t=p+'.tmp'; fd=os.open(t,os.O_WRONLY|os.O_CREAT|os.O_TRUNC,0o600); os.write(fd,json.dumps(c,indent=1).encode()); os.close(fd); os.replace(t,p)"
+  # perl, not python: a new Mac has no python until Apple's command line tools are installed
+  # shellcheck disable=SC2016  # Perl, expanded by perl
+  as_rd /usr/bin/perl -MJSON::PP -e 'use strict; use Fcntl; my $p = "$ENV{HOME}/.config/rdocker/reporter.json";
+    my $old = eval { local $/; open my $f, "<", $p or die; decode_json(<$f>) } || {};
+    my $key = $old->{key} || do { open my $r, "<:raw", "/dev/urandom" or die; read($r, my $b, 32) == 32 or die; unpack "H*", $b };
+    unlink "$p.tmp"; sysopen(my $o, "$p.tmp", O_WRONLY | O_CREAT | O_EXCL, 0600) or die "reporter.json: $!\n";
+    print $o encode_json({ name => $ARGV[0], url => "wss://spine-fleet.zomid777.workers.dev/ingest", key => $key,
+      role => "worker", rrRoot => "$ENV{HOME}/rr" });
+    close $o or die; rename "$p.tmp", $p or die' "$RNAME"
+  install -o root -g wheel -m 755 "$HERE/share/rd-reporter-start.sh" /usr/local/libexec/rd-reporter-start
   PL=/Library/LaunchDaemons/com.rdocker.reporter-rd.plist
   LOG=$RR/log/rd-reporter.log; [ ! -f "$LOCK" ] || LOG=/dev/null   # launchd must not follow a job's link
   cat > "$PL.in" <<PLIST
@@ -102,9 +108,9 @@ t=p+'.tmp'; fd=os.open(t,os.O_WRONLY|os.O_CREAT|os.O_TRUNC,0o600); os.write(fd,j
 <plist version="1.0"><dict>
   <key>Label</key><string>com.rdocker.reporter-rd</string>
   <key>UserName</key><string>rd</string>
-  <key>ProgramArguments</key><array>__LOCK__<string>/opt/homebrew/bin/node</string><string>$RD/.local/share/rdocker/reporter/rd-reporter.mjs</string></array>
+  <key>ProgramArguments</key><array>__LOCK__<string>/bin/sh</string><string>/usr/local/libexec/rd-reporter-start</string></array>
   <key>EnvironmentVariables</key><dict><key>HOME</key><string>$RD</string></dict>
-  <key>RunAtLoad</key><true/><key>KeepAlive</key><true/>
+  <key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ThrottleInterval</key><integer>60</integer>
   <key>ProcessType</key><string>Background</string><key>LowPriorityIO</key><true/><key>Nice</key><integer>10</integer>
   <key>StandardOutPath</key><string>$LOG</string><key>StandardErrorPath</key><string>$LOG</string>
 </dict></plist>
@@ -113,7 +119,8 @@ PLIST
   chown root:wheel "$PL"; chmod 644 "$PL"
   launchctl bootout system/com.rdocker.reporter-rd 2>/dev/null || true
   pkill -u rd -f rd-reporter.mjs 2>/dev/null || true   # a hand-started one: never two for one name
-  launchctl bootstrap system "$PL" && say "dashboard reporter running (as rd)"
+  if launchctl bootstrap system "$PL"; then say "dashboard reporter loaded as $RNAME (as rd; it waits for node when there is none)"
+  else say "WARNING: the dashboard reporter did not load; re-run this setup"; fi
 fi
 
 if [ "$LIVE" = 0 ]; then say "RD-DISK-CAP-OK cap=$CAP"; exit 0; fi

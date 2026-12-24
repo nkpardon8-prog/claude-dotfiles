@@ -480,7 +480,7 @@ class Setup(unittest.TestCase):
     def test_parses_its_arguments_and_the_bundles_fleet(self):
         r = self.run_setup("--docker", "--port", "2222", RD_SETUP_PARSE_ONLY="1")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertRegex(r.stdout, r"^user=rd owner=\S* port=2222 ip= docker=1 swiftbar=1 brew=1 cap= confine=0 node_major=25 keys=2\n$")
+        self.assertRegex(r.stdout, r"^user=rd owner=\S* port=2222 ip= docker=1 swiftbar=1 brew=1 cap= confine=0 reporter= share= node_major=25 keys=2\n$")
         self.assertEqual(self.run_setup("--bogus", RD_SETUP_PARSE_ONLY="1").returncode, 1)
         self.assertEqual(self.run_setup("--user", "Bad User", RD_SETUP_PARSE_ONLY="1").returncode, 1)
         if os.getuid() != 0:

@@ -1,11 +1,12 @@
 #!/usr/bin/python3
 """mac-bundle.py - make the bundle that turns a new Mac into a pool worker, and print the lines to paste there.
 
-  mac-bundle.py [--serve MINUTES] [--out FILE] [--cap 40g] [--ip <this Mac's Tailscale IPv4>] [--port 8931]
+  mac-bundle.py [--serve MINUTES] [--out FILE] [--cap 40g] [--reporter FLEET-NAME] [--share LEVEL] [--ip <this Mac's Tailscale IPv4>] [--port 8931]
 
 The bundle is share/ + server/ files setup-mac-worker.sh needs, plus a fleet.json cut down to the public client
 keys (without their comments) and the pool's node major: no machine list, no addresses, no secrets (checked
 before anything is written). The same files always give the same bytes, so the same sha256.
+--reporter adds the dashboard reporter to the bundle and the line; --share opens the Mac to jobs as the last step.
 --serve hands out that one file, on this Mac's Tailscale address only, for MINUTES, then stops.
 --out writes it, for AirDrop: the fallback lines read it from the new Mac's Downloads folder.
 """
@@ -30,6 +31,7 @@ share/uninstall-mac-worker.sh share/install-worker-mac.sh share/install-doctor-m
 share/rd-worker-mac.sh share/rd-power-mac.sh share/rd-runs-public.py share/rdocker-share.sh share/rdocker-share.1m.sh
 share/rd-service-plist.sh share/com.rdocker.worker.plist share/com.rdocker.doctor.plist share/com.rdocker.power.plist
 share/com.rdocker.runs-public.plist server/rd-doctor.sh server/rd-tune.sh""".split()
+REPORTER_FILES = ["reporter/rd-reporter.mjs", "share/rd-reporter-start.sh"]
 PUBLIC_KEY = re.compile(r"(ssh-(?:ed25519|rsa) [A-Za-z0-9+/]+={0,2})(?: .*)?")
 SECRET = re.compile(rb"PRIVATE KEY|tskey-[a-z]|gh[pousr]_[A-Za-z0-9]{20}|sk-[A-Za-z0-9_-]{20}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{20}"
                     rb"|[A-Za-z0-9._%+-]+@(?:gmail|icloud|me|outlook|hotmail|yahoo)\.com")
@@ -64,10 +66,10 @@ def reduced_fleet(text):
     return json.dumps({"client_keys": [k.group(1) for k in keys], "pool_node_major": fleet["pool_node_major"]}, indent=1).encode() + b"\n"
 
 
-def contents(root=ROOT):
+def contents(root=ROOT, reporter=None):
     """-> {path in the bundle: bytes}"""
     out = {}
-    for rel in FILES:
+    for rel in FILES + (REPORTER_FILES if reporter else []):
         with open(os.path.join(root, rel), "rb") as f:
             out[rel] = f.read()
     with open(os.path.join(root, "fleet.json"), encoding="utf-8") as f:
@@ -96,8 +98,9 @@ def paste_setup(sha, fetch, flags):
             " && sudo sh \"$d/%s/share/setup-mac-worker.sh\" %s ) %s" % (fetch, sha, TOP, flags, STOPPED))
 
 
-def flags(cap, personal_files):
-    return "--no-brew --no-swiftbar --disk-cap %s%s" % (cap, " --confine" if personal_files else "")
+def flags(cap, personal_files, reporter=None, share=None):
+    return " ".join(["--no-brew --no-swiftbar --disk-cap", cap] + (["--confine"] if personal_files else [])
+                    + (["--reporter", reporter] if reporter else []) + (["--share", share] if share else []))
 
 
 def tailscale_ip():
@@ -135,12 +138,16 @@ def main(argv=None):
     ap.add_argument("--serve", type=float, metavar="MINUTES")
     ap.add_argument("--out")
     ap.add_argument("--cap", default="40g")
+    ap.add_argument("--reporter", metavar="FLEET-NAME")
+    ap.add_argument("--share", choices=("low", "medium", "high"))
     ap.add_argument("--ip")
     ap.add_argument("--port", type=int, default=8931)
     ns = ap.parse_args(argv)
     if not re.fullmatch(r"[1-9]\d*g", ns.cap):
         ap.error("--cap must look like 40g")
-    files = contents()
+    if ns.reporter and not re.fullmatch(r"[a-z0-9-]+", ns.reporter):
+        ap.error("--reporter must be a fleet name like minim4")
+    files = contents(reporter=ns.reporter)
     data = pack(files)
     sha = hashlib.sha256(data).hexdigest()
     ip = ns.ip or tailscale_ip()
@@ -156,8 +163,8 @@ def main(argv=None):
     print("\nCHECK, on any Mac (read-only; send back what it prints):\n" + PASTE_CHECK)
     print("\nPASTE A, on either Mac (Tailscale; then sign in by hand):\n" + PASTE_TAILSCALE)
     for who, personal in (("a Mac with nobody's personal files at stake", False), ("a Mac with someone's personal files", True)):
-        print("\nPASTE B, %s:\n%s" % (who, paste_setup(sha, web, flags(ns.cap, personal))))
-        print("  the same after an AirDrop of the --out file:\n%s" % paste_setup(sha, airdrop, flags(ns.cap, personal)))
+        print("\nPASTE B, %s:\n%s" % (who, paste_setup(sha, web, flags(ns.cap, personal, ns.reporter, ns.share))))
+        print("  the same after an AirDrop of the --out file:\n%s" % paste_setup(sha, airdrop, flags(ns.cap, personal, ns.reporter, ns.share)))
     print("\nUNDO, look first:\n%s --dry-run\nUNDO:\n%s" % (UNDO, UNDO))
     if srv:
         print("\nServing http://%s:%d/%s for %g minutes" % (ip, ns.port, NAME, ns.serve), flush=True)
