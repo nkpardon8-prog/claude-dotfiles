@@ -490,9 +490,9 @@ that one worker, even while others sit idle.
   regular files only, bounded (a planted FIFO is just unreadable). A further run **queues on
   the worker the scheduler picked** (the earliest predicted finish, below) and says so: `rrun: queued on
   hp: about 2 min (2 ahead); 4 of 4 slots busy; held longest by <repo> (<owner>) for 120s; waits here up
-  to 30 min, moving if another worker becomes clearly faster`, then a short `rrun: still queued on
+  to 60 min, moving if another worker becomes clearly faster`, then a short `rrun: still queued on
   hp: about 1 min (next in line); waited 1 min` every `rr_status_every_s` (60 s). **No bounce
-  (2026-11-13):** the job waits there for all of `rr_wait_min` (30) → exit 73; before, a runner answered
+  (2026-11-13):** the job waits there for all of `rr_wait_min` (60; 30 until 2026-12-24, when a full pool's line was just over 30 min and half the jobs quit right before their turn) → exit 73; before, a runner answered
   busy after 120 s and the job hopped to another worker (68 bounces a day, 15,025 s, one DB test 367 s
   between hp and the laptop). While it waits, rrun re-plans `rr_move_first_s` (3 s) after the runner's
   first WAIT, then every `rr_move_poll_s` (15 s; four times less often with 3 or more runs ahead of it, because the checks
@@ -838,7 +838,7 @@ fleet.json) is used once it answers.
     waiting on its push machine looks elsewhere only after 5 min there (a drained one refuses it at once).
     `RRUN_NOT` / `--host` still win: a pin that excludes a push machine removes it from the push too.
   - **Limits.** A runner is the one its client sent, so a Mac that has not pulled this yet (and jobs already
-    waiting at the pull) neither yields nor gets priority. The 30 min slot wait (73) still applies.
+    waiting at the pull) neither yields nor gets priority. The 60 min slot wait (73) still applies.
 - **Optional workers.** `"optional": true` in fleet.json (`nickmbp`: often away from home, a nice
   addition) = while it is down, and another worker could take the job (free or busy with a predicted finish), it is left out of
   the job's order entirely (no connect attempt, no note); `rrun --where` adds `optional: not tried`,

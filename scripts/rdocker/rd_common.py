@@ -135,7 +135,8 @@ DEFAULTS = {
     "rr_knee_gain": 0.10,              #   base = the last job count still adding this much throughput
     "rr_reconnect_wait_min": 10,       # mini unreachable before the command started: wait this long
                                        # for it to come back before running on the laptop instead
-    "rr_wait_min": 30,                 # give up waiting for a free mini slot after this
+    "rr_wait_min": 60,                 # give up waiting for a free slot after this (giving up loses the place
+                                       # in line, so keep it well above the usual wait of a full pool)
     "rr_hb_timeout": 60,               # mini kills the run after this many s without a laptop heartbeat
                                        # (before the command starts; once it runs, rr_detach_grace_s)
     "rr_detach_grace_s": 2700,         # a started command survives this long without its client (link
