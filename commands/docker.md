@@ -710,7 +710,9 @@ that one worker, even while others sit idle.
 
 ### Browser tests (Playwright)
 
-- Chromium runs directly on hp. WebKit does not start on hp, trialvm, dell1, dell2 or win1: its system libraries (gtk4,
+- Chromium starts directly on hp and mini-a. trialvm, dell1, dell2 and win1 lack its system libraries (every test fails at
+  launch, "error while loading shared libraries"): run browser jobs with `RRUN_NOT=trialvm,dell1,dell2,win1`.
+- WebKit does not start on hp, trialvm, dell1, dell2 or win1: its system libraries (gtk4,
   gstreamer extras, avif...) were never installed there ("Host system is missing dependencies").
 - Run WebKit in the official image on hp, from the package dir (tag = the Playwright version in package.json):
   `rrun --host hp bash -c 'R="$(cd .. && pwd)"; docker run --rm --ipc=host --label rdocker.ttl=1h --user "$(id -u):$(id -g)"

@@ -570,9 +570,10 @@ main() {
 case "${1:-}" in
   --source) ;;
   bench) bench ;;
-  prune)   # low priority: nice 19 plus background I/O (macOS taskpolicy -b, Linux ionice -c3)
+  prune)   # low priority: nice 19 plus background I/O (macOS taskpolicy -b, Linux ionice -c3); a Mac that is low
+    #        on space keeps normal I/O: throttled deletes lose the race against the jobs filling its small volume
     set -- /bin/bash "$SELF" __prune
-    if command -v taskpolicy >/dev/null 2>&1; then set -- taskpolicy -b "$@"
+    if command -v taskpolicy >/dev/null 2>&1; then disk_low "$(rr_root)" || set -- taskpolicy -b "$@"
     elif command -v ionice >/dev/null 2>&1; then set -- ionice -c3 "$@"; fi
     locked "$(rr_root)/state/prune.lock" nice -n 19 "$@" ;;
   prune-loop)   # detaches itself (own session, no terminal) once it holds the lock; prints its pid

@@ -164,7 +164,7 @@ LaunchDaemon, RunAtLoad + KeepAlive, a 15 s loop):
   `interrupted`, not a pool failure).
 - **~/rr prune (disk):** at start and every 10 min (`RD_PRUNE_EVERY_S`) it runs `rd-tune prune` as `rd`
   in the background: the Linux workers' own prune (`server/rd-tune.sh`, installed as
-  `/usr/local/libexec/rd-tune`), single instance (`~/rr/state/prune.lock`), at nice 19 + `taskpolicy -b`.
+  `/usr/local/libexec/rd-tune`), single instance (`~/rr/state/prune.lock`), at nice 19 + `taskpolicy -b` (normal I/O while `~/rr` is low on space).
   Mirrors (`~/rr/w`, `~/rr/w2`) and store entries (`~/rr/deps`) unused 2 days go every 30 min, ready
   copies of entries (`~/rr/deps/.ready-*`, and the `.junk-*` beside them) after 1 hour and first of all under pressure; below
   **25 % free** on the `~/rr` volume (an 80 GB APFS quota on the Air) the least recently used go, one at a

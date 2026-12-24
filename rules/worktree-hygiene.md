@@ -23,6 +23,13 @@ notes, then remove your own worktree in that same turn (`git worktree remove`; t
   untracked files (`tmp/`, `CLAUDE.local*`, plans) first; `/worktree-cleanup` does this.
 - Never delete branches, chat history, or another chat's worktree.
 
+## Park what you want to keep but are not using
+`bash ~/.claude-dotfiles/scripts/worktree-park.sh park <worktree>` empties a worktree in place (about 200 MB plus
+`node_modules`, 3 seconds). The folder, branch, notes, `.env` files, uncommitted work and chats stay. A chat opened or
+resumed there brings the files back by itself; a window already running, or a plain shell, runs `... unpark <worktree>`.
+A worktree with a `PARKED.md` in it is parked, not broken: unpark it before you read or build there. It needs no
+external drive. Park only your own.
+
 ## Never touch
 - A worktree with a running process, preview server, or open window inside it.
 - A folder other worktrees clone packages from, a prod/release lane, or anything containing a `KEEP`

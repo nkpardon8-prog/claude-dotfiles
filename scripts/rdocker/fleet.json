@@ -105,8 +105,8 @@
         "worker"
       ],
       "speed": 4.0,
-      "max_slots": 7,
-      "heavy_slots": 4,
+      "max_slots": 4,
+      "heavy_slots": 2,
       "mem_gb": 32,
       "enabled": true,
       "optional": true,
@@ -117,6 +117,42 @@
         "heavy",
         "build"
       ]
+    },
+    {
+      "name": "airm2",
+      "alias": "rd-airm2",
+      "ip": "100.108.51.97",
+      "port": 2222,
+      "user": "rd",
+      "os": "mac",
+      "roles": [
+        "worker"
+      ],
+      "speed": 2.8,
+      "max_slots": 3,
+      "heavy_slots": 0,
+      "mem_gb": 8,
+      "enabled": true,
+      "optional": true,
+      "classes": ["light", "normal"]
+    },
+    {
+      "name": "minim4",
+      "alias": "rd-minim4",
+      "ip": "100.124.157.5",
+      "port": 2222,
+      "user": "rd",
+      "os": "mac",
+      "roles": [
+        "worker"
+      ],
+      "speed": 3.6,
+      "max_slots": 4,
+      "heavy_slots": 0,
+      "mem_gb": 16,
+      "enabled": true,
+      "optional": true,
+      "classes": ["light", "normal"]
     },
     {
       "name": "mini-a",
