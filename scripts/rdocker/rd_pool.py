@@ -150,7 +150,7 @@ _BIG_CHECK_RE = re.compile(r"(^|[\s/;&|(\"'])(check:(tenant-context-coverage|enq
                            r"|gen:demo-endpoints"
                            r"|(check-tenant-context-coverage|check-enqueue-trace|check-trusted-infra-callers"
                            r"|run-db-all|route-matrix-extract|gen-demo-endpoints)\.mjs)"
-                           r"(?!:self-test|\s+(--\s+)?--self-test)($|[\s;&|)\"'])")
+                           r"(?!:self-test|\s+(--\s+)?--self-test)($|[\s;&|)>\"'])")
 _RUN_SCRIPT_RE = re.compile(r"(?:^|[\s/;&|(\"'])(?:npm|pnpm|yarn|bun)((?:\s+-\S+(?:\s+(?!-|run)[\w./-]+)?)*)"
                             r"\s+(?:run|run-script)(?:\s+-\S+)*\s+([\w:.-]+)")
 _CD_RE = re.compile(r"(?:^|[\s;&|(\"'])cd\s+([\w./-]+)")
@@ -206,8 +206,8 @@ def classify(argv, outputs=None, cwd=None, pg=None):
 
 
 def script_big_heap(s, cwd):
-    """Does a package.json script this command runs ask for a 4-digit-MB heap? The flag is then not in
-    the command itself. Looked up in cwd's package and in every directory the command names (cd / --prefix)."""
+    """Does a package.json script this command runs ask for a 4-digit-MB heap, or run a big check? Neither
+    shows in the command itself. Looked up in cwd's package and in every directory the command names (cd / --prefix)."""
     if cwd is None:
         return False
     names = [n for _, n in _RUN_SCRIPT_RE.findall(s) if not n.endswith(":self-test")]
@@ -218,7 +218,8 @@ def script_big_heap(s, cwd):
         try:
             with open(os.path.join(pkg, "package.json")) as f:
                 scripts = json.load(f).get("scripts") or {}
-            if any(_BIGHEAP_RE.search(str(scripts.get(n, ""))) for n in names):
+            bodies = [str(scripts.get(n, "")) for n in names]
+            if any(_BIGHEAP_RE.search(b) or _BIG_CHECK_RE.search(b) for b in bodies):
                 return True
         except (OSError, ValueError, AttributeError):
             continue

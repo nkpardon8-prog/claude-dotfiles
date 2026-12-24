@@ -95,7 +95,7 @@ class Classify(unittest.TestCase):
     def test_big_checks_plan_their_measured_memory_and_never_run_on_an_agents_mac(self):
         for cmd in ("npm run check:tenant-context-coverage",
                     "npm run -s check:treatment-spine && npm run -s check:tenant-context-coverage",
-                    "npm run check:trusted-infra-callers; echo $?",
+                    "npm run check:trusted-infra-callers; echo $?", "node scripts/check-enqueue-trace.mjs>out.log",
                     "node scripts/check-tenant-context-coverage.mjs",
                     "node server/scripts/route-matrix-extract.mjs", "npm run check:db-all"):
             with self.subTest(cmd=cmd):
@@ -109,7 +109,9 @@ class Classify(unittest.TestCase):
 
     def test_a_heap_flag_inside_a_package_script_counts(self):
         d = os.path.join(rdmods.TEST_HOME, "bigheap")
-        for sub, scripts in (("", {"check:x": "node --max-old-space-size=4096 x.mjs", "check:y": "node y.mjs"}),
+        for sub, scripts in (("", {"check:x": "node --max-old-space-size=4096 x.mjs", "check:y": "node y.mjs",
+                                   "check:x:self-test": "node --max-old-space-size=4096 x.mjs --self-test",
+                                   "demo:all": "node a.mjs && node scripts/gen-demo-endpoints.mjs --check && vite"}),
                              ("server", {"check:z": "NODE_OPTIONS=--max-old-space-size=8192 node z.mjs"})):
             os.makedirs(os.path.join(d, sub), exist_ok=True)
             with open(os.path.join(d, sub, "package.json"), "w") as f:
@@ -118,10 +120,12 @@ class Classify(unittest.TestCase):
                            (["bash", "-c", "npm run check:y && npm run check:x"], 5),
                            (["bash", "-c", "cd server && npm run check:z"], 5),
                            (["npm", "--prefix", "server", "run", "check:z"], 5),
+                           (["npm", "run", "check:x:self-test"], 1),
                            (["npm", "run", "check:missing"], 1)):
             with self.subTest(argv=argv):
                 j = rd_pool.classify(argv, cwd=d)
                 self.assertEqual((j["need_gb"], j["local_ok"]), (need, need == 1))
+        self.assertEqual(rd_pool.classify(["npm", "run", "demo:all"], cwd=d)["need_gb"], 5)  # a big check inside it
         self.assertTrue(rd_pool.classify(["npm", "run", "check:x"])["local_ok"])           # no cwd: argv only
 
     def test_db_job_that_typechecks_needs_8gb_and_skips_small_workers(self):

@@ -833,10 +833,10 @@ fleet.json) is used once it answers.
   Since 2026-11-24 a guard tier (`run-guard-tier.mjs`) is a **heavy** job, not db: dentall verified its
   needs-install members use no database, Docker or outside network, so a worker without Docker may take it.
   It still plans 8 GB; chained with a DB command it stays db.
-  **Big checks** plan at least **5 GB** in whatever class their name gives them, and never run on an agent's
-  Mac: `check:tenant-context-coverage`, `check:enqueue-trace`, `check:trusted-infra-callers`, `check:db-all`,
+  **Big checks** plan at least **5 GB** in whatever class their name gives them, and never fall back to an agent's
+  Mac (a Codex agent's job still may: its jobs never wait for the pool): `check:tenant-context-coverage`, `check:enqueue-trace`, `check:trusted-infra-callers`, `check:db-all`,
   `route-matrix-extract.mjs`, `gen-demo-endpoints.mjs` (measured 4-5 GB each on every worker), and any
-  package.json script whose body sets `--max-old-space-size` to 1000 or more. Their `:self-test` runs are small
+  package.json script whose body runs one of these or sets `--max-old-space-size` to 1000 or more. Their `:self-test` runs are small
   and keep the class default. As "light 1 GB" jobs they fell back to a 16 GB Mac and filled it.
 - **Eligibility first, and hard (2026-11-11).** Optional fleet.json fields per worker: `classes` (the
   job classes it takes: `light` / `normal` / `heavy` / `db` / `build`), `max_cost_s` (the longest
