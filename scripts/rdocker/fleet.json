@@ -119,6 +119,24 @@
       ]
     },
     {
+      "name": "airm2",
+      "alias": "rd-airm2",
+      "ip": "100.108.51.97",
+      "port": 2222,
+      "user": "rd",
+      "os": "mac",
+      "roles": [
+        "worker"
+      ],
+      "speed": 2.8,
+      "max_slots": 2,
+      "heavy_slots": 0,
+      "mem_gb": 8,
+      "enabled": true,
+      "optional": true,
+      "classes": ["light", "normal"]
+    },
+    {
       "name": "mini-a",
       "alias": "rd-mini-a",
       "ip": "100.78.43.6",
