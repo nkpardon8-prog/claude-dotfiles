@@ -115,6 +115,21 @@ as this Mac. Files: `scripts/rdocker/server/windows/`.
 Windows keeps at least 5 GB of memory, so a 16 GB PC takes `light`, `normal` and `db` jobs, not `heavy`. The PC must
 stay on; after a power cut assume someone has to sign in to Windows before Linux starts.
 
+### A Mac that has none of our files: `share/mac-bundle.py`
+`/usr/bin/python3 scripts/rdocker/share/mac-bundle.py --serve 60` (on an agent Mac) builds the setup bundle, prints
+the lines to paste into Terminal on the new Mac, and hands the bundle out on this Mac's Tailscale address only, for
+60 minutes (`--out FILE` writes it for AirDrop instead). The lines, in order:
+- CHECK: read-only facts, no password, no names.
+- A: Tailscale from its own site, signature checked; the owner then signs in by hand. Also opens Apple's
+  command line tools installer when they are missing (jobs need git).
+- B: fetch, sha256 check, `setup-mac-worker.sh` with sudo. It refuses before any change when the Mac is unsuitable
+  (`mac-check.sh precheck`), ends with DONE and the facts, and leaves sharing OFF. Use the `--confine` line on a Mac
+  that holds someone's personal files.
+- UNDO: `sudo sh /usr/local/libexec/rdocker-uninstall` (`--dry-run` first).
+
+Then add the Mac to fleet.json, give `rd` node if there is none (mise in `~rd/.local/bin`), check a job, and have
+the owner open it with `rdocker-share low`. Details: `scripts/rdocker/share/README.md`.
+
 ### Giving a box back: `rdocker remove-server <name> --admin-user <login>`
 The exact reverse of add-server (for a friend who lent us a Linux server). Preview with `--dry-run` (prints
 the commands, changes nothing). It copies `server/` to the box, runs `server/unprovision-linux.sh` there as

@@ -5,7 +5,8 @@
 #   sudo sh share/rd-disk-cap-mac.sh <CAP e.g. 40g> [--docker] [--reporter <fleet name>]
 #   --docker    re-run setup-mac-worker.sh --docker afterwards (Colima for db jobs; its VM lives under the cap)
 #   --reporter  run the dashboard reporter as rd under that name (key minted here, never printed)
-# Pauses the share while it moves ~/rr (running jobs finish first, at most 15 min), then restores the level.
+# Pauses the share while it moves ~/rr (running jobs finish first, at most 15 min), then restores the level (off
+# stays off). setup-mac-worker.sh --disk-cap runs it on a new Mac before the daemons exist: nothing to pause then.
 # Safe to re-run: an existing rdocker-rr volume mounted at /Users/rd/rr is kept. Run from the unpacked bundle.
 set -eu
 CAP=${1:?usage: sudo sh rd-disk-cap-mac.sh <CAP e.g. 40g> [--docker] [--reporter NAME]}; shift
@@ -16,18 +17,25 @@ OWNER=${SUDO_USER:-}
 RD=/Users/rd; RR=$RD/rr; HERE=$(cd "$(dirname "$0")/.." && pwd)   # the bundle root (share/ is in it)
 say() { echo "rd-disk-cap: $*"; }
 was=$(cat /Users/Shared/rdocker/share 2>/dev/null || echo off)
+LIVE=0; if [ -f /Library/LaunchDaemons/com.rdocker.worker.plist ]; then LIVE=1; fi
 
 if mount | grep -q " on $RR (apfs"; then
   say "$RR is already its own volume: $(df -h "$RR" | tail -1)"
 else
+  if [ "$LIVE" = 1 ]; then
   say "pausing the pool here (share off) and waiting for running jobs to finish (at most 15 min)"
   sudo -u "$OWNER" /usr/local/bin/rdocker-share off >/dev/null
   i=0; while pgrep -u rd -f rrun-runner >/dev/null 2>&1; do i=$((i+1)); [ $i -gt 180 ] && { say "jobs still running after 15 min; stopping them"; sudo -u "$OWNER" /usr/local/bin/rdocker-share stop >/dev/null; sleep 20; break; }; sleep 5; done
   launchctl bootout system/com.rdocker.worker 2>/dev/null || true
+  fi
+  [ -e "$RR" ] || sudo -u rd mkdir -m 755 "$RR"
   CONT=$(diskutil info -plist / | plutil -extract APFSContainerReference raw -)
-  diskutil info rdocker-rr >/dev/null 2>&1 || diskutil apfs addVolume "$CONT" APFS rdocker-rr -quota "$CAP" -nomount
+  if ! diskutil info rdocker-rr >/dev/null 2>&1; then
+    diskutil apfs addVolume "$CONT" APFS rdocker-rr -quota "$CAP" -nomount
+    install -d -o root -g wheel -m 755 /etc/rdocker   # what rdocker-uninstall may delete
+    echo "volume $(diskutil info -plist rdocker-rr | plutil -extract VolumeUUID raw -)" >> /etc/rdocker/created
+  fi
   DEV=$(diskutil info -plist rdocker-rr | plutil -extract DeviceIdentifier raw -)
-  UUID=$(diskutil info -plist rdocker-rr | plutil -extract VolumeUUID raw -)
   mkdir -p "$RD/rr.new"
   diskutil mount -mountPoint "$RD/rr.new" "$DEV"
   diskutil enableOwnership "$RD/rr.new"
@@ -101,8 +109,9 @@ PLIST
   launchctl bootstrap system "$PL" && say "dashboard reporter running (as rd)"
 fi
 
+if [ "$LIVE" = 0 ]; then say "RD-DISK-CAP-OK cap=$CAP"; exit 0; fi
 if [ -n "$DOCKER" ]; then say "turning on Docker for pool jobs"; sh "$HERE/share/setup-mac-worker.sh" --docker
 else launchctl bootstrap system /Library/LaunchDaemons/com.rdocker.worker.plist 2>/dev/null || launchctl kickstart -k system/com.rdocker.worker; fi
-case $was in off|'') sudo -u "$OWNER" /usr/local/bin/rdocker-share high ;; *) printf '%s\n' "$was" > /Users/Shared/rdocker/share.tmp && chown "$OWNER" /Users/Shared/rdocker/share.tmp && chmod 644 /Users/Shared/rdocker/share.tmp && mv -f /Users/Shared/rdocker/share.tmp /Users/Shared/rdocker/share ;; esac
+case $was in off|'') ;; *) printf '%s\n' "$was" > /Users/Shared/rdocker/share.tmp && chown "$OWNER" /Users/Shared/rdocker/share.tmp && chmod 644 /Users/Shared/rdocker/share.tmp && mv -f /Users/Shared/rdocker/share.tmp /Users/Shared/rdocker/share ;; esac
 say "sharing restored: $(cat /Users/Shared/rdocker/share). RD-DISK-CAP-OK cap=$CAP"
 

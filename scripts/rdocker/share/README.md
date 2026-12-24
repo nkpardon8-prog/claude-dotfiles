@@ -46,8 +46,9 @@ busy Mac gets fewer jobs) and the doctor's health pause (below), which reopens b
 `sudo sh share/rd-disk-cap-mac.sh <CAP e.g. 40g> [--docker] [--reporter <fleet name>]` puts everything the
 pool keeps on a Mac (`/Users/rd/rr`: checkouts, package caches, logs, and the Colima VM + npm cache via
 symlinks) on its own APFS volume `rdocker-rr` with a hard quota, mounted at `/Users/rd/rr` at every boot
-(`/etc/fstab`). The pool can never use more than CAP of the SSD (Linux workers: rd-rrfs's fixed-size image).
-It pauses the share while it moves the files (running jobs finish first) and restores the level. The Colima
+(LaunchDaemon `com.rdocker.rrmount`). The pool can never use more than CAP of the SSD (Linux workers: rd-rrfs's fixed-size image).
+It pauses the share while it moves the files (running jobs finish first) and restores the level (off
+stays off). On a new Mac `setup-mac-worker.sh --disk-cap 40g` does it before the daemons start. The Colima
 VM disk is 20 GB (rr_runner.pl `$VM_DISK_GB`). A worker whose disk is under 5 % free drains itself
 (rd-doctor), so a full Mac is routed around, never a blocker.
 
@@ -100,7 +101,23 @@ main config does not read that folder), so `rd` can only ever log in through its
 node; fleet.json `pool_node_major`, a mismatch is reported, never upgraded for you), with `--docker` colima +
 docker via brew, SwiftBar (brew cask when missing) with the plugin in its plugin folder, and finally
 `install-worker-mac.sh` (below). It ends with `LISTEN-OK <ip>:2222 only` and a status summary. It never
-changes system settings (sleep, firewall, Remote Login).
+changes system settings (sleep, firewall, Remote Login) itself; while sharing is ON the worker daemon keeps the Mac
+awake (below). `--no-brew` / `--no-swiftbar` install nothing in the owner's name. A Mac without our files:
+`share/mac-bundle.py` prints the lines to paste (`commands/dockersetup.md`).
+
+**Personal files (`--confine`, with `--disk-cap`).** File permissions do not keep `rd` out of a home folder: macOS
+often leaves its top level open to every account. With `--confine` every ssh command of `rd` starts through
+`/usr/local/libexec/rd-confined`, a macOS sandbox its jobs cannot leave: `/Users` (but `rd`'s own home and the share
+switch), `/Volumes` and Spotlight are closed, `launchctl` / `crontab` / `at` are refused. It starts nothing while the
+capped volume is not mounted or the Mac has under 15 GB free. Outside the cap: `/tmp`, macOS's per-user temp folder and
+the small rest of `rd`'s home. Setup tries the lock on the Mac itself and stops if anything opens. It stays on in later
+re-runs. It guards against ordinary jobs, not against someone attacking macOS's sandbox. Nobody's permissions change;
+`sh /usr/local/libexec/rd-mac-check readable`, run as `rd`, reports what they alone would leave open.
+
+**Taking the pool off a Mac:** `sudo sh /usr/local/libexec/rdocker-uninstall` (`--dry-run` prints it all first)
+removes the services, the `rd` user and home, the `rdocker-rr` volume and the pool's files, and gives the Mac its
+normal sleep back. User, volume and folders go only when setup recorded making them (`/etc/rdocker/created`), so on
+a Mac set up before that record it says what it left.
 
 Without `--docker` the Mac has no Docker for jobs: its fleet.json entry leaves out the `db` class (the Air).
 

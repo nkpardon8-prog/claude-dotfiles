@@ -1,8 +1,11 @@
 #!/bin/sh
 # setup-mac-worker.sh - THE way to make a Mac an rdocker pool worker, or to re-provision one (Nick's MacBook,
 # the Air). One command, as root (sudo), from the unpacked bundle (share/ next to server/rd-doctor.sh,
-# reporter/rd-reporter.mjs and fleet.json). Idempotent: safe to re-run; it changes only what differs.
+# reporter/rd-reporter.mjs and fleet.json; share/mac-bundle.py makes a bundle and the line to paste on a new
+# Mac). Idempotent: safe to re-run; it changes only what differs.
 #
+#   0. mac-check.sh precheck: refuses, before any change, a Mac it should not touch. Then the undo is installed
+#      (/usr/local/libexec/rdocker-uninstall), and /etc/rdocker/created records what this setup made for it
 #   1. /Users/Shared/rdocker (the owner's or root's, no group/world write; any other owner = refuse) and the
 #      share switch seeded `off` when there is none, FIRST: no file means everything on a Mac, so an install
 #      cut short after the sshd came up never leaves a worker nobody opted into. An existing setting is kept
@@ -21,15 +24,19 @@
 #      Mac has no Docker for jobs, so its fleet entry leaves out the db class.
 #   7. the menu bar: SwiftBar (brew cask, as the owner, when missing and brew exists; else says how), its
 #      plugin folder, rdocker-share.1m.sh in it, SwiftBar started in the owner's session
+#      --disk-cap <N>g: rd-disk-cap-mac.sh, the pool's files on their own APFS volume with a hard limit
 #   8. install-worker-mac.sh: rdocker-share, com.rdocker.worker, rd-doctor, the power sampler, the reporter
-#   9. checks: the sshd listens on <ip>:<port> only; status summary
+#   9. checks: the sshd listens on <ip>:<port> only; what rd can read of the people here; status summary, facts
+#
+# --confine: a Mac with someone's personal files. Every job runs in a sandbox that cannot open /Users (but rd's own
+# home) or /Volumes (rd-confined.sh); needs --disk-cap, not with --docker. It stays on in every later re-run.
 #
 #   setup-mac-worker.sh [--user rd] [--owner <login>] [--port 2222] [--ip <tailscale ip>] [--docker]
-#                       [--no-swiftbar]
+#                       [--no-swiftbar] [--no-brew] [--disk-cap <N>g] [--confine]
 # Never touches system settings (sleep, firewall, Remote Login) and never pushes or edits fleet.json.
 # Env (tests): RD_SETUP_PARSE_ONLY=1 (parse the arguments and the bundle, print them, stop).
 set -eu
-RD_USER=rd OWNER=${SUDO_USER:-} PORT=2222 IP="" DOCKER=0 SWIFTBAR=1
+RD_USER=rd OWNER=${SUDO_USER:-} PORT=2222 IP="" DOCKER=0 SWIFTBAR=1 USE_BREW=1 CAP="" CONFINE=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --user) RD_USER=${2:?}; shift 2 ;;
@@ -38,17 +45,28 @@ while [ $# -gt 0 ]; do
     --ip) IP=${2:?}; shift 2 ;;
     --docker) DOCKER=1; shift ;;
     --no-swiftbar) SWIFTBAR=0; shift ;;
+    --no-brew) USE_BREW=0; shift ;;
+    --disk-cap) CAP=${2:?}; shift 2 ;;
+    --confine) CONFINE=1; shift ;;
     *) echo "setup-mac-worker: unknown argument: $1" >&2; exit 1 ;;
   esac
 done
 SRC=$(cd "$(dirname "$0")" && pwd)
 FLEET="$SRC/../fleet.json"
-for f in install-worker-mac.sh rdocker-share.sh rdocker-share.1m.sh; do
+for f in install-worker-mac.sh rdocker-share.sh rdocker-share.1m.sh mac-check.sh rd-confined.sh rd-disk-cap-mac.sh uninstall-mac-worker.sh; do
   [ -f "$SRC/$f" ] || { echo "setup-mac-worker: $f missing next to this script"; exit 1; }
 done
 [ -f "$FLEET" ] || { echo "setup-mac-worker: fleet.json missing (expected at $FLEET)"; exit 1; }
 case $RD_USER in ''|*[!a-z0-9_-]*) echo "setup-mac-worker: bad --user"; exit 1 ;; esac
 case $PORT in ''|*[!0-9]*) echo "setup-mac-worker: bad --port"; exit 1 ;; esac
+case $CAP in '') ;; *[!0-9g]*|*g*g|g|0*|*[!g]) echo "setup-mac-worker: bad --disk-cap (like 40g)"; exit 1 ;; esac
+[ -z "$CAP" ] || [ "$RD_USER" = rd ] || { echo "setup-mac-worker: --disk-cap works for the user rd only"; exit 1; }
+CONF=/etc/ssh/rdocker/sshd_config
+if grep -q '^ForceCommand /usr/local/libexec/rd-confined$' "$CONF" 2>/dev/null; then CONFINE=1; fi
+if [ "$CONFINE" = 1 ] && [ "$DOCKER" = 1 ]; then echo "setup-mac-worker: --confine does not go with --docker"; exit 1; fi
+if [ "$CONFINE" = 1 ] && [ -z "$CAP" ] && ! /sbin/mount | grep -q " on /Users/$RD_USER/rr (apfs"; then
+  echo "setup-mac-worker: --confine needs --disk-cap"; exit 1
+fi
 # fleet.json: the client keys (one per line, each checked) and the pool's node major
 # shellcheck disable=SC2016  # Perl, expanded by perl
 KEYS=$(/usr/bin/perl -MJSON::PP -e 'local $/; open my $f, "<", shift or exit 1; my $d = decode_json(<$f>);
@@ -56,8 +74,8 @@ KEYS=$(/usr/bin/perl -MJSON::PP -e 'local $/; open my $f, "<", shift or exit 1; 
 NODE_MAJOR=$(/usr/bin/perl -MJSON::PP -e 'local $/; open my $f, "<", shift or exit 1; my $v = decode_json(<$f>)->{pool_node_major}; print $v // ""' "$FLEET")
 [ -n "$KEYS" ] || { echo "setup-mac-worker: fleet.json has no client_keys"; exit 1; }
 if [ "${RD_SETUP_PARSE_ONLY:-}" = 1 ]; then
-  printf 'user=%s owner=%s port=%s ip=%s docker=%s swiftbar=%s node_major=%s keys=%s\n' "$RD_USER" "$OWNER" "$PORT" \
-    "$IP" "$DOCKER" "$SWIFTBAR" "$NODE_MAJOR" "$(printf '%s\n' "$KEYS" | wc -l | tr -d ' ')"
+  printf 'user=%s owner=%s port=%s ip=%s docker=%s swiftbar=%s brew=%s cap=%s confine=%s node_major=%s keys=%s\n' "$RD_USER" "$OWNER" "$PORT" \
+    "$IP" "$DOCKER" "$SWIFTBAR" "$USE_BREW" "$CAP" "$CONFINE" "$NODE_MAJOR" "$(printf '%s\n' "$KEYS" | wc -l | tr -d ' ')"
   exit 0
 fi
 [ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; }
@@ -69,9 +87,14 @@ fi
 OH=$(dscl . -read "/Users/$OWNER" NFSHomeDirectory | awk '{ print $2 }')
 OUID=$(id -u "$OWNER")
 as_owner() { sudo -u "$OWNER" -H env HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 "$@"; }
-BREW=""; for b in /opt/homebrew/bin/brew /usr/local/bin/brew; do [ -x "$b" ] && BREW=$b && break; done
+BREW=""
+if [ "$USE_BREW" = 1 ]; then for b in /opt/homebrew/bin/brew /usr/local/bin/brew; do [ -x "$b" ] && BREW=$b && break; done; fi
 say() { echo "setup-mac-worker: $*"; }
 cd / || exit 1   # the steps that run as rd or the owner must not inherit an unreadable cwd
+set -- --user "$RD_USER" --owner "$OWNER" --port "$PORT"
+[ -z "$CAP" ] || set -- "$@" --cap "${CAP%g}"
+[ "$CONFINE" = 0 ] || set -- "$@" --confine
+sh "$SRC/mac-check.sh" precheck "$@"
 
 # ---------------------------------------------------------------------------------- 0. the Tailscale address
 TS=/Applications/Tailscale.app/Contents/MacOS/Tailscale
@@ -86,6 +109,16 @@ o2=$(echo "$IP" | cut -d. -f2)
 [ "$o2" -ge 64 ] && [ "$o2" -le 127 ] || { say "refusing $IP: not in 100.64.0.0/10"; exit 1; }
 /sbin/ifconfig | grep -q "inet $IP " || { say "$IP is not up on any interface: start Tailscale first"; exit 1; }
 say "Tailscale address $IP (the worker sshd binds to it alone)"
+
+# The undo and the record it works from come before anything it would have to undo.
+MADE=/etc/rdocker/created
+/usr/bin/install -d -o root -g wheel -m 755 /etc/rdocker
+made() { grep -qxF "$*" "$MADE" 2>/dev/null || printf '%s\n' "$*" >> "$MADE"; }
+for d in /usr/local/libexec /usr/local/bin /usr/local; do [ -e "$d" ] || made folder "$d"; done
+[ ! -L /usr/local/libexec ] || { say "/usr/local/libexec is a link; refusing"; exit 1; }
+/usr/bin/install -d -o root -g wheel -m 755 /usr/local/libexec
+/usr/bin/install -o root -g wheel -m 755 "$SRC/uninstall-mac-worker.sh" /usr/local/libexec/rdocker-uninstall
+/usr/bin/install -o root -g wheel -m 755 "$SRC/mac-check.sh" /usr/local/libexec/rd-mac-check
 
 # ---------------------------------------------------------------------------------- 1. the share switch: OFF first
 # Before any account, key or sshd exists: on a Mac no share file means everything, so an install cut short
@@ -114,6 +147,7 @@ if ! id "$RD_USER" >/dev/null 2>&1; then
     -shell /bin/zsh >/dev/null 2>&1 || true
   unset PW
   id "$RD_USER" >/dev/null 2>&1 || { say "could not create user $RD_USER (sysadminctl)"; exit 1; }
+  made user "$RD_USER $(id -u "$RD_USER")"
   /usr/sbin/createhomedir -c -u "$RD_USER" >/dev/null 2>&1 || true
   say "created user $RD_USER"
 fi
@@ -150,9 +184,15 @@ D=/etc/ssh/rdocker
 # A Mac that never had Remote Login on has no system host keys, and `sshd -t` then fails before it checks the
 # config: test the main config with the worker's own host key instead (it only checks syntax, nothing listens).
 /usr/sbin/sshd -t -h "$D/ssh_host_ed25519_key" || { rm -f "$DROP"; say "the main sshd rejected $DROP; refusing"; exit 1; }
-CONF="$D/sshd_config" PL=/Library/LaunchDaemons/com.rdocker.sshd.plist
+PL=/Library/LaunchDaemons/com.rdocker.sshd.plist
 sum() { [ -f "$1" ] && /sbin/md5 -q "$1" 2>/dev/null || echo none; }
 before="$(sum "$CONF") $(sum "$PL")"
+FORCE=""
+if [ "$CONFINE" = 1 ]; then
+  /usr/bin/install -o root -g wheel -m 755 "$SRC/rd-confined.sh" /usr/local/libexec/rd-confined
+  FORCE="ForceCommand /usr/local/libexec/rd-confined"
+  say "jobs run locked out of /Users and other drives (rd-confined)"
+fi
 cat > "$CONF.tmp" <<CONF
 # rdocker worker sshd: Tailscale address only, user $RD_USER only, keys only. Remote Login stays OFF.
 # Written by share/setup-mac-worker.sh (re-run it to change; hand edits are replaced).
@@ -176,6 +216,7 @@ MaxAuthTries 3
 LoginGraceTime 20
 ClientAliveInterval 30
 UsePAM no
+$FORCE
 CONF
 /usr/sbin/sshd -t -f "$CONF.tmp" || { rm -f "$CONF.tmp"; say "sshd rejected the config"; exit 1; }
 /bin/chmod 644 "$CONF.tmp"; /bin/mv -f "$CONF.tmp" "$CONF"
@@ -243,6 +284,10 @@ if [ "$SWIFTBAR" = 1 ]; then
   fi
 fi
 
+# ---------------------------------------------------------------------------------- the disk cap
+# before the daemons: rd-doctor would start using ~/rr on the owner's disk
+[ -z "$CAP" ] || sh "$SRC/rd-disk-cap-mac.sh" "$CAP"
+
 # ---------------------------------------------------------------------------------- 8. the daemons
 sh "$SRC/install-worker-mac.sh" --user "$RD_USER"
 
@@ -253,4 +298,18 @@ case " $L" in
   " $IP:$PORT ") say "LISTEN-OK $IP:$PORT only" ;;
   *) say "WARNING: port $PORT listeners: ${L:-none} (expected $IP:$PORT only)" ;;
 esac
+echo "---- what the pool user could read here by file permissions alone"
+sudo -u "$RD_USER" -H /bin/sh /usr/local/libexec/rd-mac-check readable
+if [ "$CONFINE" = 1 ]; then
+  echo "---- what a pool job can read here (with the lock)"
+  places=$(for p in /Users/* /Volumes/*; do [ ! -d "$p" ] || [ -L "$p" ] || echo "$p"; done)
+  locked=$(sudo -u "$RD_USER" -H env RD_CHECK_PLACES="$places" SSH_ORIGINAL_COMMAND='/bin/sh /usr/local/libexec/rd-mac-check readable' /bin/sh /usr/local/libexec/rd-confined) || true
+  echo "$locked"; seen=$(echo "$locked" | sed -n 's/^READABLE-TOTAL //p')
+  [ "$seen" = 0 ] || { say "the lock does not hold on this Mac (${seen:-no answer}): keep sharing off"; exit 1; }
+fi
+echo "---- facts"
+sh "$SRC/mac-check.sh" facts
+echo "Tailscale address: $IP"
+echo "ssh host key: $(/usr/bin/ssh-keygen -lf "$D/ssh_host_ed25519_key.pub" | awk '{ print $2 }')"
 echo "RDOCKER-MAC-WORKER-OK user=$RD_USER ip=$IP port=$PORT share=$(/usr/local/libexec/rdocker-share level 2>/dev/null)"
+echo "DONE: this Mac is ready for the pool steward. Sharing is $(/usr/local/libexec/rdocker-share level); no jobs run while it is off."
