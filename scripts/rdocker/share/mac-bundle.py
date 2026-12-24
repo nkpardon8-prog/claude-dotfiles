@@ -28,7 +28,7 @@ NAME = TOP + ".tgz"
 FILES = """share/setup-mac-worker.sh share/mac-check.sh share/rd-confined.sh share/rd-disk-cap-mac.sh
 share/uninstall-mac-worker.sh share/install-worker-mac.sh share/install-doctor-mac.sh share/install-power-mac.sh
 share/rd-worker-mac.sh share/rd-power-mac.sh share/rd-runs-public.py share/rdocker-share.sh share/rdocker-share.1m.sh
-share/com.rdocker.worker.plist share/com.rdocker.doctor.plist share/com.rdocker.power.plist
+share/rd-service-plist.sh share/com.rdocker.worker.plist share/com.rdocker.doctor.plist share/com.rdocker.power.plist
 share/com.rdocker.runs-public.plist server/rd-doctor.sh server/rd-tune.sh""".split()
 PUBLIC_KEY = re.compile(r"(ssh-(?:ed25519|rsa) [A-Za-z0-9+/]+={0,2})(?: .*)?")
 SECRET = re.compile(rb"PRIVATE KEY|tskey-[a-z]|gh[pousr]_[A-Za-z0-9]{20}|sk-[A-Za-z0-9_-]{20}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{20}"

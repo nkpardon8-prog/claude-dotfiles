@@ -36,31 +36,35 @@ if [ -f "$R/var/db/rdocker-disablesleep" ]; then
 fi
 
 # 2. the user's processes, then the volume (it is mounted inside the user's home), then the user
-U=$(made user | head -1) UNAME=${U%% *} UID_MADE=${U##* }
+# (record: "user rd new" just before it is created, "user rd <uid>" once it exists)
+U=$(made user | tail -1) UNAME=${U%% *} UID_MADE=${U##* } H="$R/Users/${U%% *}"
+now=$(id -u "${UNAME:-rd}" 2>/dev/null || true)
+if [ "$UID_MADE" = new ] && [ -n "$now" ] && dscl . -read "/Users/$UNAME" RealName 2>/dev/null | grep -q 'rdocker worker'; then
+  UID_MADE=$now; [ "$DRY" = 1 ] || echo "user $UNAME $now" >> "$MADE"
+fi
 user_ok=0
-if [ -n "$U" ] && [ "$(id -u "$UNAME" 2>/dev/null)" = "$UID_MADE" ] && [ "$UID_MADE" -gt 500 ]; then
+if [ -n "$U" ] && [ "$now" = "$UID_MADE" ] && [ "$now" -gt 500 ]; then
   user_ok=1
-  act pkill -KILL -U "$UID_MADE" || true
-elif [ -z "$U" ] && id rd >/dev/null 2>&1; then left "user rd (no record that this setup made it)"; fi
+  act pkill -KILL -U "$now" || true
+elif [ -n "$now" ]; then left "user ${UNAME:-rd} (no record that this setup made it)"; fi
 
-VOL=$(made volume | head -1)
-if [ -n "$VOL" ]; then
+for VOL in $(made volume | sort -u); do
   # by UUID, and only while it still carries our name: never a name lookup, never another volume
   name=$(diskutil info -plist "$VOL" 2>/dev/null | plutil -extract VolumeName raw - 2>/dev/null || true)
   if [ "$name" = rdocker-rr ]; then
     act diskutil apfs deleteVolume "$VOL" || left "disk volume rdocker-rr ($VOL): diskutil could not delete it"
   elif [ -n "$name" ]; then left "disk volume $VOL (its name is no longer rdocker-rr)"; fi
-elif diskutil info rdocker-rr >/dev/null 2>&1; then left "disk volume rdocker-rr (no record that this setup made it)"; fi
+done
+if [ -z "$(made volume)" ] && diskutil info rdocker-rr >/dev/null 2>&1; then left "disk volume rdocker-rr (no record that this setup made it)"; fi
 
-if [ "$user_ok" = 1 ]; then
-  H="$R/Users/$UNAME"
-  if [ "$DRY" = 0 ] && mount | grep -q " on $H/"; then left "user $UNAME: something is still mounted inside $H"
-  else
-    act sysadminctl -deleteUser "$UNAME" || true
-    if [ "$DRY" = 0 ] && id "$UNAME" >/dev/null 2>&1; then
-      left "user $UNAME: macOS refused to delete it (allow Terminal when macOS asks, then run this again)"
-    elif [ -d "$H" ] && [ ! -L "$H" ]; then act rm -rfx "$H"; fi
-  fi
+if [ "$user_ok" = 1 ]; then act sysadminctl -deleteUser "$UNAME" || true; fi
+if [ "$user_ok" = 1 ] && [ "$DRY" = 0 ] && id "$UNAME" >/dev/null 2>&1; then
+  left "user $UNAME: macOS refused to delete it (allow Terminal when macOS asks, then run this again)"
+elif [ -n "$U" ] && [ -d "$H" ] && [ ! -L "$H" ] && { [ "$user_ok" = 1 ] || [ -z "$now" ]; }; then
+  # also the home an earlier run could not remove: the folder must still belong to the uid setup made
+  if [ "$(stat -f %u "$H")" != "$UID_MADE" ]; then left "folder /Users/$UNAME (it does not belong to the pool's user)"
+  elif [ "$DRY" = 0 ] && mount | grep -q " on $H/"; then left "folder /Users/$UNAME: something is still mounted inside it"
+  else act rm -rfx "$H" || left "folder /Users/$UNAME: could not be removed completely"; fi
 fi
 
 # 3. the pool's own files

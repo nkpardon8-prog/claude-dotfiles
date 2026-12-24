@@ -28,7 +28,7 @@
 # Env (tests): RD_SHARE_CMD, RD_SSHD_CONF, RD_SSHD_PLIST, RD_IFCONFIG, RD_LSOF, RD_LAUNCHCTL, RD_CAFFEINATE,
 # RD_PMSET, RD_BATT_MIN, RD_BATT_RESUME, RD_NOSLEEP_MARK,
 # RD_TICK_S, RD_TICKS (stop after that many ticks; 0 = run forever), RD_USER, RD_SLOTS_DIR, RD_STATUS_FILE,
-# RD_STOP_REQ, RD_PKILL, RD_TUNE (rd-tune.sh), RD_SUDO, RD_PRUNE_EVERY_S.
+# RD_STOP_REQ, RD_PKILL, RD_TUNE (rd-tune.sh), RD_SUDO, RD_LOCK, RD_PRUNE_EVERY_S.
 set -u
 SHARE=${RD_SHARE_CMD:-/usr/local/libexec/rdocker-share}   # root-owned copy (install-worker-mac.sh), never PATH
 RDU=${RD_USER:-rd}
@@ -50,6 +50,7 @@ NOSLEEP_MARK=${RD_NOSLEEP_MARK:-/var/db/rdocker-disablesleep}
 TICK=${RD_TICK_S:-15}
 TICKS=${RD_TICKS:-0}
 TUNE=${RD_TUNE:-/usr/local/libexec/rd-tune}   # root-owned copy (install-worker-mac.sh)
+LOCK=${RD_LOCK:-/usr/local/libexec/rd-confined}   # there on a locked Mac: whatever runs as rd goes through it
 SUDO=${RD_SUDO:-/usr/bin/sudo}
 PRUNE_EVERY=${RD_PRUNE_EVERY_S:-600}
 
@@ -202,7 +203,9 @@ prune() {
   [ -f "$TUNE" ] && [ ! -L "$TUNE" ] || return 0
   # as rd (never root: it only ever touches rd's own ~/rr and Colima); rd-tune holds the lock, so a slow
   # prune is never doubled; its lines are timestamped like ours
-  ( "$SUDO" -n -u "$RDU" -H /bin/bash "$TUNE" prune </dev/null 2>&1 |
+  set -- /bin/bash "$TUNE" prune
+  [ ! -f "$LOCK" ] || set -- /bin/sh "$LOCK" --service "$@"
+  ( "$SUDO" -n -u "$RDU" -H "$@" </dev/null 2>&1 |
       while IFS= read -r line; do log "$line"; done ) &
 }
 

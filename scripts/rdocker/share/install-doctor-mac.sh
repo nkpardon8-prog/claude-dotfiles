@@ -19,15 +19,17 @@ RD_HOME=$(dscl . -read "/Users/$RD_USER" NFSHomeDirectory 2>/dev/null | awk '{ p
 [ -n "$RD_HOME" ] || { echo "no user $RD_USER"; exit 1; }
 launchctl bootout system/com.rdocker.doctor 2>/dev/null || true
 if [ "$UNINSTALL" = 1 ]; then
-  [ -x "$BIN" ] && sudo -u "$RD_USER" HOME="$RD_HOME" /bin/bash "$BIN" --lift >/dev/null 2>&1 || true
+  set -- /bin/bash "$BIN" --lift
+  [ ! -f /usr/local/libexec/rd-confined ] || set -- /bin/sh /usr/local/libexec/rd-confined --service "$@"
+  [ -x "$BIN" ] && sudo -u "$RD_USER" HOME="$RD_HOME" "$@" >/dev/null 2>&1 || true
   rm -f "$PL" "$BIN"
   echo "DOCTOR-REMOVED"; exit 0
 fi
 DOC="$SRC/rd-doctor.sh"; [ -f "$DOC" ] || DOC="$SRC/../server/rd-doctor.sh"
 [ -f "$DOC" ] || { echo "rd-doctor.sh not found next to this script or in ../server"; exit 1; }
-install -d -m 755 /usr/local/libexec
+[ -d /usr/local/libexec ] || install -d -m 755 /usr/local/libexec
 install -m 755 "$DOC" "$BIN"
-sed -e "s#__USER__#$RD_USER#g" -e "s#__HOME__#$RD_HOME#g" "$SRC/com.rdocker.doctor.plist" > "$PL.tmp"
+sh "$SRC/rd-service-plist.sh" "$SRC/com.rdocker.doctor.plist" "$RD_USER" "$RD_HOME" > "$PL.tmp"
 chmod 644 "$PL.tmp" && mv -f "$PL.tmp" "$PL"
 launchctl bootstrap system "$PL"
-sleep 3; echo "DOCTOR-SET $(cat "$RD_HOME/rr/state/doctor.json" 2>/dev/null || echo 'no status yet')"
+sleep 3; echo "DOCTOR-SET $(sudo -u "$RD_USER" cat "$RD_HOME/rr/state/doctor.json" 2>/dev/null || echo 'no status yet')"

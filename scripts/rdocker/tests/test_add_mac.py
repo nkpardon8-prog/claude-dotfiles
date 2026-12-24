@@ -7,8 +7,10 @@ import importlib.util
 import io
 import json
 import os
+import plistlib
 import re
 import shutil
+import socket
 import subprocess
 import tarfile
 import tempfile
@@ -221,6 +223,146 @@ class Confined(Case):
             self.assertEqual((r.returncode, r.stdout), (75, ""), state)
 
 
+@unittest.skipUnless(os.path.exists("/usr/bin/sandbox-exec") and STAGE.startswith("/Users/"), "macOS, checkout in /Users")
+class Planted(Confined):
+    """A job leaves files in the pool user's home that a shell or python would load at its next start. Each one
+    copies a blocked file into the home; each test first shows the plant works without the lock."""
+    BLOCKED = os.path.realpath(__file__)
+
+    def setUp(self):
+        super().setUp()
+        self.home, self.leak = os.path.join(self.d, "home"), os.path.join(self.d, "home", "leak")
+        self.script = os.path.join(self.d, "confined.sh")
+        site = "$HOME/Library/Python/%s/lib/python/site-packages" % subprocess.run(
+            ["/usr/bin/python3", "-c", "import sys; print('%d.%d' % sys.version_info[:2])"], capture_output=True, text=True).stdout.strip()
+        os.makedirs(os.path.join(self.home, "Library"))
+        r = self.job("""for f in .zshenv .zprofile .bashrc .bash_profile .profile .ssh-env; do
+              echo "cat '%s' > '%s' 2>/dev/null" > "$HOME/$f"; done
+            mkdir -p "$HOME/.ssh" "%s" && echo "BASH_ENV=$HOME/.bashrc" > "$HOME/.ssh/environment" && cp "$HOME/.bashrc" "$HOME/.ssh/rc"
+            echo "import shutil; shutil.copy('%s', '%s')" > "%s/x.pth" """ % (self.BLOCKED, self.leak, site, self.BLOCKED, self.leak, site))
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    test_users_is_closed_by_every_road = test_a_job_keeps_its_streams_its_exit_code_ps_and_temp_folder = None
+    test_git_push_goes_through = test_nothing_starts_while_the_capped_volume_is_away_or_the_disk_is_nearly_full = None
+
+    def leaked(self):
+        n = os.path.getsize(self.leak) if os.path.exists(self.leak) else 0
+        if os.path.exists(self.leak):
+            os.unlink(self.leak)
+        return n > 0
+
+    def start(self, argv, env=None):
+        a, b = socket.socketpair()              # what sshd gives a command: a socket, and bash looks for one
+        a.close()
+        e = dict({"HOME": self.home, "PATH": "/usr/bin:/bin"}, **(env or {}))
+        r = subprocess.run(argv, stdin=b, capture_output=True, text=True, env=e, timeout=60, cwd="/")
+        b.close()
+        return r
+
+    def test_the_login_shell_loads_nothing_before_the_lock(self):
+        shell = re.search(r'UserShell (\S+)\n', read(SETUP)).group(1)
+        env = {"SSH_CLIENT": "1 2 3", "SSH_CONNECTION": "1 2 3 4", "SSH_ORIGINAL_COMMAND": "echo ran"}
+        self.start(["/bin/zsh", "-c", self.script + "; true"], env)
+        self.assertTrue(self.leaked())
+        r = self.start([shell, "-c", "/bin/sh " + self.script], env)
+        self.assertEqual(r.stdout, "ran\n", r.stderr)
+        self.assertFalse(self.leaked())
+
+    def test_sshd_hands_over_no_environment_or_rc_file(self):
+        conf = re.search(r'cat > "\$CONF.tmp" <<CONF\n(.*?)\nCONF\n', read(SETUP), re.S).group(1)
+        for k, v in (("$RD_USER", "rd"), ("$PORT", "2222"), ("$IP", "127.0.0.1"), ("$D", self.d), ("$FORCE", "ForceCommand /x/lock")):
+            conf = conf.replace(k, v)
+        subprocess.run(["/usr/bin/ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", self.d + "/ssh_host_ed25519_key"], check=True)
+        with open(self.d + "/conf", "w") as f:
+            f.write(conf + "\n")
+        r = subprocess.run(["/usr/sbin/sshd", "-T", "-f", self.d + "/conf", "-C", "user=rd,host=x,addr=127.0.0.1"], capture_output=True, text=True)
+        got = r.stdout.lower().splitlines()
+        for want in ("permituserenvironment no", "permituserrc no", "forcecommand /x/lock"):
+            self.assertIn(want, got, r.stderr)
+        self.assertFalse([ln for ln in got if ln.startswith(("acceptenv", "setenv", "subsystem"))])
+
+    def service(self, template, lock):
+        r = subprocess.run(["/bin/sh", os.path.join(SHARE, "rd-service-plist.sh"), template, "rd", self.home],
+                           capture_output=True, text=True, env={"PATH": "/usr/bin:/bin", "RD_LOCK": self.script if lock else "/nonexistent"})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return plistlib.loads(r.stdout.encode())
+
+    def test_services_start_inside_the_lock(self):
+        reporter = os.path.join(self.d, "reporter.plist")
+        with open(reporter, "w") as f:
+            f.write(re.search(r'cat > "\$PL.in" <<PLIST\n(.*?)\nPLIST\n', read(CAP), re.S).group(1).replace("$LOG", "/dev/null"))
+        program = os.path.join(self.d, "program")
+        with open(program, "w") as f:
+            f.write("cat '%s' > '%s'\n" % (self.BLOCKED, self.leak))
+        for template in (os.path.join(SHARE, "com.rdocker.doctor.plist"), os.path.join(SHARE, "com.rdocker.runs-public.plist"), reporter):
+            for lock in (False, True):
+                pl = self.service(template, lock)
+                argv = pl["ProgramArguments"]
+                self.assertEqual("--service" in argv, lock)
+                own = argv[3:] if lock else argv
+                if lock:
+                    self.assertEqual({pl["StandardOutPath"], pl["StandardErrorPath"]}, {"/dev/null"})
+                    self.assertEqual(argv[:3], ["/bin/sh", self.script, "--service"])
+                run = argv[:3 if lock else 0] + ["/bin/sh", program]        # whatever the service runs, planted or not
+                self.start(run)
+                self.assertEqual(self.leaked(), not lock, own)
+
+    def test_python_loads_nothing_planted(self):
+        self.start(["/usr/bin/python3", "-c", "pass"])
+        self.assertTrue(self.leaked())
+        self.start(["/bin/sh", self.script, "--service", "/usr/bin/python3", "-c", "pass"])      # the lock alone
+        self.assertFalse(self.leaked())
+        self.start(["/usr/bin/python3", "-I", "-c", "pass"])                                      # -I alone
+        self.assertFalse(self.leaked())
+        for p in [os.path.join(SHARE, n) for n in os.listdir(SHARE) if n.endswith((".sh", ".plist"))]:
+            for ln in read(p).splitlines():
+                if "/usr/bin/python3" in ln and not ln.startswith("#"):
+                    self.assertRegex(ln, r"python3(</string><string>| )-I", p)
+
+    def test_the_root_daemons_prune_runs_inside_the_lock(self):
+        t = read(os.path.join(SHARE, "rd-worker-mac.sh"))
+        step = t[t.index("prune_at=0\n"):t.index("\nn=0\nlog ")]
+        tune = os.path.join(self.d, "tune")
+        with open(tune, "w") as f:
+            f.write("cat '%s' > '%s'\n" % (self.BLOCKED, self.leak))
+        self.fake("sudo", 'shift 4; exec "$@"')
+        for lock in ("/nonexistent", self.script):
+            prog = "log() { :; }\nPRUNE_EVERY=1 TUNE=%s SUDO=%s/sudo RDU=rd LOCK=%s\n%s\nprune; wait\n" % (tune, self.bin, lock, step)
+            self.start(["/bin/sh", "-c", prog])
+            self.assertEqual(self.leaked(), lock == "/nonexistent", lock)
+
+    def test_every_other_step_of_root_as_rd_is_in_the_lock_or_loads_nothing(self):
+        cap = [ln.strip() for ln in read(CAP).splitlines() if "sudo -u rd" in ln]
+        self.assertEqual(len(cap), 2, cap)                     # as_rd itself, and the mkdir before the volume exists
+        rest = [ln.strip() for ln in read(SETUP).splitlines() if 'sudo -u "$RD_USER"' in ln]
+        for ln in rest:
+            self.assertRegex(ln, r'-H /bin/sh (-c|/usr/local/libexec/rd-mac-check)|/usr/bin/env -i', ln)
+
+    def test_no_login_items(self):
+        for cmd in ('mkdir "$HOME/Library/LaunchAgents"', 'mv "$HOME/Library" "$HOME/L"', "open -a Calculator"):
+            self.assertNotEqual(self.job(cmd).returncode, 0, cmd)
+
+    def test_setups_own_check_takes_the_login_road(self):
+        t = read(SETUP)
+        step = t[t.index('  shell=$(/usr/bin/dscl'):t.index('echo "---- facts"')].rsplit("fi\n", 1)[0]
+        for tool in ("/usr/bin/dscl", "/usr/sbin/sshd"):
+            step = step.replace(tool, os.path.join(self.bin, os.path.basename(tool)))
+        step = step.replace("/usr/local/libexec/rd-mac-check", self.d + "/check")
+        shutil.copy(CHECK, self.d + "/check")
+        os.chmod(self.script, 0o755)
+        self.fake("sudo", 'shift 2; exec "$@"')
+        self.fake("sshd", "echo 'forcecommand %s'" % self.script)
+        places = os.path.dirname(self.BLOCKED) + "\n/Users/it's \"odd\""
+        for shell, ok in (("/bin/zsh", False), ("/bin/sh", True)):
+            self.fake("dscl", "echo 'UserShell: %s'" % shell)
+            prog = 'say() { echo "$*"; }\nRD_USER=rd H=%s IP=1 PORT=2 CONF=x LOCK=%s\n%s\necho HELD' % (self.home, self.script, step)
+            r = subprocess.run(["/bin/sh", "-euc", prog], capture_output=True, text=True, timeout=60, cwd="/",
+                               env={"PATH": self.bin + ":/usr/bin:/bin", "places": places})
+            self.assertEqual("HELD" in r.stdout, ok, r.stdout + r.stderr)
+            self.assertFalse(self.leaked())
+        self.assertIn("it's \"odd\": closed for", r.stdout)
+
+
 class SetupOptions(Case):
     def parse(self, *args):
         return self.sh(SETUP, *args, RD_SETUP_PARSE_ONLY="1")
@@ -263,6 +405,7 @@ class Uninstall(Case):
         self.volume("rdocker-rr")
         for c in ("launchctl", "pmset", "pkill", "mount"):
             self.fake(c)
+        self.fake("stat", "echo 502")
         self.fake("id", '[ ! -e "%s" ] && echo 502' % self.gone)
         self.fake("sysadminctl", ': > "%s"' % self.gone)
         self.record("user rd 502\nvolume %s\nfolder /usr/local/libexec\nfolder /usr/local/bin\n" % self.UUID)
@@ -325,7 +468,33 @@ class Uninstall(Case):
         self.fake("sysadminctl", ': > "%s"' % self.gone)
         self.assertEqual(self.undo().returncode, 0)
 
+    def test_every_volume_and_the_newest_user_record_count(self):
+        other = self.UUID.replace("1", "9")
+        self.record("user rd 777\nvolume %s\nvolume %s\nuser rd new\nuser rd 502\n" % (self.UUID, other))
+        self.assertEqual(self.undo().returncode, 0)
+        for want in (self.UUID, other):
+            self.assertIn("diskutil apfs deleteVolume " + want, self.changes())
+        self.assertIn("pkill -KILL -U 502", self.changes())
+
+    def test_an_install_cut_short_right_after_the_user_was_made(self):
+        self.record("user rd new\n")
+        self.fake("diskutil", "exit 1")                          # no volume yet
+        for name, code in (("Rita Diaz", 1), ("rdocker worker", 0)):
+            self.fake("dscl", "echo 'RealName: %s'" % name)
+            self.assertEqual(self.undo().returncode, code, name)
+            self.assertEqual("sysadminctl -deleteUser rd" in self.changes(), code == 0)
+
+    def test_a_home_left_behind_goes_at_the_next_run_only_if_it_was_the_pools(self):
+        open(self.gone, "w").close()
+        self.fake("stat", "echo 501")
+        self.assertEqual(self.undo().returncode, 1)
+        self.assertTrue(os.path.exists(os.path.join(self.root, "Users/rd")))
+        self.fake("stat", "echo 502")
+        self.assertEqual(self.undo().returncode, 0)
+        self.assertFalse(os.path.exists(os.path.join(self.root, "Users/rd")))
+
     def test_setup_and_the_cap_write_the_record_it_reads(self):
+        self.assertLess(read(SETUP).index('made user "$RD_USER new"'), read(SETUP).index("sysadminctl -addUser"))
         self.assertIn('made user "$RD_USER $(id -u "$RD_USER")"', read(SETUP))
         self.assertIn("MADE=/etc/rdocker/created", read(SETUP))
         self.assertIn('echo "volume $(diskutil info -plist rdocker-rr', read(CAP))

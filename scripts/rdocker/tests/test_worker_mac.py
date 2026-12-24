@@ -553,13 +553,15 @@ class Setup(unittest.TestCase):
         self.assertIn("SHARE=${RD_SHARE_CMD:-/usr/local/libexec/rdocker-share}", w)
         self.assertNotIn("/usr/local/bin/rdocker-share", w)
         self.assertIn('install -o root -g wheel -m 755 "$SRC/rdocker-share.sh" /usr/local/libexec/rdocker-share', it)
-        self.assertIn("chown root:wheel /usr/local/libexec && chmod 755 /usr/local/libexec", it)
+        self.assertIn("find /usr/local/libexec -maxdepth 0 \\( ! -user root -o -perm +022 \\)", it)   # refused, never changed
+        self.assertNotRegex(it + read(SETUP), r"(chown|chmod) [^\n]*/usr/local/libexec\s")
         # its ~/rr prune: the Linux workers' rd-tune.sh, root-owned, run as rd (never as root)
         self.assertIn("TUNE=${RD_TUNE:-/usr/local/libexec/rd-tune}", w)
         self.assertIn('install -o root -g wheel -m 755 "$TUNE" /usr/local/libexec/rd-tune', it)
         self.assertIn('TUNE="$SRC/../server/rd-tune.sh"', it)
         self.assertTrue(os.path.exists(os.path.join(SHARE_DIR, "..", "server", "rd-tune.sh")))
-        self.assertIn('"$SUDO" -n -u "$RDU" -H /bin/bash "$TUNE" prune', w)
+        self.assertIn('set -- /bin/bash "$TUNE" prune\n', w)
+        self.assertIn('"$SUDO" -n -u "$RDU" -H "$@"', w)
 
     def test_sshd_is_tailscale_only_and_reloaded_only_on_change(self):
         t = read(SETUP)

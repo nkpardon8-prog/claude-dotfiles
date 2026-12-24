@@ -53,7 +53,7 @@ while [ $# -gt 0 ]; do
 done
 SRC=$(cd "$(dirname "$0")" && pwd)
 FLEET="$SRC/../fleet.json"
-for f in install-worker-mac.sh rdocker-share.sh rdocker-share.1m.sh mac-check.sh rd-confined.sh rd-disk-cap-mac.sh uninstall-mac-worker.sh; do
+for f in install-worker-mac.sh rdocker-share.sh rdocker-share.1m.sh mac-check.sh rd-confined.sh rd-service-plist.sh rd-disk-cap-mac.sh uninstall-mac-worker.sh; do
   [ -f "$SRC/$f" ] || { echo "setup-mac-worker: $f missing next to this script"; exit 1; }
 done
 [ -f "$FLEET" ] || { echo "setup-mac-worker: fleet.json missing (expected at $FLEET)"; exit 1; }
@@ -110,13 +110,16 @@ o2=$(echo "$IP" | cut -d. -f2)
 /sbin/ifconfig | grep -q "inet $IP " || { say "$IP is not up on any interface: start Tailscale first"; exit 1; }
 say "Tailscale address $IP (the worker sshd binds to it alone)"
 
+# root runs the pool's scripts from here, so only root may write in it; somebody else's folder is left as it is
+if [ -L /usr/local/libexec ] || [ -n "$(find /usr/local/libexec -maxdepth 0 \( ! -type d -o ! -user root -o -perm +022 \) 2>/dev/null)" ]; then
+  say "/usr/local/libexec is not a folder only root can write in; refusing (nothing was changed)"; exit 1
+fi
 # The undo and the record it works from come before anything it would have to undo.
 MADE=/etc/rdocker/created
 /usr/bin/install -d -o root -g wheel -m 755 /etc/rdocker
 made() { grep -qxF "$*" "$MADE" 2>/dev/null || printf '%s\n' "$*" >> "$MADE"; }
 for d in /usr/local/libexec /usr/local/bin /usr/local; do [ -e "$d" ] || made folder "$d"; done
-[ ! -L /usr/local/libexec ] || { say "/usr/local/libexec is a link; refusing"; exit 1; }
-/usr/bin/install -d -o root -g wheel -m 755 /usr/local/libexec
+[ -d /usr/local/libexec ] || /usr/bin/install -d -o root -g wheel -m 755 /usr/local/libexec
 /usr/bin/install -o root -g wheel -m 755 "$SRC/uninstall-mac-worker.sh" /usr/local/libexec/rdocker-uninstall
 /usr/bin/install -o root -g wheel -m 755 "$SRC/mac-check.sh" /usr/local/libexec/rd-mac-check
 
@@ -142,9 +145,10 @@ say "share switch: $lvl"
 
 # ---------------------------------------------------------------------------------- 2. the rd user
 if ! id "$RD_USER" >/dev/null 2>&1; then
+  made user "$RD_USER new"    # before it exists: an install cut short here can still be undone
   PW=$(/usr/bin/openssl rand -base64 30)
   /usr/sbin/sysadminctl -addUser "$RD_USER" -fullName "rdocker worker" -password "$PW" -home "/Users/$RD_USER" \
-    -shell /bin/zsh >/dev/null 2>&1 || true
+    -shell "$( [ "$CONFINE" = 1 ] && echo /bin/sh || echo /bin/zsh )" >/dev/null 2>&1 || true
   unset PW
   id "$RD_USER" >/dev/null 2>&1 || { say "could not create user $RD_USER (sysadminctl)"; exit 1; }
   made user "$RD_USER $(id -u "$RD_USER")"
@@ -155,6 +159,17 @@ if /usr/sbin/dseditgroup -o checkmember -m "$RD_USER" admin >/dev/null 2>&1; the
   say "$RD_USER is an ADMIN account; a worker account must be standard. Fix it first (System Settings > Users)"; exit 1
 fi
 /usr/bin/dscl . create "/Users/$RD_USER" IsHidden 1
+LOCK=/usr/local/libexec/rd-confined
+if [ "$CONFINE" = 1 ]; then
+  # the shell sshd starts the lock through must read no file of rd's (zsh and bash do)
+  /usr/bin/dscl . create "/Users/$RD_USER" UserShell /bin/sh
+  if [ ! -f "$LOCK" ]; then   # newly locked: nothing that started without the lock goes on
+    /bin/launchctl bootout system/com.rdocker.reporter-rd 2>/dev/null || true
+    rm -f /Library/LaunchDaemons/com.rdocker.reporter-rd.plist
+    /usr/bin/pkill -KILL -U "$(id -u "$RD_USER")" || true
+  fi
+  /usr/bin/install -o root -g wheel -m 755 "$SRC/rd-confined.sh" "$LOCK"
+fi
 H=$(/usr/bin/dscl . read "/Users/$RD_USER" NFSHomeDirectory | awk '{ print $2 }')
 [ -n "$H" ] && [ -d "$H" ] && [ ! -L "$H" ] || { say "no home directory for $RD_USER"; exit 1; }
 /bin/chmod 700 "$H"
@@ -189,8 +204,7 @@ sum() { [ -f "$1" ] && /sbin/md5 -q "$1" 2>/dev/null || echo none; }
 before="$(sum "$CONF") $(sum "$PL")"
 FORCE=""
 if [ "$CONFINE" = 1 ]; then
-  /usr/bin/install -o root -g wheel -m 755 "$SRC/rd-confined.sh" /usr/local/libexec/rd-confined
-  FORCE="ForceCommand /usr/local/libexec/rd-confined"
+  FORCE="ForceCommand $LOCK"
   say "jobs run locked out of /Users and other drives (rd-confined)"
 fi
 cat > "$CONF.tmp" <<CONF
@@ -212,6 +226,8 @@ AllowAgentForwarding no
 AllowTcpForwarding no
 AllowStreamLocalForwarding no
 PermitTunnel no
+PermitUserEnvironment no
+PermitUserRC no
 MaxAuthTries 3
 LoginGraceTime 20
 ClientAliveInterval 30
@@ -245,7 +261,7 @@ if [ ! -x "$NODE" ] && [ -n "$BREW" ]; then
   say "installing node with brew (as $OWNER)"; as_owner "$BREW" install node || say "brew install node failed"
 fi
 if [ -x "$NODE" ]; then
-  have=$(sudo -u "$RD_USER" "$NODE" -v 2>/dev/null | sed -n 's/^v\([0-9]*\)\..*/\1/p')
+  have=$(as_owner "$NODE" -v 2>/dev/null | sed -n 's/^v\([0-9]*\)\..*/\1/p')
   if [ -n "$NODE_MAJOR" ] && [ "$have" != "$NODE_MAJOR" ]; then
     say "WARNING: node for $RD_USER is v${have:-?}, the pool runs $NODE_MAJOR (fleet.json pool_node_major): its"
     say "  results are not shared until they match. Fix (as $OWNER): brew upgrade node  (or brew install node@$NODE_MAJOR)"
@@ -303,7 +319,14 @@ sudo -u "$RD_USER" -H /bin/sh /usr/local/libexec/rd-mac-check readable
 if [ "$CONFINE" = 1 ]; then
   echo "---- what a pool job can read here (with the lock)"
   places=$(for p in /Users/* /Volumes/*; do [ ! -d "$p" ] || [ -L "$p" ] || echo "$p"; done)
-  locked=$(sudo -u "$RD_USER" -H env RD_CHECK_PLACES="$places" SSH_ORIGINAL_COMMAND='/bin/sh /usr/local/libexec/rd-mac-check readable' /bin/sh /usr/local/libexec/rd-confined) || true
+  # as sshd does it: the account's own login shell, given the ForceCommand of the live config, in an ssh environment
+  shell=$(/usr/bin/dscl . read "/Users/$RD_USER" UserShell | awk '{ print $2 }')
+  force=$(/usr/sbin/sshd -T -f "$CONF" -C "user=$RD_USER,host=x,addr=$IP" | sed -n 's/^forcecommand //p')
+  [ "$shell $force" = "/bin/sh $LOCK" ] || { say "the lock is not in force (shell $shell, command $force)"; exit 1; }
+  q=$(printf '%s' "$places" | sed "s/'/'\\\\''/g")
+  locked=$(sudo -u "$RD_USER" /usr/bin/env -i HOME="$H" USER="$RD_USER" LOGNAME="$RD_USER" SHELL="$shell" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+    SSH_CLIENT="$IP 1 $PORT" SSH_CONNECTION="$IP 1 $IP $PORT" \
+    SSH_ORIGINAL_COMMAND="RD_CHECK_PLACES='$q' /bin/sh /usr/local/libexec/rd-mac-check readable" "$shell" -c "$force") || true
   echo "$locked"; seen=$(echo "$locked" | sed -n 's/^READABLE-TOTAL //p')
   [ "$seen" = 0 ] || { say "the lock does not hold on this Mac (${seen:-no answer}): keep sharing off"; exit 1; }
 fi

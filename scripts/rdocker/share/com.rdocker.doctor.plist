@@ -5,7 +5,7 @@
 <plist version="1.0">
 <dict>
   <key>Label</key><string>com.rdocker.doctor</string>
-  <key>ProgramArguments</key><array><string>/bin/bash</string><string>/usr/local/libexec/rd-doctor</string></array>
+  <key>ProgramArguments</key><array>__LOCK__<string>/bin/bash</string><string>/usr/local/libexec/rd-doctor</string></array>
   <key>UserName</key><string>__USER__</string>
   <key>EnvironmentVariables</key>
   <dict>

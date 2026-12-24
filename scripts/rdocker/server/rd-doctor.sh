@@ -41,6 +41,7 @@
 #                    Never starts it: the next job that needs Docker starts it fresh.
 #  spotlight         macOS only: ~/rr a real directory -> while no slot is held and no runner runs, move it
 #                    to ~/rr.noindex and leave the symlink ~/rr -> rr.noindex (Spotlight skips *.noindex).
+#                    Off when the disk is capped: ~/rr is then a mount point.
 #  (not a rule)      Linux, before the rules, also under the kill switch: `rd-rrfs save` (a RAM ~/rr's share
 #                    switch and the other files it keeps, to the root disk; a no-op otherwise). A failure logs
 #                    `rrfs-save fail` at most hourly.
@@ -65,7 +66,7 @@
 # RD_DOCTOR_STATUS, RD_DRAIN_FILE, RD_RRFS_IMG, RD_PS_CMD (an executable printing what `ps -A -o pid=,ppid=,pgid=,uid=,
 # etime=,stat=,args=` prints), RD_DOCKER (docker binary), RD_MEMINFO, RD_MEM_PCT, RD_DF_CMD (prints what
 # `df -Pk <path>` does), RD_NO_SERVICES=1 (no reporter rule), RD_DOCTOR_DRY, RD_WAKE_TIME (epoch of the last
-# wake), RD_COLIMA (colima binary), RD_COLIMA_SOCK (rd's Colima docker socket).
+# wake), RD_RRMOUNT (the disk cap's plist), RD_COLIMA (colima binary), RD_COLIMA_SOCK (rd's Colima docker socket).
 set -u
 OS=$(printf '%s' "${RD_OS:-$(uname -s)}" | tr '[:upper:]' '[:lower:]')
 CONF="${RD_DOCTOR_CONF:-/etc/rdocker/doctor.conf}"
@@ -633,6 +634,7 @@ print "FAILED symlink: $e\n";
 '
 rule_spotlight() {
   [ "$OS" = darwin ] || return 0
+  [ ! -f "${RD_RRMOUNT:-/Library/LaunchDaemons/com.rdocker.rrmount.plist}" ] || return 0   # ~/rr is a volume (rd-disk-cap-mac.sh), maybe not mounted yet
   local nidx="$RR.noindex" out
   [ -L "$RR" ] && return 0
   [ -d "$RR" ] || return 0

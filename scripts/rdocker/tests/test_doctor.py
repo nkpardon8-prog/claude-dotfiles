@@ -855,6 +855,12 @@ class Spotlight(DoctorBase):
         self.mac()
         self.assertFalse(os.path.islink(self.rr))
 
+    def test_a_capped_rr_is_never_moved(self):
+        cap = os.path.join(self.tmp, "rrmount.plist")
+        write(cap, "x")                                           # ~/rr is a mount point, maybe not mounted yet
+        self.mac(RD_RRMOUNT=cap)
+        self.assertFalse(os.path.islink(self.rr))
+
     def test_dry_run_and_linux_never_move(self):
         self.mac(RD_DOCTOR_DRY="1")
         self.assertFalse(os.path.islink(self.rr))

@@ -16,6 +16,11 @@ OWNER=${SUDO_USER:-}
 [ "$(id -u)" = 0 ] && [ -n "$OWNER" ] || { echo "run with sudo from your own account"; exit 1; }
 RD=/Users/rd; RR=$RD/rr; HERE=$(cd "$(dirname "$0")/.." && pwd)   # the bundle root (share/ is in it)
 say() { echo "rd-disk-cap: $*"; }
+LOCK=/usr/local/libexec/rd-confined
+as_rd() {   # once the volume is mounted; on a locked Mac inside the lock
+  if [ -f "$LOCK" ]; then sudo -u rd -H /bin/sh "$LOCK" --service "$@"; else sudo -u rd -H "$@"; fi
+}
+if [ -L "$RR" ] && [ "$(readlink "$RR")" != rr.noindex ]; then say "$RR is a link somewhere else; refusing"; exit 1; fi
 was=$(cat /Users/Shared/rdocker/share 2>/dev/null || echo off)
 LIVE=0; if [ -f /Library/LaunchDaemons/com.rdocker.worker.plist ]; then LIVE=1; fi
 
@@ -69,40 +74,42 @@ launchctl bootstrap system "$MP" 2>/dev/null || true
 mount | grep -q " on $RR (apfs" || { say "the capped volume is not mounted at $RR; refusing"; exit 1; }
   mdutil -i off "$RR" >/dev/null 2>&1 || true
   # the Docker VM and the package caches live under the cap too
-  for d in colima npm cache; do sudo -u rd mkdir -p "$RR/home/$d"; done
-  [ -d "$RD/.npm" ] && [ ! -L "$RD/.npm" ] && { sudo -u rd rsync -a "$RD/.npm/" "$RR/home/npm/"; rm -rf "$RD/.npm"; }
-  [ -d "$RD/.cache" ] && [ ! -L "$RD/.cache" ] && { sudo -u rd rsync -a "$RD/.cache/" "$RR/home/cache/"; rm -rf "$RD/.cache"; }
-  [ -e "$RD/.colima" ] || sudo -u rd ln -s "$RR/home/colima" "$RD/.colima"
-  [ -e "$RD/.npm" ] || sudo -u rd ln -s "$RR/home/npm" "$RD/.npm"
-  [ -e "$RD/.cache" ] || sudo -u rd ln -s "$RR/home/cache" "$RD/.cache"
+  for d in colima npm cache; do as_rd mkdir -p "$RR/home/$d"; done
+  [ -d "$RD/.npm" ] && [ ! -L "$RD/.npm" ] && { as_rd rsync -a "$RD/.npm/" "$RR/home/npm/"; rm -rf "$RD/.npm"; }
+  [ -d "$RD/.cache" ] && [ ! -L "$RD/.cache" ] && { as_rd rsync -a "$RD/.cache/" "$RR/home/cache/"; rm -rf "$RD/.cache"; }
+  [ -e "$RD/.colima" ] || as_rd ln -s "$RR/home/colima" "$RD/.colima"
+  [ -e "$RD/.npm" ] || as_rd ln -s "$RR/home/npm" "$RD/.npm"
+  [ -e "$RD/.cache" ] || as_rd ln -s "$RR/home/cache" "$RD/.cache"
   rm -rf "$RD/rr.old"
   say "done: $(df -h "$RR" | tail -1)"
 
 # the dashboard reporter, as rd (only rd can read its ~/rr): a LaunchDaemon with UserName rd; its key is minted
 # here and never printed (the owner pipes it into the dashboard's secret store over ssh)
 if [ -n "$RNAME" ] && [ -f "$HERE/reporter/rd-reporter.mjs" ]; then
-  sudo -u rd mkdir -p "$RD/.local/share/rdocker/reporter" "$RD/.config/rdocker"
-  install -o rd -g staff -m 644 "$HERE/reporter/rd-reporter.mjs" "$RD/.local/share/rdocker/reporter/rd-reporter.mjs"
-  sudo -u rd /usr/bin/python3 -c "import json,os,secrets
+  as_rd mkdir -p "$RD/.local/share/rdocker/reporter" "$RD/.config/rdocker"
+  as_rd /bin/sh -c 'cat > "$HOME/.local/share/rdocker/reporter/rd-reporter.mjs"' < "$HERE/reporter/rd-reporter.mjs"
+  as_rd /usr/bin/python3 -I -c "import json,os,secrets
 p=os.path.expanduser('~rd/.config/rdocker/reporter.json'); old={}
 try: old=json.load(open(p))
 except Exception: pass
 c={'name':'$RNAME','url':'wss://spine-fleet.zomid777.workers.dev/ingest','key':old.get('key') or secrets.token_hex(32),'role':'worker','rrRoot':'/Users/rd/rr'}
 t=p+'.tmp'; fd=os.open(t,os.O_WRONLY|os.O_CREAT|os.O_TRUNC,0o600); os.write(fd,json.dumps(c,indent=1).encode()); os.close(fd); os.replace(t,p)"
   PL=/Library/LaunchDaemons/com.rdocker.reporter-rd.plist
-  cat > "$PL" <<PLIST
+  LOG=$RR/log/rd-reporter.log; [ ! -f "$LOCK" ] || LOG=/dev/null   # launchd must not follow a job's link
+  cat > "$PL.in" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>Label</key><string>com.rdocker.reporter-rd</string>
   <key>UserName</key><string>rd</string>
-  <key>ProgramArguments</key><array><string>/opt/homebrew/bin/node</string><string>$RD/.local/share/rdocker/reporter/rd-reporter.mjs</string></array>
+  <key>ProgramArguments</key><array>__LOCK__<string>/opt/homebrew/bin/node</string><string>$RD/.local/share/rdocker/reporter/rd-reporter.mjs</string></array>
   <key>EnvironmentVariables</key><dict><key>HOME</key><string>$RD</string></dict>
   <key>RunAtLoad</key><true/><key>KeepAlive</key><true/>
   <key>ProcessType</key><string>Background</string><key>LowPriorityIO</key><true/><key>Nice</key><integer>10</integer>
-  <key>StandardOutPath</key><string>$RR/log/rd-reporter.log</string><key>StandardErrorPath</key><string>$RR/log/rd-reporter.log</string>
+  <key>StandardOutPath</key><string>$LOG</string><key>StandardErrorPath</key><string>$LOG</string>
 </dict></plist>
 PLIST
+  sh "$HERE/share/rd-service-plist.sh" "$PL.in" rd "$RD" > "$PL"; rm -f "$PL.in"
   chown root:wheel "$PL"; chmod 644 "$PL"
   launchctl bootout system/com.rdocker.reporter-rd 2>/dev/null || true
   pkill -u rd -f rd-reporter.mjs 2>/dev/null || true   # a hand-started one: never two for one name

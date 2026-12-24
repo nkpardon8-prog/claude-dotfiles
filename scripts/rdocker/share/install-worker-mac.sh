@@ -25,7 +25,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 SRC=$(cd "$(dirname "$0")" && pwd)
-for f in rdocker-share.sh rd-worker-mac.sh com.rdocker.worker.plist rd-runs-public.py com.rdocker.runs-public.plist install-doctor-mac.sh install-power-mac.sh; do
+for f in rdocker-share.sh rd-worker-mac.sh com.rdocker.worker.plist rd-runs-public.py com.rdocker.runs-public.plist rd-service-plist.sh install-doctor-mac.sh install-power-mac.sh; do
   [ -f "$SRC/$f" ] || { echo "install-worker-mac: $f missing next to this script"; exit 1; }
 done
 TUNE="$SRC/rd-tune.sh"; [ -f "$TUNE" ] || TUNE="$SRC/../server/rd-tune.sh"
@@ -49,11 +49,12 @@ chmod go-w "$SD"
 
 # The root daemon runs the switch from /usr/local/libexec, root-owned, never through PATH (/usr/local/bin is
 # writable by the owner on some Macs: an Intel Homebrew); the owner and the menu use /usr/local/bin.
-install -d -m 755 /usr/local/bin
+[ -d /usr/local/bin ] || install -d -m 755 /usr/local/bin
 if [ -L /usr/local/libexec ] || { [ -e /usr/local/libexec ] && [ ! -d /usr/local/libexec ]; }; then
   echo "install-worker-mac: /usr/local/libexec is not a plain directory; refusing"; exit 1; fi
-install -d -o root -g wheel -m 755 /usr/local/libexec
-chown root:wheel /usr/local/libexec && chmod 755 /usr/local/libexec
+[ -d /usr/local/libexec ] || install -d -o root -g wheel -m 755 /usr/local/libexec
+[ -z "$(find /usr/local/libexec -maxdepth 0 \( ! -user root -o -perm +022 \))" ] || {
+  echo "install-worker-mac: /usr/local/libexec is not root's alone; refusing (root runs the pool's scripts from it)"; exit 1; }
 install -m 755 "$SRC/rdocker-share.sh" /usr/local/bin/rdocker-share
 install -o root -g wheel -m 755 "$SRC/rdocker-share.sh" /usr/local/libexec/rdocker-share
 install -o root -g wheel -m 755 "$SRC/rd-worker-mac.sh" /usr/local/libexec/rd-worker-mac
@@ -71,7 +72,7 @@ runs_public() {
   # The publisher makes its own folder as the pool user: root must never touch a path that user can swap
   rp=/Library/LaunchDaemons/com.rdocker.runs-public.plist
   install -o root -g wheel -m 755 "$SRC/rd-runs-public.py" /usr/local/libexec/rd-runs-public.py || return 1
-  sed -e "s#__USER__#$RD_USER#g" -e "s#__HOME__#$rh#g" "$SRC/com.rdocker.runs-public.plist" > "$rp.tmp" || return 1
+  sh "$SRC/rd-service-plist.sh" "$SRC/com.rdocker.runs-public.plist" "$RD_USER" "$rh" > "$rp.tmp" || return 1
   chmod 644 "$rp.tmp" && mv -f "$rp.tmp" "$rp" || return 1
   launchctl bootout system/com.rdocker.runs-public 2>/dev/null || true
   launchctl bootstrap system "$rp"

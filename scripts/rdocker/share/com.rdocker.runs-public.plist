@@ -6,7 +6,7 @@
 <plist version="1.0">
 <dict>
   <key>Label</key><string>com.rdocker.runs-public</string>
-  <key>ProgramArguments</key><array><string>/usr/bin/python3</string><string>/usr/local/libexec/rd-runs-public.py</string></array>
+  <key>ProgramArguments</key><array>__LOCK__<string>/usr/bin/python3</string><string>-I</string><string>/usr/local/libexec/rd-runs-public.py</string></array>
   <key>UserName</key><string>__USER__</string>
   <key>EnvironmentVariables</key>
   <dict>

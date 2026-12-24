@@ -106,11 +106,14 @@ awake (below). `--no-brew` / `--no-swiftbar` install nothing in the owner's name
 `share/mac-bundle.py` prints the lines to paste (`commands/dockersetup.md`).
 
 **Personal files (`--confine`, with `--disk-cap`).** File permissions do not keep `rd` out of a home folder: macOS
-often leaves its top level open to every account. With `--confine` every ssh command of `rd` starts through
-`/usr/local/libexec/rd-confined`, a macOS sandbox its jobs cannot leave: `/Users` (but `rd`'s own home and the share
-switch), `/Volumes` and Spotlight are closed, `launchctl` / `crontab` / `at` are refused. It starts nothing while the
+often leaves its top level open to every account. With `--confine` everything that runs as `rd` starts through
+`/usr/local/libexec/rd-confined`, a macOS sandbox it cannot leave: its ssh commands, and also the pool's own services and
+root's steps as `rd` (`--service`), because a job can plant files (`~/.zshenv`, a python `.pth`) that the next start
+would load. For the same reason `rd`'s login shell is `/bin/sh`, which reads none. Inside it `/Users` (but `rd`'s own home and the share
+switch), `/Volumes` and Spotlight are closed, `launchctl` / `crontab` / `at`, login items and opening apps are refused. It starts no job while the
 capped volume is not mounted or the Mac has under 15 GB free. Outside the cap: `/tmp`, macOS's per-user temp folder and
-the small rest of `rd`'s home. Setup tries the lock on the Mac itself and stops if anything opens. It stays on in later
+the small rest of `rd`'s home. A job still sees the process list with its arguments, and files in `/private/tmp`
+that are open to everyone. Setup tries the lock on the Mac itself and stops if anything opens. It stays on in later
 re-runs. It guards against ordinary jobs, not against someone attacking macOS's sandbox. Nobody's permissions change;
 `sh /usr/local/libexec/rd-mac-check readable`, run as `rd`, reports what they alone would leave open.
 
