@@ -18,15 +18,13 @@
         "worker"
       ],
       "speed": 0.45,
-      "max_slots": 3,
-      "heavy_slots": 1,
+      "max_slots": 2,
+      "heavy_slots": 0,
       "mem_gb": 8.5,
-      "enabled": false,
+      "enabled": true,
       "classes": [
         "light",
-        "normal",
-        "db",
-        "heavy"
+        "normal"
       ],
       "max_cost_s": 600,
       "history_since": 1794615360

@@ -148,3 +148,11 @@ The friend can run the script alone: `sudo bash unprovision-linux.sh [--user rd]
   its `rd` user, and the summary prints the undo command for each.
 - Prints what was removed, what was kept and why. Tailscale is never touched: `sudo tailscale logout` is the
   optional last step it prints.
+
+## A Windows worker that is also the browser-testing machine
+
+`scripts/rdocker/server/windows/browser-first.ps1` keeps browser work first on such a machine (the fleet's `laptop`):
+while an agent is connected to its debug Chrome (port 9222), the worker takes no new pool jobs (`~/rr/share` in its
+Linux side says `off`); running jobs finish, and it takes jobs again 2 minutes after the last connection closes.
+Install: copy it to `C:\devtools\` and run `powershell -ExecutionPolicy Bypass -File C:\devtools\browser-first.ps1 -Install`
+(as an administrator). It registers the task `rd-browser-first`, which starts at boot.
