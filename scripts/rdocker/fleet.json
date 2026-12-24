@@ -69,8 +69,9 @@
         "light",
         "normal",
         "heavy",
-        "build"
-      , "db"]
+        "build",
+        "db"
+      ]
     },
     {
       "name": "airm4",
@@ -237,8 +238,9 @@
         "light",
         "normal",
         "heavy",
-        "build"
-      , "db"]
+        "build",
+        "db"
+      ]
     },
     {
       "alias": "rd-dell2",
@@ -257,6 +259,24 @@
       ],
       "enabled": true,
       "ts_key_expiry": "none"
+    },
+    {
+      "alias": "rd-win1",
+      "ip": "100.82.149.123",
+      "port": 22,
+      "user": "rd",
+      "os": "linux",
+      "wsl": false,
+      "speed": 0.62,
+      "max_slots": 4,
+      "heavy_slots": 1,
+      "mem_gb": 8,
+      "name": "win1",
+      "roles": [
+        "worker"
+      ],
+      "enabled": true,
+      "ts_key_expiry": "2027-06-22"
     }
   ],
   "wt_lanes": 8,
