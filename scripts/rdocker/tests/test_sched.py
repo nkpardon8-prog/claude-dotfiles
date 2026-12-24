@@ -1029,6 +1029,37 @@ class MoverUnit(unittest.TestCase):
             c, _, _ = mv.candidate(sess)
         self.assertIsNone(c)
 
+    def test_a_move_only_goes_where_a_slot_is_open_now(self):
+        """A full worker is never a move target, however early its predicted finish: the job would join the
+        back of its line (2026-12-24: 3,447 moves, the next attempt ended busy 1,415 times). A free worker
+        is, and so is an overloaded one with a slot open (no line there; its eta prices the slowdown). A push job
+        skips the line (the runner gives it the next freed slot), so a full worker stays its target."""
+        sess = rd_run.Session({"rr_wait_min": 5}, [], "0" * 32, rd_run.Timing(False))
+        sess.wait_since = time.monotonic()
+        ctx = mock.Mock(left=set(), moves=0, cfg={}, job={"cls": "normal"}, wt={"slug": "s", "top": "/x", "wt12": "0123456789ab"}, deps=[], force=None)
+        here = mock.Mock(probe=None, queue_s=900.0, setup_s=0.0, rank_s=0.0, run_s=0.0)
+        here.name = "hp"
+        mv = rd_run.Mover(ctx, here, mock.Mock(session=sess))
+
+        def host(name, eta, state, overloaded=False):
+            h = rd_pool.Host(name, {}, {})
+            h.eta, h.state, h.overloaded = eta, state, overloaded
+            return h
+        full = host("trialvm", 10.0, "busy")
+        plan = mock.Mock(hosts=[full])
+        with mock.patch.object(rd_pool, "plan", return_value=plan), mock.patch.object(rd_pool, "deps_shas", return_value=""):
+            self.assertIsNone(mv.candidate(sess)[0])
+            open_ = host("mini-b", 300.0, "free")
+            plan.hosts = [full, open_]
+            self.assertIs(mv.candidate(sess)[0], open_)
+            hot = host("win1", 200.0, "busy", overloaded=True)
+            plan.hosts = [full, open_, hot]
+            self.assertIs(mv.candidate(sess)[0], hot)
+            ctx.job = {"cls": "normal", "priority": True}       # a push job takes the next freed slot there
+            plan.hosts = [full, open_]
+            with mock.patch.object(rd_pool, "push_hosts", return_value=[]):
+                self.assertIs(mv.candidate(sess)[0], full)
+
     def test_first_check_comes_soon_after_the_first_wait(self):
         """rr_move_first_s after the attempt's first WAIT (not rr_move_poll_s after the attempt began): a
         job that lost the race to a slot is re-planned within seconds; then every rr_move_poll_s."""

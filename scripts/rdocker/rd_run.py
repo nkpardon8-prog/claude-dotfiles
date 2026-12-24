@@ -3196,7 +3196,7 @@ MOVE_MIN_GAIN_S = 30.0   # rr_move_min_gain_s: ...plus this, so a rough estimate
 class Mover:
     """Watches one attempt's slot wait (after the runner's first WAIT, before READY). It re-plans
     rr_move_first_s after that first WAIT, then every rr_move_poll_s (x MOVE_FAR_X far back in line); when another worker's predicted
-    finish (its eta: queue + setup + run, a slow worker on its pessimistic run) beats the finish here -
+    finish (its eta: setup + run, a slow worker on its pessimistic run; only a worker with a slot open now) beats the finish here -
     the queue from this job's own place in line (the runner's `ahead`), then setup + run - by
     MOVE_GAIN_RATIO of it + MOVE_MIN_GAIN_S, it asks the session to leave for the earliest such worker
     (MOVE: runs.log `moved`; the runner refuses it once it holds a slot) and host_loop starts there.
@@ -3246,8 +3246,11 @@ class Mover:
             return None, here, p     # a push job gives its push machine that long before it looks elsewhere
         best = None                  # the earliest finish that clears the gain rule (rank() is not purely
         for c in p.hosts:            # by finish: this Mac's own worker goes first while free, so look at all)
-            if (c.name == self.h.name or c.name in getattr(ctx, "left", ()) or c.eta is None
-                    or c.state not in ("free", "busy")):
+            # only where a slot is open now (a free worker, or an overloaded one with a slot open): a full
+            # worker would put the job at the back of its line. A push job never waits behind a line (the
+            # runner gives it the next freed slot), so a full worker stays a target for it.
+            open_now = c.state == "free" or (c.state == "busy" and (c.overloaded is True or bool(ctx.job.get("priority"))))
+            if c.name == self.h.name or c.name in getattr(ctx, "left", ()) or c.eta is None or not open_now:
                 continue
             if c.eta <= here * (1.0 - self.ratio) - self.gain and (best is None or c.eta < best.eta):
                 best = c
