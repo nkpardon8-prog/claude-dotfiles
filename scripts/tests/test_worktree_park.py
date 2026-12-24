@@ -97,6 +97,37 @@ class WorktreePark(unittest.TestCase):
             user.wait()
         self.assertTrue(self.has("src/app.ts"))
 
+    def refused(self, why):
+        r = sh("bash", TOOL, "park", self.wt)
+        self.assertIn(why, r.stdout)
+        self.assertTrue(self.has("src/app.ts"))
+        self.assertFalse(self.has("PARKED.md"))
+
+    def test_refuses_a_worktree_with_hidden_local_edits(self):
+        self.git("update-index", "--skip-worktree", "src/changed.ts", cwd=self.wt)
+        self.put(self.wt, "src/changed.ts", "secret\n")
+        self.refused("skip-worktree")
+        self.assertIn("S src/changed.ts", self.git("ls-files", "-v", cwd=self.wt))
+
+    def test_refuses_a_worktree_that_holds_another(self):
+        inner = os.path.join(self.wt, "tmp")
+        self.git("worktree", "add", "-q", "--detach", inner, cwd=self.main)
+        self.put(inner, "node_modules/p/i.js", "x\n")
+        self.refused("is inside it")
+        self.assertTrue(self.has("node_modules/p/i.js", inner))
+
+    def test_refuses_when_packages_are_linked_relatively(self):
+        self.put(self.wt, "node_modules/p/i.js", "x\n")
+        os.symlink("../a wt/node_modules", os.path.join(self.other, "node_modules"))
+        self.refused("uses its packages")
+
+    def test_the_shared_exclude_file_keeps_its_last_line(self):
+        with open(os.path.join(self.main, ".git/info/exclude"), "a") as f:
+            f.write("mysecret")
+        self.put(self.main, "mysecret", "x")
+        self.park()
+        self.assertEqual(self.git("status", "--porcelain", cwd=self.main), "")
+
 
 if __name__ == "__main__":
     unittest.main()

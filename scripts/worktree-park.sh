@@ -16,7 +16,10 @@ locate() {
   while [ "$d" != / ]; do
     if [ -f "$d/.git" ]; then
       l=$(sed -n 's/^gitdir: //p' "$d/.git"); case "$l" in /*) ;; *) l="$d/$l";; esac
-      [ -d "$l" ] || return 1; TOP=$d; GD=$l; return 0
+      [ -d "$l" ] || return 1
+      TOP=$(dirname "$(cat "$l/gitdir" 2>/dev/null)"); GD=$l    # git's own spelling of the path (case)
+      [ "$TOP" -ef "$d" ] || return 1
+      return 0
     fi
     [ -d "$d/.git" ] && return 1
     d=$(dirname "$d")
@@ -25,12 +28,13 @@ locate() {
 
 in_use() { lsof -a -d cwd -Fn 2>/dev/null | grep -qF -e "n$1/" || lsof -a -d cwd -Fn 2>/dev/null | grep -qxF "n$1"; }
 
-# another worktree whose packages are a link into this one would break
-lent_out() {
+# another worktree that would lose something: one inside this folder, or one whose packages link into it
+dependent() {
   git -C "$1" worktree list --porcelain | sed -n 's/^worktree //p' | while IFS= read -r w; do
     [ "$w" = "$1" ] && continue
+    case "$w" in "$1"/*) echo "$w is inside it"; break;; esac
     for n in "$w"/node_modules "$w"/*/node_modules; do
-      [ -L "$n" ] && case "$(readlink "$n")" in "$1"/*) echo "$w"; break;; esac
+      [ -L "$n" ] && case "$(cd "$n" 2>/dev/null && pwd -P)" in "$1"/*) echo "$w uses its packages"; break;; esac
     done
   done | head -1
 }
@@ -51,10 +55,14 @@ park_one() {
   [ "$(git -C "$p" config --bool core.sparseCheckout)" = true ] && { echo "SKIP $p: already a sparse checkout"; return 1; }
   [ -n "$(git -C "$p" ls-files -- "$NOTE")" ] || [ -e "$p/$NOTE" ] && { echo "SKIP $p: has its own $NOTE"; return 1; }
   in_use "$p" && { echo "SKIP $p: in use"; return 1; }
-  x=$(lent_out "$p"); [ -n "$x" ] && { echo "SKIP $p: $x uses its packages"; return 1; }
+  x=$(dependent "$p"); [ -n "$x" ] && { echo "SKIP $p: $x"; return 1; }
+  git -C "$p" ls-files -v | LC_ALL=C grep -q '^[Ss]' && { echo "SKIP $p: has skip-worktree files"; return 1; }
   before=$(tracked_state "$p") || { echo "SKIP $p: git status failed"; return 1; }
   x=$(git -C "$p" rev-parse --path-format=absolute --git-common-dir)/info/exclude
-  mkdir -p "$(dirname "$x")"; grep -qxF "/$NOTE" "$x" 2>/dev/null || echo "/$NOTE" >> "$x"
+  mkdir -p "$(dirname "$x")"; grep -qxF "/$NOTE" "$x" 2>/dev/null || {
+    [ -s "$x" ] && [ -n "$(tail -c 1 "$x")" ] && echo >> "$x"
+    echo "/$NOTE" >> "$x"
+  }
   # the marker first: a park that dies half way is still repaired by unpark
   date '+%F %T' > "$GD/$MARK"
   cat > "$p/$NOTE" <<EOF
@@ -68,6 +76,7 @@ EOF
     || { echo "FAIL $p: git could not empty it; restoring"; unpark_one "$p"; return 1; }
   after=$(tracked_state "$p")
   [ "$before" = "$after" ] || { echo "FAIL $p: git status changed; restoring"; unpark_one "$p"; return 1; }
+  in_use "$p" && { echo "SKIP $p: opened just now; restoring"; unpark_one "$p"; return 1; }
   for x in "$p"/node_modules "$p"/*/node_modules; do
     [ -d "$x" ] && [ ! -L "$x" ] && git -C "$p" check-ignore -q "$x" && rm -rf "$x"
   done
