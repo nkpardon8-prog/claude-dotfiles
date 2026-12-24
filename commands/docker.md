@@ -703,6 +703,17 @@ that one worker, even while others sit idle.
   `rr_pool_cache` (false = off), `rr_pool_cache_stale_s` 90, `rr_pool_cache_refresh_s` 30,
   `rr_pool_cache_poll_s` 5. Entries are data: printed, never run.
 
+### Browser tests (Playwright)
+
+- Chromium runs directly on hp. WebKit does not start on hp, trialvm, dell1, dell2 or win1: its system libraries (gtk4,
+  gstreamer extras, avif...) were never installed there ("Host system is missing dependencies").
+- Run WebKit in the official image on hp, from the package dir (tag = the Playwright version in package.json):
+  `rrun --host hp bash -c 'R="$(cd .. && pwd)"; docker run --rm --ipc=host --label rdocker.ttl=1h --user "$(id -u):$(id -g)"
+  -e HOME=/tmp -v "$R:$R" -w "$R/client" mcr.microsoft.com/playwright:v1.61.0-noble npx playwright test -c <config>
+  --project=<webkit project> --workers=1'`. Allow two to three times the Chromium time (software rendering).
+- Two browser runs on one worker clash on fixed ports: give each its own (dentall: `MOBILE_E2E_PORT`,
+  `MOBILE_E2E_BUNDLED_PORT`).
+
 ### Exit codes and result classes
 
 Every rrun job ends with ONE line right after the command's output, `rrun: <class> (exit N[ on <worker>,
