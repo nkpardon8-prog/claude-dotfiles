@@ -1225,6 +1225,17 @@ class Tune(unittest.TestCase):
         r = self.mac_prune(80)                                            # 0 % free after both: still kept
         self.assertEqual(self.exists(used, idle), (True, False), r.stdout)
 
+    def test_mac_prune_is_throttled_only_while_there_is_space(self):
+        log = os.path.join(self.tmp, "taskpolicy.log")
+        fake = os.path.join(self.bin, "taskpolicy")
+        with open(fake, "w") as f:
+            f.write('#!/bin/sh\necho "$1" >> "%s"\nshift\nexec "$@"\n' % log)
+        os.chmod(fake, 0o755)
+        self.assertEqual(self.mac_prune(80).returncode, 0)                # 20 % free: low
+        self.assertFalse(os.path.exists(log))
+        self.assertEqual(self.mac_prune(10).returncode, 0)                # 90 % free
+        self.assertEqual(read(log), "-b\n")
+
     def test_prune_is_single_instance(self):
         m = self.mirror(0, 3 * 3600)
         lock = os.path.join(self.rr, "state", "prune.lock")
