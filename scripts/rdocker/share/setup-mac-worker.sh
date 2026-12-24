@@ -336,13 +336,14 @@ if [ "$CONFINE" = 1 ]; then
   # as sshd does it: the account's own login shell, given the ForceCommand of the live config, in an ssh environment
   shell=$(/usr/bin/dscl . read "/Users/$RD_USER" UserShell | awk '{ print $2 }')
   force=$(/usr/sbin/sshd -T -f "$CONF" -C "user=$RD_USER,host=x,addr=$IP" | sed -n 's/^forcecommand //p')
-  [ "$shell $force" = "/bin/sh $LOCK" ] || { say "the lock is not in force (shell $shell, command $force)"; exit 1; }
+  unlocked() { as_owner /usr/local/libexec/rdocker-share off || true; exit 1; }   # a Mac set up before may be sharing
+  [ "$shell $force" = "/bin/sh $LOCK" ] || { say "the lock is not in force (shell $shell, command $force): sharing is off"; unlocked; }
   q=$(printf '%s' "$places" | sed "s/'/'\\\\''/g")
   locked=$(sudo -u "$RD_USER" /usr/bin/env -i HOME="$H" USER="$RD_USER" LOGNAME="$RD_USER" SHELL="$shell" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
     SSH_CLIENT="$IP 1 $PORT" SSH_CONNECTION="$IP 1 $IP $PORT" \
     SSH_ORIGINAL_COMMAND="RD_CHECK_PLACES='$q' /bin/sh /usr/local/libexec/rd-mac-check readable" "$shell" -c "$force") || true
   echo "$locked"; seen=$(echo "$locked" | sed -n 's/^READABLE-TOTAL //p')
-  [ "$seen" = 0 ] || { say "the lock does not hold on this Mac (${seen:-no answer}): keep sharing off"; exit 1; }
+  [ "$seen" = 0 ] || { say "the lock does not hold on this Mac (${seen:-no answer}): sharing is off"; unlocked; }
 fi
 echo "---- facts"
 sh "$SRC/mac-check.sh" facts

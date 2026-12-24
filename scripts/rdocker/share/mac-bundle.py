@@ -94,7 +94,7 @@ def pack(files):
 
 
 def paste_setup(sha, fetch, flags):
-    return ("( d=$(mktemp -d) && %s && echo \"%s  $d/b.tgz\" | shasum -a 256 -c - && tar -xzf \"$d/b.tgz\" -C \"$d\""
+    return ("( d=$(mktemp -d) && %s && [ \"$(shasum -a 256 \"$d/b.tgz\" | cut -c1-64)\" = %s ] && echo CHECKED && tar -xzf \"$d/b.tgz\" -C \"$d\""
             " && sudo sh \"$d/%s/share/setup-mac-worker.sh\" %s ) %s" % (fetch, sha, TOP, flags, STOPPED))
 
 

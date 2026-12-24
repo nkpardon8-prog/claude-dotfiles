@@ -439,9 +439,11 @@ class SetupOptions(Case):
     def test_sharing_opens_last_as_the_owner_and_only_when_the_lock_held(self):
         t = read(SETUP)
         end = t[t.index('  [ "$seen" = 0 ] ||'):t.index('echo "RDOCKER-MAC-WORKER-OK')]
-        end = "if true; then\n" + end.replace("/usr/bin/ssh-keygen -lf", "echo").replace('sh "$SRC/mac-check.sh" facts', ":")
+        unlocked = re.search(r"^  unlocked\(\) .*$", t, re.M).group(0)
+        end = "if true; then\n" + unlocked + "\n" + end.replace("/usr/bin/ssh-keygen -lf", "echo").replace('sh "$SRC/mac-check.sh" facts', ":")
         for seen, share, want in (("0", "medium", "AS-OWNER /usr/local/libexec/rdocker-share medium"), ("0", "", None),
-                                  ("3", "medium", None), ("", "medium", None)):
+                                  ("3", "medium", "AS-OWNER /usr/local/libexec/rdocker-share off"),
+                                  ("", "medium", "AS-OWNER /usr/local/libexec/rdocker-share off")):
             prog = 'say() { echo "$*"; }\nas_owner() { echo "AS-OWNER $*"; }\nD=x IP=1 seen="%s" SHARE="%s"\n%s' % (seen, share, end)
             r = subprocess.run(["/bin/sh", "-euc", prog], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0 if seen == "0" else 1, r.stderr)
