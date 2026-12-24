@@ -77,7 +77,8 @@ class Classify(unittest.TestCase):
             (["node", "--max-old-space-size=6144", "x.mjs"], "heavy", False, False, True),
             (["npm", "run", "lint"], "light", True, True, False),
             (["npx", "eslint", "."], "light", True, True, False),
-            (["npm", "run", "check:enqueue-trace"], "light", False, True, False),
+            (["npm", "run", "check:enqueue-trace"], "light", False, False, True),   # 4 GB: never on an agent's Mac
+            (["npm", "run", "check:brand"], "light", False, True, False),
             (["npx", "vitest", "run"], "normal", True, False, False),
             (["npm", "run", "test:unit"], "normal", False, False, False),
             (["/bin/sh", "-c", "true"], "normal", False, False, False),
@@ -90,6 +91,38 @@ class Classify(unittest.TestCase):
         b = rd_pool.classify(["npm", "run", "build"], ["server/dist"])
         self.assertEqual((b["cls"], b["retry_ok"], b["local_ok"]), ("build", True, False))
         self.assertEqual(rd_pool.classify(["npx", "tsc", "--noEmit"])["need_gb"], 6)
+
+    def test_big_checks_plan_their_measured_memory_and_never_run_on_an_agents_mac(self):
+        for cmd in ("npm run check:tenant-context-coverage",
+                    "npm run -s check:treatment-spine && npm run -s check:tenant-context-coverage",
+                    "npm run check:trusted-infra-callers; echo $?",
+                    "node scripts/check-tenant-context-coverage.mjs",
+                    "node server/scripts/route-matrix-extract.mjs", "npm run check:db-all"):
+            with self.subTest(cmd=cmd):
+                j = rd_pool.classify(["bash", "-c", cmd])
+                self.assertEqual((j["need_gb"], j["local_ok"], j["never_local"]), (5, False, True))
+        for cmd in ("npm run check:tenant-context-coverage:self-test",
+                    "node scripts/check-tenant-context-coverage.mjs --self-test", "npm run check:tab-citation-coverage"):
+            with self.subTest(cmd=cmd):
+                self.assertLess(rd_pool.classify(["bash", "-c", cmd])["need_gb"], 5)
+        self.assertEqual(rd_pool.classify(["npm", "run", "typecheck"])["need_gb"], 6)      # a larger need stays
+
+    def test_a_heap_flag_inside_a_package_script_counts(self):
+        d = os.path.join(rdmods.TEST_HOME, "bigheap")
+        for sub, scripts in (("", {"check:x": "node --max-old-space-size=4096 x.mjs", "check:y": "node y.mjs"}),
+                             ("server", {"check:z": "NODE_OPTIONS=--max-old-space-size=8192 node z.mjs"})):
+            os.makedirs(os.path.join(d, sub), exist_ok=True)
+            with open(os.path.join(d, sub, "package.json"), "w") as f:
+                json.dump({"scripts": scripts}, f)
+        for argv, need in ((["npm", "run", "-s", "check:x"], 5), (["npm", "run", "check:y"], 1),
+                           (["bash", "-c", "npm run check:y && npm run check:x"], 5),
+                           (["bash", "-c", "cd server && npm run check:z"], 5),
+                           (["npm", "--prefix", "server", "run", "check:z"], 5),
+                           (["npm", "run", "check:missing"], 1)):
+            with self.subTest(argv=argv):
+                j = rd_pool.classify(argv, cwd=d)
+                self.assertEqual((j["need_gb"], j["local_ok"]), (need, need == 1))
+        self.assertTrue(rd_pool.classify(["npm", "run", "check:x"])["local_ok"])           # no cwd: argv only
 
     def test_db_job_that_typechecks_needs_8gb_and_skips_small_workers(self):
         """A guard tier (or a db command with tsc in it) holds a DB and a full tsc at once: 8 GB, so the

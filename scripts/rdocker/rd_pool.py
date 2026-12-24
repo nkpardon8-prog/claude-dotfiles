@@ -68,7 +68,7 @@ Job classes (classify): db (test:db & friends, a *.db.test.* file, or a whole vi
 setup reads DATABASE_URL - needs_db(): never re-run after GO, never local in a pool, never sharded),
 heavy (tsc / typecheck: ~6 GB, never local in a pool), build (declared outputs, copied back),
 normal (vitest / jest / test scripts), light (lint, check / verify scripts: may run on the laptop
-when every worker is busy for rr_local_after_s and the laptop has > 4 GB free).
+when every worker is busy for rr_local_after_s and the laptop has > 4 GB free; a big check never does).
 """
 import json
 import os
@@ -144,6 +144,17 @@ _DB_RE = re.compile(r"(^|\s)(test:db(:[\w.-]+)*|release:rehearse:migrations|chec
 _TYPECHECK_RE = re.compile(r"(^|[\s/])tsc(\s|$)|(^|\s)(typecheck|type-check)(:[\w:.-]*)?(\s|$)"
                            r"|(^|\s)check:server-test-typecheck(\s|$)")
 _BIGHEAP_RE = re.compile(r"--max-old-space-size=[0-9]{4,}")
+# Measured whole-program checks: 4-5 GB each, whatever class their name gives them (docker.md "Memory per job")
+NEED_GB_BIG_CHECK = 5
+_BIG_CHECK_RE = re.compile(r"(^|[\s/;&|(\"'])(check:(tenant-context-coverage|enqueue-trace|trusted-infra-callers|db-all)"
+                           r"|gen:demo-endpoints"
+                           r"|(check-tenant-context-coverage|check-enqueue-trace|check-trusted-infra-callers"
+                           r"|run-db-all|route-matrix-extract|gen-demo-endpoints)\.mjs)"
+                           r"(?!:self-test|\s+(--\s+)?--self-test)($|[\s;&|)\"'])")
+_RUN_SCRIPT_RE = re.compile(r"(?:^|[\s/;&|(\"'])(?:npm|pnpm|yarn|bun)((?:\s+-\S+(?:\s+(?!-|run)[\w./-]+)?)*)"
+                            r"\s+(?:run|run-script)(?:\s+-\S+)*\s+([\w:.-]+)")
+_CD_RE = re.compile(r"(?:^|[\s;&|(\"'])cd\s+([\w./-]+)")
+_PREFIX_RE = re.compile(r"\s(?:--prefix|-C|--dir)(?:=|\s+)([\w./-]+)")
 _LINT_RE = re.compile(r"(^|[\s/])eslint(\s|$)|(^|\s)lint(:[\w:.-]*)?(\s|$)")
 _CHECK_RE = re.compile(r"(^|\s)(check|verify)(:[\w:.-]*)?(\s|$)")
 _SUITE_RE = re.compile(r"(^|[\s/])(vitest|jest)(\s|$)")
@@ -183,11 +194,35 @@ def classify(argv, outputs=None, cwd=None, pg=None):
     need = NEED_GB[cls]
     if _GUARD_RE.search(s) or (db and _TYPECHECK_ANY_RE.search(s)):
         need = NEED_GB_DB_TYPECHECK      # a full server tsc peaks near 7 GB: 8 GB, never the 8-8.5 GB workers
+    big = bool(_BIG_CHECK_RE.search(s)) or script_big_heap(s, cwd)
+    if big:
+        need = max(need, NEED_GB_BIG_CHECK)
     job = {"cls": cls, "db": db, "need_gb": need, "retry_ok": retry_ok,
-           "local_ok": cls == "light", "never_local": cls in ("db", "heavy"), "sig": run_sig(argv)}
+           "local_ok": cls == "light" and not big, "never_local": big or cls in ("db", "heavy"),
+           "sig": run_sig(argv)}
     if pg:
         job["pg"] = pg
     return job
+
+
+def script_big_heap(s, cwd):
+    """Does a package.json script this command runs ask for a 4-digit-MB heap? The flag is then not in
+    the command itself. Looked up in cwd's package and in every directory the command names (cd / --prefix)."""
+    if cwd is None:
+        return False
+    names = [n for _, n in _RUN_SCRIPT_RE.findall(s) if not n.endswith(":self-test")]
+    if not names:
+        return False
+    dirs = [cwd] + [os.path.join(cwd, d) for d in _CD_RE.findall(s) + _PREFIX_RE.findall(s)]
+    for pkg in {_pkg_dir(d) for d in dirs if os.path.isdir(d)} - {None}:
+        try:
+            with open(os.path.join(pkg, "package.json")) as f:
+                scripts = json.load(f).get("scripts") or {}
+            if any(_BIGHEAP_RE.search(str(scripts.get(n, ""))) for n in names):
+                return True
+        except (OSError, ValueError, AttributeError):
+            continue
+    return False
 
 
 _DB_TEST_FILE_RE = re.compile(r"\.db\.(test|spec)\.[cm]?[jt]sx?$")

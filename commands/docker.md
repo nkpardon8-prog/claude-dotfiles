@@ -549,7 +549,7 @@ that one worker, even while others sit idle.
   with `RDOCKER_MODE=local` and a `rrun: ... - running on the laptop instead` notice - unless rrun was
   already stopped (Ctrl-C, or a tool timeout's TERM, also while waiting for the mini): then it exits
   128+signal and runs nowhere. In a pool (2+ workers) heavy and DB jobs never run on this machine
-  (exit 75 instead); light jobs run here only when every worker stayed busy `rr_local_after_s`; a
+  (exit 75 instead); light jobs (not the big checks, see "Memory per job") run here only when every worker stayed busy `rr_local_after_s`; a
   normal job runs here only when every worker is unreachable. `RRUN_STRICT=1`
   refuses any local run and exits 75. A local run is the plain command (`exec`): its exit code is the
   command's own and no class line follows it. A shallow clone, or history the mini's `git fsck` rejects, also runs on
@@ -833,6 +833,11 @@ fleet.json) is used once it answers.
   Since 2026-11-24 a guard tier (`run-guard-tier.mjs`) is a **heavy** job, not db: dentall verified its
   needs-install members use no database, Docker or outside network, so a worker without Docker may take it.
   It still plans 8 GB; chained with a DB command it stays db.
+  **Big checks** plan at least **5 GB** in whatever class their name gives them, and never run on an agent's
+  Mac: `check:tenant-context-coverage`, `check:enqueue-trace`, `check:trusted-infra-callers`, `check:db-all`,
+  `route-matrix-extract.mjs`, `gen-demo-endpoints.mjs` (measured 4-5 GB each on every worker), and any
+  package.json script whose body sets `--max-old-space-size` to 1000 or more. Their `:self-test` runs are small
+  and keep the class default. As "light 1 GB" jobs they fell back to a 16 GB Mac and filled it.
 - **Eligibility first, and hard (2026-11-11).** Optional fleet.json fields per worker: `classes` (the
   job classes it takes: `light` / `normal` / `heavy` / `db` / `build`), `max_cost_s` (the longest
   predicted command it should take, in seconds on that worker: the evidence prediction below, no
