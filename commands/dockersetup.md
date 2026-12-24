@@ -102,6 +102,19 @@ HP ProDesk checklist: BIOS wired boot, Ubuntu Server 24.04, `sudo tailscale up`,
 `rdocker add-server hp <ip> --role home,worker --admin-user <login>`; later migrate kept containers, then
 `rrun --where`. Failed verify leaves the machine `enabled:false` in fleet.json - fix and re-run (idempotent).
 
+### A Windows PC as a worker (Windows stays; Ubuntu runs inside it through WSL2)
+Needs 64-bit Windows 10 2004 or later, virtualization on in the BIOS, 60 GB free on C:, and the same trusted wifi
+as this Mac. Files: `scripts/rdocker/server/windows/`.
+1. `python3 ~/.claude-dotfiles/scripts/rdocker/server/windows/serve.py <name>` prints one line. On the PC, paste
+   it into PowerShell opened with "Run as administrator". Expect one or two "RESTART this PC, then paste the same
+   line again" stops; keep serve.py running until it says DONE. It stops at a half-installed Windows update,
+   because Linux support then reads "Enabled" but stays off: use Start > Power > "Update and restart".
+2. Open the Tailscale link it prints, and disable key expiry for the new machine.
+3. `ssh-add -t 7200 ~/.ssh/rdocker_ed25519`, then `rdocker add-server <name> <ip> --admin-user pooladmin`.
+4. Remove the one-time sudo rule: `ssh -i ~/.ssh/rdocker_ed25519 pooladmin@<ip> sudo rm /etc/sudoers.d/pool-setup`.
+Windows keeps at least 5 GB of memory, so a 16 GB PC takes `light`, `normal` and `db` jobs, not `heavy`. The PC must
+stay on; after a power cut assume someone has to sign in to Windows before Linux starts.
+
 ### Giving a box back: `rdocker remove-server <name> --admin-user <login>`
 The exact reverse of add-server (for a friend who lent us a Linux server). Preview with `--dry-run` (prints
 the commands, changes nothing). It copies `server/` to the box, runs `server/unprovision-linux.sh` there as
