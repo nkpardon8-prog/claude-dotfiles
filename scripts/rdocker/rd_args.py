@@ -123,7 +123,7 @@ SPECS = {
                     aliases={"--workdir": "--project-directory"}),
     "compose run": Spec("--cap-add --cap-drop --entrypoint -e/--env --env-from-file -l/--label --name "
                         "-p/--publish --pull -u/--user -v/--volume -w/--workdir",
-                        "--build -d/--detach -i/--interactive --no-deps -T/--no-TTY -t/--tty "
+                        "--build -d/--detach -i/--interactive --no-deps --no-recreate -T/--no-TTY --no-tty -t/--tty "
                         "-q/--quiet --quiet-build --quiet-pull --remove-orphans --rm "
                         "-P/--service-ports --use-aliases -h/--help", interspersed=False),
     "compose up": Spec("--attach --exit-code-from --no-attach --pull --scale -t/--timeout "
