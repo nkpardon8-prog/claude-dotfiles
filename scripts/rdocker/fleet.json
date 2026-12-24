@@ -239,7 +239,7 @@
       "os": "linux",
       "wsl": false,
       "speed": 0.48,
-      "max_slots": 8,
+      "max_slots": 6,
       "heavy_slots": 4,
       "mem_gb": 125,
       "name": "trialvm",
