@@ -150,7 +150,7 @@
       "max_slots": 3,
       "heavy_slots": 0,
       "mem_gb": 16,
-      "enabled": false,
+      "enabled": true,
       "optional": true,
       "classes": ["light", "normal"]
     },
