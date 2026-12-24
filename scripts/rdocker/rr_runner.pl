@@ -51,7 +51,7 @@
 # Detached runs (header run_id): at READY the runner creates $ROOT/spool/<id>.lock (held, flock) and
 # <id>.ctl. On GO it forks a KEEPER (setsid; no ssh fd at all) that owns the slot, spawns the
 # command, appends its stdout/stderr to <id>.out / <id>.err, and writes <id>.rc ("rc=N timeout=S
-# docker=0|1 mac=<hmac-sha256 by the nonce>": the command can read and write ~/rr, never the nonce,
+# docker=0|1 base=0|1 mac=<hmac-sha256 by the nonce>": the command can read and write ~/rr, never the nonce,
 # so it cannot forge a result). The ssh-side process becomes a FOLLOWER: it relays the spool from a
 # byte offset, turns client heartbeats into the mtime of <id>.hb and INT / KILL into lines of <id>.ctl,
 # and prints STARTED / TIMEOUT / DOCKER / EXIT / KEPT. A lost link ends only the follower: the keeper
@@ -72,11 +72,12 @@
 # "<nonce> READY" and waits. It spawns the command ONLY after reading "GO\n" (then prints
 # "<nonce> STARTED"); EOF / INT / heartbeat timeout before GO => exit without running anything.
 # So a laptop that never wrote GO knows the command never ran (=> safe to run it locally).
-# Status lines go to STDERR as "<nonce> READY|STARTED|WAIT ...|BUSY|KEPT ...|DOCKER|TIMEOUT <s>|EXIT <rc>"
+# Status lines go to STDERR as "<nonce> READY|STARTED|WAIT ...|BUSY|KEPT ...|DOCKER|BASE|TIMEOUT <s>|EXIT <rc>"
 # (and "PV <n>" first, when the header has pool_version: the worker's pool version, before any prepare;
 # "PV ?" when it is unknown; "MOVED <s>" when a MOVE ended the slot wait, with that wait; "SLOT <s>" only
 # when a slot was taken, with that wait; "BUSY <s>" when the slot wait ran out, with that wait)
-# (DOCKER, just before EXIT: the command called docker through the shim - rrun never caches it). The nonce is 128
+# (just before EXIT: DOCKER = the command called docker through the shim, never cached; BASE = origin/<branch>
+# here was not the commit header `base` names, so a result that reads it is not cached). The nonce is 128
 # random bits the tested code never sees (not in its env, shim or container labels; those use a
 # separate random label token), so it cannot forge them. Exit = the command's rc (or 128+sig);
 # 65 bad header/overlay/unsafe path, 69 missing bare repo, 70 runner error, 73 no free slot,
@@ -280,6 +281,7 @@ sub main {
     peak_end(\@r0);
     # the command called docker (the shim left its marker): the laptop never caches such a result
     status('DOCKER') if !$lost && -e "$tmp/docker.used";
+    status('BASE') if !$lost && other_base();
     # the command's own exit code, the moment it ends (before cleanup): a link that dies after this
     # is not "lost mid-run" - the laptop has the real result and never re-runs it
     status("EXIT $rc") unless $lost;
@@ -1701,6 +1703,53 @@ sub lock_mirror {
     }
 }
 
+sub git_line {
+    open(my $fh, '-|', @_) or return '';
+    my $line = <$fh> // '';
+    close $fh;
+    chomp $line;
+    $line;
+}
+
+# origin/<branch> is one ref for every run of this repo here, and clients push theirs as
+# refs/rrbase/<wt12>/<branch>. Take each over unless the shared one already contains it: a clone that
+# has not fetched lately must not move origin/dev back under a running guard. A branch that was
+# rewritten (neither contains the other) is taken over.
+sub adopt_bases {
+    my ($bare) = @_;
+    my @git = ('git', '-c', 'core.hooksPath=/dev/null', '-C', $bare);
+    open(my $ls, '-|', @git, 'for-each-ref', '--format=%(objectname) %(refname)', "refs/rrbase/$h{wt12}/")
+        or fail("git for-each-ref: $!");
+    my @pushed = <$ls>;
+    close $ls or fail('git for-each-ref failed');
+    for (@pushed) {
+        my ($sha, $from, $branch) = m{^([0-9a-f]{40}) (refs/rrbase/[0-9a-f]{12}/(\S+))$} or next;
+        my $shared = "refs/remotes/origin/$branch";
+        my $settled = 0;
+        for (1 .. 20) {    # another run may move the shared ref between the read and the write
+            my $now = git_line(@git, 'rev-parse', '-q', '--verify', "$shared^{commit}");
+            $settled = 1, last if $now ne ''
+                && run_cmd(undef, @git, 'merge-base', '--is-ancestor', $sha, $now) == 0;
+            $settled = 1, last if run_cmd(undef, @git, 'update-ref', $shared, $sha, $now || '0' x 40) == 0;
+            select(undef, undef, undef, 0.05);
+        }
+        fail("could not update $shared") unless $settled;    # the client takes another worker
+        run_cmd(undef, @git, 'update-ref', '-d', $from, $sha);
+    }
+}
+
+# Did origin/<branch> here differ from the commits this client sent? It only moves forward, so the end
+# of the run shows every difference. The client's cache keys on its own commits: such a result is not saved.
+sub other_base {
+    my $sent = $h{base} // {};
+    my $bare = "$ROOT/git/$h{repo_slug}.git";
+    for (sort keys %$sent) {
+        next unless /^[A-Za-z0-9._-]+$/;
+        return 1 if $sent->{$_} ne git_line('git', '-C', $bare, 'rev-parse', '-q', '--verify', "refs/remotes/origin/$_");
+    }
+    0;
+}
+
 sub prepare_mirror {
     my $bare = "$ROOT/git/$h{repo_slug}.git";
     fail("bare repo $bare is missing (the laptop pushes it before each run)", 69) unless -d $bare;
@@ -1713,6 +1762,7 @@ sub prepare_mirror {
     # writes at any directory, so refuse it (the janitor never follows one either).
     fail("mirror $mirror is a symlink; refusing (remove it)", 65) if -l $mirror;
     lock_mirror($wdir);
+    adopt_bases($bare);
     if (!-e "$mirror/.git") {    # first run for this laptop worktree: make the mirror once
         remove_tree($mirror) if -e $mirror;
         git('-C', $bare, 'worktree', 'prune');
@@ -2719,8 +2769,8 @@ sub keeper_alive {
 sub rc_mac { Digest::SHA::hmac_sha256_hex($_[0], $nonce) }
 sub write_rc {
     my ($rc) = @_;
-    my $body = sprintf 'rc=%d timeout=%d docker=%d', $rc, $timed_out ? num_or($h{timeout_s}, 0) : 0,
-        -e "$tmp/docker.used" ? 1 : 0;
+    my $body = sprintf 'rc=%d timeout=%d docker=%d base=%d', $rc, $timed_out ? num_or($h{timeout_s}, 0) : 0,
+        -e "$tmp/docker.used" ? 1 : 0, other_base();
     my $t = sp('rc.tmp');
     unlink $t if -l $t || -e _;
     my $fh = spool_new('rc.tmp');
@@ -2734,13 +2784,13 @@ sub hold {
     my $t = (sort { $b <=> $a } time, $last_hb + detach_grace())[0] + 600;
     utime($t, $t, $_[0]);
 }
-# -> {rc, timeout, docker} once the keeper wrote a genuine result, else undef
+# -> {rc, timeout, docker, base} once the keeper wrote a genuine result, else undef
 sub read_rc {
     my $f = sp('rc');
     return undef if -l $f;
-    return undef unless slurp($f) =~ /^(rc=(\d+) timeout=(\d+) docker=([01])) mac=([0-9a-f]{64})\n?\z/;
-    my ($body, $rc, $to, $dk, $mac) = ($1, $2, $3, $4, $5);
-    return $mac eq rc_mac("$run_id $body") ? { rc => $rc, timeout => $to, docker => $dk } : undef;
+    return undef unless slurp($f) =~ /^(rc=(\d+) timeout=(\d+) docker=([01])(?: base=([01]))?) mac=([0-9a-f]{64})\n?\z/;    # base: absent from older keepers
+    my ($body, $rc, $to, $dk, $base, $mac) = ($1, $2, $3, $4, $5, $6);
+    return $mac eq rc_mac("$run_id $body") ? { rc => $rc, timeout => $to, docker => $dk, base => $base } : undef;
 }
 
 # After GO (run_id): fork the keeper, which owns everything from here on; we follow its spool.
@@ -2897,6 +2947,7 @@ sub follow {
     set_nonblock($_, 0) for \*STDOUT, \*STDERR;
     status(sprintf 'TIMEOUT %d', $res->{timeout}) if $res->{timeout};
     status('DOCKER') if $res->{docker};
+    status('BASE') if $res->{base};
     status("EXIT $res->{rc}");
     # the keeper still cleans up (env files, containers, the slot): the client's next run in this
     # worktree must not race it, so wait for it (<= 40 s; the client's backstop is 45 s)

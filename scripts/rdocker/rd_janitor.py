@@ -492,6 +492,7 @@ for my $name (sort readdir $wd) {
     next unless -d $bare && !-l $bare;
     git('-C', $bare, 'worktree', 'prune');
     git('-C', $bare, 'update-ref', '-d', "refs/rrun/$wt12") or print "RRHK err ref $slug $wt12\n";
+    git('-C', $bare, 'update-ref', '-d', "refs/rrbase/$wt12/$_") for qw(dev main master);
     $touched{$bare} = 1;
 }
 }

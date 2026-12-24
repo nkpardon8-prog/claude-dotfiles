@@ -563,6 +563,46 @@ class RunTest(RunBase):
         r = self.rrun("git", "rev-parse", "-q", "--verify", "origin/main")
         self.assertEqual(r.returncode, 1)                       # not present locally: not invented
 
+    def commit_on(self, parent, msg):
+        return self.git("-C", self.wt, "commit-tree", "-p", parent, "-m", msg, "HEAD^{tree}").strip()
+
+    def set_dev(self, sha):
+        self.git("-C", self.wt, "update-ref", "refs/remotes/origin/dev", sha)
+
+    def dev_seen_by_a_run(self):
+        r = self.rrun("git", "rev-parse", "origin/dev")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.strip()
+
+    def test_a_clone_that_is_behind_never_moves_the_shared_base_back(self):
+        """origin/dev on a worker is shared by every Mac's runs: an older one must not replace it."""
+        old = self.git("-C", self.wt, "rev-parse", "HEAD").strip()
+        new = self.commit_on(old, "dev moved")
+        self.set_dev(new)
+        self.assertEqual(self.dev_seen_by_a_run(), new)
+        self.set_dev(old)                                       # a clone that has not fetched
+        self.assertEqual(self.dev_seen_by_a_run(), new)
+        newer = self.commit_on(new, "dev moved again")
+        self.set_dev(newer)
+        self.assertEqual(self.dev_seen_by_a_run(), newer)
+        rewritten = self.commit_on(old, "dev was force-pushed")
+        self.set_dev(rewritten)
+        self.assertEqual(self.dev_seen_by_a_run(), rewritten)
+        bare = os.path.join(self.home, "rr", "git", rd_run.resolve_worktree(self.wt)["slug"] + ".git")
+        self.assertEqual(self.git("-C", bare, "for-each-ref", "refs/rrbase/"), "")    # nothing left behind
+
+    def test_a_push_alone_leaves_the_shared_base_to_the_runs(self):
+        """A run that is still waiting (or only warms) has pushed, but a running guard sees no change."""
+        old = self.git("-C", self.wt, "rev-parse", "HEAD").strip()
+        self.set_dev(self.commit_on(old, "dev moved"))
+        seen = self.dev_seen_by_a_run()
+        self.set_dev(old)
+        wt = rd_run.resolve_worktree(self.wt)
+        bare = os.path.join(self.home, "rr", "git", wt["slug"] + ".git")
+        base = ["+%s:refs/remotes/origin/dev" % old]
+        self.git("-C", self.wt, "push", "-q", "-f", bare, *rd_run.base_on_the_wire(base, wt["wt12"]))
+        self.assertEqual(self.git("-C", bare, "rev-parse", "refs/remotes/origin/dev").strip(), seen)
+
     def test_stopped_before_ready_never_falls_back(self):
         """A tool timeout TERMs rrun while the mini is still preparing; the link then drops.
         That must end the run, not start it on the laptop."""

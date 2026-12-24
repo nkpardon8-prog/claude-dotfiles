@@ -587,7 +587,7 @@ def push(cfg, wt):
         with push_lock(cfg["host"], limit):
             p = subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "-c", "push.recurseSubmodules=no",
                                 "push", "--no-verify", "-q", "-f", "--receive-pack=" + recv, url,
-                                "%s:refs/rrun/%s" % (wt["sha"], wt["wt12"])] + base,
+                                "%s:refs/rrun/%s" % (wt["sha"], wt["wt12"])] + base_on_the_wire(base, wt["wt12"]),
                                cwd=wt["top"], env=env, stdin=subprocess.DEVNULL, capture_output=True,
                                timeout=limit)
     except subprocess.TimeoutExpired:
@@ -617,6 +617,13 @@ def base_refspecs(cfg, top):
         if re.match(rb"^[0-9a-f]{40}$", sha):
             out.append("+%s:%s" % (sha.decode(), ref))
     return out
+
+
+def base_on_the_wire(base, wt12):
+    """The same commits under this lane's own names (refs/rrbase/<wt12>/<branch>). origin/<branch> is
+    shared by every run of the repo on that worker, so a clone that has not fetched must not set it
+    directly: rr_runner.pl adopt_bases moves it, and never back to an older commit."""
+    return [spec.replace(":refs/remotes/origin/", ":refs/rrbase/%s/" % wt12) for spec in base]
 
 
 def push_refused_why(top, err):
@@ -1373,6 +1380,7 @@ class Session:
         self.unavail = None                  # "<nonce> UNAVAIL <why>": the worker refused (share off / memory / no docker)
         self.exit_rc = None                  # "<nonce> EXIT <rc>": the command's own exit code
         self.used_docker = False             # "<nonce> DOCKER": the command called docker (cache: never saved)
+        self.other_base = False              # "<nonce> BASE": origin/<branch> there was not the commit we sent
         self.on_ready = None                 # called on READY, before GO (cache: drop the prepare's output)
         self.waits = 0                       # WAIT lines seen (the runner repeats one every rr_status_every_s)
         self.timed_out = False               # "<nonce> TIMEOUT <s>" (or our own backstop): exit 124
@@ -1546,6 +1554,8 @@ class Session:
             self.timing.started()
         elif word == "DOCKER":
             self.used_docker = True
+        elif word == "BASE":
+            self.other_base = True
         elif word == "EXIT":
             try:
                 self.exit_rc = int(rest.strip())  # the command ended with this; a later drop is no loss
@@ -3754,6 +3764,8 @@ def runner_frames(h, wt, argv, env, deps, tar, envs, deleted, job, pool, outputs
     header = {"nonce": nonce, "repo_slug": wt["slug"], "wt12": wt["wt12"], "sha": wt["sha"],
               "relcwd": wt["relcwd"], "argv": argv, "env": env, "deleted": deleted,
               "tar_len": len(tar), "env_files": envs,
+              "base": {ref.rsplit("/", 1)[1]: sha for sha, ref in
+                       (s.lstrip("+").split(":", 1) for s in wt.get("base") or ())},
               "stamps": {"dirs": deps, "npm_args": []},
               "slots": cfg.get("rr_slots", 1), "wait_min": wait_min(cfg),
               "slots_base": cfg.get("rr_slots_base", cfg.get("rr_slots", 1)),
@@ -3880,7 +3892,7 @@ def attempt(h, wt, argv, env_pairs, timing, t0, job, pool, outputs=(), deps=None
             return "lost", "lost %s before the command started (it never ran there)" % label(h)
         if att is not None:
             rc = att.final_rc
-            for k in ("exit_rc", "exit_at", "used_docker", "timed_out", "gone", "no_db_n", "heap_oom", "no_file",
+            for k in ("exit_rc", "exit_at", "used_docker", "other_base", "timed_out", "gone", "no_db_n", "heap_oom", "no_file",
                       "vfail", "vfail_n"):
                 setattr(sess, k, getattr(att, k))
     secs = time.monotonic() - t0
@@ -3939,6 +3951,8 @@ def attempt(h, wt, argv, env_pairs, timing, t0, job, pool, outputs=(), deps=None
             return "isa", ("%s crashed with SIGILL (exit 132, illegal instruction): its CPU lacks an instruction "
                            "this repo's code uses" % h.name)
         if cache is not None:
+            if sess.other_base and cache.keys_base:
+                cache.taint("origin/<branch> on the worker was not the commit this clone has")
             cache.attempt_done(h.name, rc, sess.used_docker, bool(sess.ints or sess.first_sig), sess.node_major)
         unsent = unsent_script(argv, wt, sess.no_file) if rc != 0 else None
         if sess.timed_out and rc == EXIT_TIMEOUT:

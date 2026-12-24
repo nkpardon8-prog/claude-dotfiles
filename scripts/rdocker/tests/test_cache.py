@@ -446,6 +446,21 @@ class CacheE2E(test_run.RunBase):
         self.rrun("vitest", "run", VITEST_RC="75")
         self.assertEqual(self.runs(), 6)
 
+    def test_a_result_made_against_another_dev_is_not_saved(self):
+        """The key holds this clone's origin/dev; a worker that already has a newer one ran against that."""
+        old = self.git("-C", self.wt, "rev-parse", "HEAD").strip()
+        new = self.git("-C", self.wt, "commit-tree", "-p", old, "-m", "dev moved", "HEAD^{tree}").strip()
+        wfile(os.path.join(self.wt, "vitest.config.ts"), "// runs what changed since origin/dev\n")
+        def go(dev):
+            self.git("-C", self.wt, "update-ref", "refs/remotes/origin/dev", dev)
+            r = self.rrun("vitest", "run")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return self.runs()
+        self.assertEqual((go(new), go(new)), (1, 1))        # the same dev: saved and replayed
+        self.assertEqual((go(old), go(old)), (2, 3))        # behind: runs each time, nothing saved
+        os.unlink(os.path.join(self.wt, "vitest.config.ts"))
+        self.assertEqual((go(old), go(old)), (4, 4))        # reads no base: saved whatever dev is
+
     def test_every_change_to_what_rrun_ships_misses_and_nothing_else_does(self):
         def go(**env):
             before = self.runs()
@@ -517,8 +532,9 @@ class CacheE2E(test_run.RunBase):
         os.symlink("real.config.ts", os.path.join(self.wt, "vitest.config.ts"))
         self.git("-C", self.wt, "add", "real.config.ts", "vitest.config.ts")
         self.git("-C", self.wt, "commit", "-qm", "link")
+        self.git("-C", self.wt, "update-ref", "refs/remotes/origin/dev", "HEAD~1")    # what the worker has
         self.assertEqual((go("vitest", "run"), go("vitest", "run")), ("miss", "hit"))
-        self.git("-C", self.wt, "update-ref", "refs/remotes/origin/dev", "HEAD~1")
+        self.git("-C", self.wt, "update-ref", "refs/remotes/origin/dev", "HEAD")
         self.assertEqual(go("vitest", "run"), "miss")
         self.git("-C", self.wt, "rm", "-q", "vitest.config.ts", "real.config.ts")
         self.git("-C", self.wt, "commit", "-qm", "unlink")
