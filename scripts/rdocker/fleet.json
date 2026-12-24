@@ -268,7 +268,7 @@
       "os": "linux",
       "wsl": true,
       "speed": 0.62,
-      "max_slots": 2,
+      "max_slots": 4,
       "heavy_slots": 0,
       "classes": ["light", "normal", "db"],
       "mem_gb": 10,
