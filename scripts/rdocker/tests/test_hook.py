@@ -781,6 +781,26 @@ class DecisionLog(HookBase):
         self.assertEqual(first["cmd"], "npx vitest run src/a.test.ts")
         self.assertEqual(oct(os.stat(os.path.join(self.home, ".local", "state", "rdocker", "hook.log")).st_mode & 0o777), "0o600")
 
+    def test_a_folder_held_in_a_variable_is_followed(self):
+        """`R=/repo; cd $R && <check>` ran a 10 GB type check on the Mac: the folder was not known."""
+        up, base = os.path.split(self.proj)
+        run = "npx vitest run src/a.test.ts"
+        for before in (f"R={self.proj}; cd $R && ", f"R={self.proj}\ncd $R\n", f'R="{self.proj}"; cd "$R" && ',
+                       f"P={up}; cd ${{P}}/{base} && ", f"P={up} N=1; R=$P/{base}; cd $R; ", f"cd $D; cd {self.proj} && "):
+            self.run_cmd(before + run)
+            self.assertEqual([self.log()[-1][k] for k in ("d", "why")], ["routed", "ok"], before)
+        for before in ("cd $R && ", f"R={self.proj}; R=$(pwd); cd $R && ", f"R={self.proj}; read R; cd $R && ",
+                       f"R={self.proj}; cd $R/* && ", f"R='{self.proj}/$X'; cd $R && ", f"R={self.proj}; cd $R$X && ",
+                       f"R={self.proj}; unset R; cd $R && ", f"R={base}; cd $R && ",
+                       f"R={self.proj}; R=$(git rev-parse --show-toplevel); cd $R && ",
+                       f'R={self.proj}; R="/b c"; cd $R && ', f"R={self.proj}; IFS= read -r R; cd $R && ",
+                       f"R={self.proj}; builtin unset R; cd $R && ", f"R={self.proj}; R+=/b; cd $R && ",
+                       f"R={self.proj}; eval $X; cd $R && ", f"R={self.proj} | cat; cd $R && ",
+                       f"R={self.proj} & cd $R && ", f"true || R={self.proj}; cd $R && ", 'cd "~/p" && ',
+                       "P=/tmp; " + "P=$P$P; " * 40 + "cd $P && "):
+            self.run_cmd(before + run)
+            self.assertEqual(self.log()[-1]["d"], "local", before)
+
     def test_secrets_are_redacted_and_long_commands_cut(self):
         self.run_cmd(f"DATABASE_URL=postgres://u:{'s3cret'}@db.x/y TOKEN=abc123 npm run test:db -- a " + "x" * 600)
         line = self.log()[0]

@@ -809,18 +809,53 @@ class Builds:
         return bool(rd_pool.outputs_for(self.cfg, wt["slug"], rd_pool.build_pkg_dir(wt["relcwd"], words)))
 
 
+CD_VAR_RE = re.compile(r"\$(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)\})")
+MAX_PATH_CHARS = 1024
+
+
+def plain_path(raw, known):
+    """A raw shell word as the path it names: a plain path, whole or in double quotes, whose variables
+    are all in `known` ({NAME: path}). None for anything else."""
+    quoted = len(raw) > 1 and raw[0] == raw[-1] == '"'
+    if quoted:
+        raw = raw[1:-1]
+    path = CD_VAR_RE.sub(lambda m: known.get(m.group(1) or m.group(2), "$"), raw)
+    if len(path) > MAX_PATH_CHARS or (quoted and path[:1] == "~") or not SIMPLE_FILE_RE.fullmatch(path):
+        return None
+    return path
+
+
+def still_known(text, known):
+    """`known` after a segment that is no plain assignment: a name it mentions other than as $NAME or
+    ${NAME} may have changed (read R, unset R, R+=x, R=$(...)); eval and source can change any."""
+    if re.search(r"(^|\s)(eval|source|\.)\s", text):
+        return {}
+    return {n: v for n, v in known.items()
+            if not re.search(r"(?<![A-Za-z0-9_$])(?<!\$\{)%s(?![A-Za-z0-9_])" % n, text)}
+
+
 def seg_cwds(cmd, segs, masked, start):
-    """cwd of each segment: `start`, moved by plain `cd <simple path>` segments (None = unknown)."""
-    out, cur = [], start
-    for s, e, _ in segs:
+    """cwd of each segment: `start`, moved by `cd <plain path>` segments, also through a variable that an
+    earlier segment set to a plain absolute path (`R=/repo; cd $R`). None = unknown."""
+    out, cur, known = [], start, {}
+    ops_after = [op for _, _, op in segs[1:]] + [""]
+    for (s, e, op), op_after in zip(segs, ops_after):         # op: the operator before the segment
         out.append(cur)
-        words = WORD_RE.findall(masked[s:e])
-        if words and words[0] == "cd":
-            raw = cmd[s:e].split()
-            if cur and len(words) == 2 and len(raw) == 2 and SIMPLE_FILE_RE.fullmatch(raw[1]):
-                cur = os.path.normpath(os.path.join(cur, os.path.expanduser(raw[1])))
-            else:
-                cur = None
+        text = cmd[s:e]
+        raw = text.split()
+        surely_set_here = op not in ("|", "|&", "||") and op_after not in ("|", "|&", "&")
+        if raw[:1] == ["cd"]:
+            path = plain_path(raw[1], known) if len(raw) == 2 else None
+            path = os.path.expanduser(path) if path else None
+            cur = os.path.normpath(os.path.join(cur or "/", path)) if path and (cur or path[0] == "/") else None
+        elif raw and surely_set_here and all(ASSIGN_RE.match(w) for w in raw):
+            for name, value in (w.split("=", 1) for w in raw):
+                path = plain_path(value, known)
+                known.pop(name, None)
+                if path and path[0] == "/":
+                    known[name] = path
+        else:
+            known = still_known(text, known)
     return out
 
 
