@@ -223,6 +223,18 @@ for _emptied in "$TAKEN
   expect "delivered after: $(printf '%s' "$_emptied" | tail -1 | cut -c1-70)" "$([ "$(pairs)" = 1+1 ] && echo 1)"
 done
 
+notice() { printf '{"type":"queue-operation","operation":"%s","content":"<task-notification>\\n<tool-use-id>%s</tool-use-id>"}\n' "$1" "$2"; }
+STARTED_HERE='{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_ours","name":"Bash"}]}}'
+echo "== a finished-job notice for a subagent waits in this queue until that subagent takes it: not ours to wait for =="
+reset; arm; { printf '%s\n' "$STARTED_HERE"; notice enqueue toolu_helper; } >> "$TRANSCRIPT"; turn_starts; turn_ends
+stop_hook; wait_helper
+expect "delivered" "$([ "$(pairs)" = 1+1 ] && echo 1)"
+
+echo "== a notice for a job this session started, still waiting beside one a subagent took: nothing typed =="
+reset; arm; { printf '%s\n' "$STARTED_HERE"; notice enqueue toolu_ours; notice enqueue toolu_helper; notice remove toolu_helper; } >> "$TRANSCRIPT"; turn_starts; turn_ends
+AUTO_COMPACT_READY_TIMEOUT_SEC=2 stop_hook; wait_helper
+expect "nothing typed" "$([ "$(writes)" = 0 ] && logged 'reason=never-idle')"
+
 echo "== a transcript that does not say idle: nothing typed =="
 reset; arm; : > "$TRANSCRIPT"; AUTO_COMPACT_READY_TIMEOUT_SEC=2 stop_hook; wait_helper
 expect "nothing typed" "$([ "$(writes)" = 0 ] && logged 'reason=never-idle')"
