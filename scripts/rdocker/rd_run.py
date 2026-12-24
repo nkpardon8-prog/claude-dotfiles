@@ -1437,7 +1437,7 @@ class Session:
             note("%sstill %s; waited %s" % (self.tag, head, fmt_wait(waited)))
             return
         parts = []
-        if kv.get("busy") and kv.get("slots"):
+        if kv.get("busy", "0") != "0" and kv.get("slots"):    # 0 = a gate answered before the slots were counted
             parts.append("%s of %s slots busy" % (kv["busy"], kv["slots"]))
         gate = {"heavy": "every heavy-job slot is taken", "mem": "not enough free memory for this job",
                 "push": "a dev push goes first here"}

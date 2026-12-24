@@ -1138,6 +1138,23 @@ class MoverUnit(unittest.TestCase):
         self.assertEqual(rd_run.STAGES["slot_s"], 39.5)
 
 
+class QueueLine(unittest.TestCase):
+    def line(self, wait):
+        s = rd_run.Session({"rr_wait_min": 30}, [], "0" * 32, rd_run.Timing(False))
+        s.host_name, s.waits, s.wait_since, s.wait_eta_s = "hp", 1, time.monotonic(), 120
+        with mock.patch.object(rd_run, "note") as said:
+            s.wait_note(wait)
+        return said.call_args[0][0]
+
+    def test_no_slot_count_when_a_gate_answered_before_the_slots_were_counted(self):
+        line = self.line("holder=? age=0 busy=0 slots=8 ahead=4 gate=heavy")
+        self.assertNotIn("slots busy", line)
+        self.assertIn("every heavy-job slot is taken", line)
+
+    def test_slot_count_when_the_slots_were_counted(self):
+        self.assertIn("8 of 8 slots busy", self.line("holder=x age=9 busy=8 slots=8 ahead=4"))
+
+
 class Retry(unittest.TestCase):
     def test_push_s_is_the_push_alone_after_an_earlier_attempt(self):
         rd_run.STAGES.clear()
