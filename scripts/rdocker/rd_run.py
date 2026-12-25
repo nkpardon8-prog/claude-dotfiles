@@ -900,7 +900,8 @@ def deps_dirs(top, relcwd, argv):
     `--prefix X` in argv (relative to cwd). Not the repo root by default: a monorepo root's lockfile
     can be out of sync (npm ci refuses) and the command never loads its packages (2026-10-15)."""
     out = []
-    if not relcwd:
+    # dentall's demo generator runs from client/ but loads server/'s ts-morph
+    if not relcwd or any(a == "gen:demo-endpoints" or a.endswith("gen-demo-endpoints.mjs") for a in argv):
         # a repo-root command (`release:rehearse:migrations`, `run-guard-tier.mjs`) can load a
         # subproject's packages without naming it: keep every first-level subdir with a lockfile that
         # git tracks, or that is installed on the laptop. An untracked lockfile dir with no node_modules

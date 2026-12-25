@@ -176,7 +176,10 @@ CHECKER_ALLOW = {
     "check:upload-scan-coverage", "check:workflow-test-coverage"}
 CHECKER_BODY_RE = re.compile(r"node (--max-old-space-size=[0-9]+ )?scripts/check-[A-Za-z0-9._-]+\.mjs")         # fullmatch
 # 4 GB checkers (rd_pool._BIG_CHECK_RE) that no package.json script names, by path in the repo; a --write* run stays here
-NODE_ALLOW = {"scripts/route-matrix-extract.mjs"}
+# dentall's demo generator: only `--check` is read-only. Without it, it writes source files in this checkout,
+# and rrun copies nothing back for it, so that form stays here whatever pattern matches.
+GEN_SCRIPT, GEN_FILE = "gen:demo-endpoints", "gen-demo-endpoints.mjs"
+NODE_ALLOW = {"scripts/route-matrix-extract.mjs", "client/scripts/" + GEN_FILE}
 CHECKER_NAME_RE = re.compile(r"^(check|verify|lint|typecheck|type-check)([:._-]|$)")
 # a checker's body (and a `node` script's npm body) must not attach a debugger, measure coverage,
 # update, watch, or set ANY variable first
@@ -245,7 +248,8 @@ HEAVY_LOOK_RE = re.compile(
     r"(^|[\s;&|(/])(tsc|vitest|jest|eslint)(\s|$)|test:db|run-guard-tier|test-with-db"
     r"|\b(npm|pnpm|yarn|bun)\b[^\n;&|]*?\s(test|t|typecheck|type-check|lint|check|verify|build)([:\s]|$)"
     r"|\b(npm|pnpm|yarn|bun)\b[^\n;&|]*?\srun\s+(-\S+\s+)*(test|typecheck|type-check|lint|check|verify|build)"
-    r"|\bnode\b[^\n;&|]*?\s\S*(check|guard|selftest|verify|route-matrix-extract)\S*\.[mc]?js")
+    r"|\bnode\b[^\n;&|]*?\s\S*(check|guard|selftest|verify|route-matrix-extract|gen-demo-endpoints)\S*\.[mc]?js"
+    r"|gen:demo-endpoints")
 # rd_run.short_argv's userinfo rule, widened: userinfo may hold `/` (a password)
 URL_USERINFO_RE = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*://)[^\s@'\"]*@")
 ASSIGN_VALUE_RE = re.compile(r"(^|[\s;&|(])([A-Za-z_][A-Za-z0-9_]*)=(\"[^\"]*\"|'[^']*'|\S*)")
@@ -1214,6 +1218,16 @@ def judge(words, cwd, pattern_hit, dec=None, quoted=False, why=None):
     if any(w.startswith(LONG_VETO) for w in core):
         return why_no(why, "veto-flag", False)
     job = parse_job(core)
+    script = job.get("script") if job else None
+    if script == GEN_SCRIPT or any(os.path.basename(w) == GEN_FILE for w in core):
+        # `npm run x --check` without `--` is npm's own flag: the script would still write
+        args = job["args"] if script else core
+        if script and "--" in args:
+            args = args[args.index("--"):]
+        elif script:
+            args = []
+        if "--check" not in args:
+            return why_no(why, "writes-files", False)
     if os.path.basename(core[0]) == "pnpm" or (pnpm_root(cwd, top) and "/" not in core[0]
                                                and not (job and job.get("prefix"))):
         ok = bool(pnpm_root(cwd, top)) and not quoted and core == strip_redirects(dec) \
@@ -1246,7 +1260,8 @@ def judge(words, cwd, pattern_hit, dec=None, quoted=False, why=None):
         if pattern_hit:
             return True
         ok = bool(job["runner"] == "npm" and (SCRIPT_RE.match(name) or CHECKER_NAME_RE.match(name))
-                  and body is not None and lock)
+                  and body is not None and lock) \
+            or bool(name == GEN_SCRIPT and body == "node scripts/" + GEN_FILE and lock)
         return ok or why_no(why, "script-unknown", False)
     tool, args = job["tool"], job["args"]
     if tool == "vitest" and (not args or args[0] != "run"):

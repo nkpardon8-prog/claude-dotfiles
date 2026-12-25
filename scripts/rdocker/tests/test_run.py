@@ -353,6 +353,10 @@ class RunTest(RunBase):
         self.assertEqual(rd_run.deps_dirs(top, "", ["npm", "run", "x"]), ["server", ""])
         self.assertEqual(rd_run.deps_dirs(top, "client", ["npm", "test"]), ["client"])
         self.assertEqual(rd_run.deps_dirs(top, "", ["npm", "--prefix", "client", "run", "t"]), ["server", "", "client"])
+        # dentall's demo generator loads server/'s ts-morph even when run from client/
+        for argv in (["npm", "run", "gen:demo-endpoints", "--", "--check"],
+                     ["node", "scripts/gen-demo-endpoints.mjs", "--check"]):
+            self.assertEqual(rd_run.deps_dirs(top, "client", argv), ["server", "client"])
         self.assertEqual(rd_run.deps_dirs(top, "server", ["npm", "--prefix=../client", "--prefix", "/etc"]),
                          ["server", "client"])
 

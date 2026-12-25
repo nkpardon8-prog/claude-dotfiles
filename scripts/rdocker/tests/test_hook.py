@@ -305,6 +305,55 @@ class HookBase(unittest.TestCase):
         return hso["updatedInput"]["command"]
 
 
+class DemoGeneratorAndTscShapes(HookBase):
+    """The shapes that ran on the agents' Mac on 2026-12-24 (a generator + typechecks, 2-3.4 GB each)."""
+
+    def setUp(self):
+        super().setUp()
+        self.proj = project(self.home, "dentall", scripts={"dev": "vite"})
+        client = os.path.join(self.proj, "client")
+        os.makedirs(os.path.join(client, "scripts"))
+        with open(os.path.join(client, "scripts", "gen-demo-endpoints.mjs"), "w") as f:
+            f.write("")
+        with open(os.path.join(client, "package.json"), "w") as f:
+            json.dump({"scripts": {"gen:demo-endpoints": "node scripts/gen-demo-endpoints.mjs"}}, f)
+        with open(os.path.join(client, "package-lock.json"), "w") as f:
+            f.write("{}")
+
+    def test_the_read_only_check_routes(self):
+        for cmd, want in (
+                ("npm --prefix client run gen:demo-endpoints -- --check",
+                 "rrun npm --prefix client run gen:demo-endpoints -- --check"),
+                ("cd client && npm run gen:demo-endpoints -- --check 2>&1 | tail",
+                 "cd client && rrun npm run gen:demo-endpoints -- --check 2>&1 | tail"),
+                ("node client/scripts/gen-demo-endpoints.mjs --check",
+                 "rrun node client/scripts/gen-demo-endpoints.mjs --check"),
+                ("cd client && node scripts/gen-demo-endpoints.mjs --check",
+                 "cd client && rrun node scripts/gen-demo-endpoints.mjs --check")):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.rewritten(cmd), want)
+
+    def test_the_writing_form_stays_here(self):
+        # rrun copies no source file back: a routed write run would silently lose its output
+        for cmd in ("cd client && npm run gen:demo-endpoints",
+                    "npm --prefix client run gen:demo-endpoints",
+                    "cd client && npm run gen:demo-endpoints --check",   # npm's flag: the script still writes
+                    "node client/scripts/gen-demo-endpoints.mjs",
+                    "cd client && node scripts/gen-demo-endpoints.mjs",
+                    "node --max-old-space-size=8192 client/scripts/gen-demo-endpoints.mjs",   # heavy-heap pattern
+                    "cd client && npm run dev", "node server.js",
+                    "RRUN=0 node client/scripts/gen-demo-endpoints.mjs --check"):
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(self.rewritten(cmd))
+
+    def test_typecheck_shapes(self):
+        for cmd in ("npm exec tsc -- --noEmit", "npm exec -- tsc --noEmit", "npx tsc --noEmit",
+                    "node_modules/.bin/tsc --noEmit", "tsc -p tsconfig.check.json --noEmit"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.rewritten(cmd), "rrun " + cmd)
+        self.assertIsNone(self.rewritten("RRUN=0 npm exec tsc -- --noEmit"))
+
+
 class RewriteMatrix(HookBase):
     def test_positive(self):
         for cmd, want in POSITIVE:
