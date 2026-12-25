@@ -33,6 +33,7 @@ dependent() {
   git -C "$1" worktree list --porcelain | sed -n 's/^worktree //p' | while IFS= read -r w; do
     [ "$w" = "$1" ] && continue
     case "$w" in "$1"/*) echo "$w is inside it"; break;; esac
+    [ -L "$w" ] && continue    # a worktree moved behind a link is never read: its drive may hang every read
     for n in "$w"/node_modules "$w"/*/node_modules; do
       [ -L "$n" ] && case "$(cd "$n" 2>/dev/null && pwd -P)" in "$1"/*) echo "$w uses its packages"; break;; esac
     done

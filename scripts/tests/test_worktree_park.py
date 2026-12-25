@@ -121,6 +121,20 @@ class WorktreePark(unittest.TestCase):
         os.symlink("../a wt/node_modules", os.path.join(self.other, "node_modules"))
         self.refused("uses its packages")
 
+    def test_a_worktree_moved_behind_a_link_is_never_read(self):
+        """Folders moved to the external drive left a symlink at their old path; that drive stalled
+        (2026-12-24) and every park hung listing them. Proof the link is not followed: its target holds
+        a package link that would otherwise stop the park."""
+        moved = os.path.join(os.path.dirname(self.main), "drive", "other")
+        os.makedirs(os.path.dirname(moved))
+        os.rename(self.other, moved)
+        os.symlink(moved, self.other)
+        self.put(self.wt, "node_modules/p/i.js", "x\n")
+        os.makedirs(os.path.join(moved, "client"))
+        os.symlink(os.path.join(self.wt, "node_modules"), os.path.join(moved, "client", "node_modules"))
+        self.park()
+        self.assertFalse(self.has("src/app.ts"))
+
     def test_the_shared_exclude_file_keeps_its_last_line(self):
         with open(os.path.join(self.main, ".git/info/exclude"), "a") as f:
             f.write("mysecret")
