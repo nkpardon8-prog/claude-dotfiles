@@ -42,7 +42,7 @@
       ],
       "speed": 1.52,
       "max_slots": 6,
-      "heavy_slots": 3,
+      "heavy_slots": 2,
       "mem_gb": 32,
       "enabled": true,
       "ts_key_expiry": "2027-05-09",
