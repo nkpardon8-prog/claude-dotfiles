@@ -492,7 +492,7 @@ that one worker, even while others sit idle.
   hp: about 2 min (2 ahead); 4 of 4 slots busy; held longest by <repo> (<owner>) for 120s; waits here up
   to 60 min, moving if another worker becomes clearly faster`, then a short `rrun: still queued on
   hp: about 1 min (next in line); waited 1 min` every `rr_status_every_s` (60 s). **No bounce
-  (2026-11-13):** the job waits there for all of `rr_wait_min` (60; 30 until 2026-12-24, when a full pool's line was just over 30 min and half the jobs quit right before their turn) → exit 73; before, a runner answered
+  (2026-11-13):** the job waits there for all of `rr_wait_min` (180 since 2026-12-24 afternoon, when lines reached 158 min estimated and jobs quit at 60 right before their turn; 60 that morning, 30 before) → exit 73; before, a runner answered
   busy after 120 s and the job hopped to another worker (68 bounces a day, 15,025 s, one DB test 367 s
   between hp and the laptop). While it waits, rrun re-plans `rr_move_first_s` (3 s) after the runner's
   first WAIT, then every `rr_move_poll_s` (15 s; four times less often with 3 or more runs ahead of it, because the checks
