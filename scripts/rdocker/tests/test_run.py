@@ -284,6 +284,22 @@ class RunBase(unittest.TestCase):
         os.symlink("a.txt", os.path.join(wt, "link.txt"))            # plain symlink: never sent
 
 
+class ActiveRunsPidReuse(unittest.TestCase):
+    def test_a_reused_pid_is_not_the_run_it_recorded(self):
+        """communications 2026-12-24: the Mac restarted at 13:42, the 13:30 run's pid became
+        ssh-agent's, and `rdocker status` showed the dead run as running on win1 for hours. A pid
+        counts as the run only if that process started no later than the run did."""
+        now = time.time()
+        with tempfile.TemporaryDirectory() as d:
+            state = os.path.join(d, "rrun.json")
+            me = str(os.getpid())
+            for ts, want in ((now, [me]), (now - 10 * 86400, [])):
+                with open(state, "w") as f:
+                    json.dump({"active": {me: {"ts": ts, "argv": "x", "host": "w"}}}, f)
+                with mock.patch.object(rd_run.rd_common, "RRUN_STATE", state):
+                    self.assertEqual([k for k, _ in rd_run.active_runs(now)], want)
+
+
 class RunTest(RunBase):
     # ---------------------------------------------------------------------------- end to end
     def test_happy_path_rc_and_argv(self):

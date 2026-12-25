@@ -1923,7 +1923,7 @@ def record(target, argv, rc, secs, wt12=None, start=False, cap=None, pred=None, 
 
     def apply(cur):
         cur = cur if isinstance(cur, dict) else {}
-        active = {k: v for k, v in (cur.get("active") or {}).items() if k != pid and alive_pid(k)}
+        active = {k: v for k, v in live_runs(cur.get("active") or {}).items() if k != pid}
         if start:
             o = owner_info()
             active[pid] = {"ts": time.time(), "argv": short_argv(argv), "wt12": wt12, "host": target,
@@ -1953,6 +1953,38 @@ def alive_pid(pid):
         return False
 
 
+def _etime_s(t):
+    """ps etime `[[dd-]hh:]mm:ss` -> seconds."""
+    d, _, hms = t.rpartition("-")
+    parts = [int(x) for x in hms.split(":")]
+    while len(parts) < 3:
+        parts.insert(0, 0)
+    return (int(d) if d else 0) * 86400 + parts[0] * 3600 + parts[1] * 60 + parts[2]
+
+
+def live_runs(active, now=None):
+    """rrun.json "active" entries whose pid is still that rrun: alive, and its process started no later
+    than the entry (a restart hands the pid to another process: a 13:30 run's pid was ssh-agent's
+    from 13:42, 2026-12-24). One ps for all pids; an entry without a start time counts if alive."""
+    now = time.time() if now is None else now
+    pids = [k for k, v in active.items() if isinstance(v, dict) and str(k).isdigit() and alive_pid(k)]
+    if not pids:
+        return {}
+    try:
+        out = subprocess.run(["ps", "-o", "pid=,etime=", "-p", ",".join(pids)], capture_output=True,
+                             text=True, timeout=10).stdout
+        started = {f[0]: now - _etime_s(f[1]) for f in (l.split() for l in out.splitlines()) if len(f) == 2}
+    except (OSError, ValueError, subprocess.SubprocessError):
+        started = {}
+    keep = {}
+    for k in pids:
+        ts = active[k].get("ts")
+        if k in started and isinstance(ts, (int, float)) and started[k] > ts + 2:
+            continue
+        keep[k] = active[k]
+    return keep
+
+
 def status_row(now):
     """-> (ok, label, detail) for `rdocker status` (from rrun.json only; no ssh)."""
     st = rd_common.load_json(rd_common.RRUN_STATE, {})
@@ -1961,7 +1993,7 @@ def status_row(now):
     d = "never run" if not last else "last run %s rc=%s (%s, %ss: %s)" % (
         _ago(last.get("ts", now), now), last.get("rc"), last.get("target"), last.get("secs"),
         last.get("argv"))
-    active = [v for k, v in (st.get("active") or {}).items() if isinstance(v, dict) and alive_pid(k)]
+    active = list(live_runs(st.get("active") or {}, now).values())
     d += "; mini slot " + ("busy (%s)" % ", ".join("%s, %s" % (a.get("argv"), _ago(a.get("ts", now), now))
                                                    for a in active) if active
                            else "free as far as this laptop knows")
@@ -1972,7 +2004,7 @@ def active_runs(now=None):
     """This machine's rrun runs in flight (rrun.json, live pids only) -> [(pid, entry)], oldest first."""
     st = rd_common.load_json(rd_common.RRUN_STATE, {})
     act = (st.get("active") if isinstance(st, dict) else None) or {}
-    out = [(k, v) for k, v in act.items() if isinstance(v, dict) and alive_pid(k)]
+    out = list(live_runs(act, now).items())
     return sorted(out, key=lambda kv: kv[1].get("ts") or 0)
 
 
