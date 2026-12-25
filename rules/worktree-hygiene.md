@@ -22,12 +22,13 @@ A Mac under 10 GB free is in trouble: swap and builds then fill the rest and the
 - Start no local heavy work: generators, type-checks, builds and tests go through `rrun`, never several
   local copies at once.
 - Clear `node_modules` in your own finished worktrees, and park or list the ones you are done with.
-- `scripts/disk-floor.sh` (launchd, every 5 minutes on the agents' Mac mini) cleans automatically
-  below the floor: package caches, then `node_modules` in worktrees idle 2+ days, then it moves
-  worktrees idle 7+ days to the external drive and leaves a symlink at the old path, so the folder,
-  branch, notes and uncommitted work stay where agents expect them. It skips KEEP, PARKED, stats,
-  in-use folders and any folder with a chat active within the idle limit. Its log is
-  `~/.claude/disk-floor.log`.
+- `scripts/disk-floor.sh` (launchd, every 5 minutes on the agents' Macs) cleans automatically below
+  the floor: package caches, then `node_modules` in worktrees idle 2+ days. It skips KEEP, PARKED,
+  stats, in-use folders and any folder with a chat active within the idle limit, and it moves
+  nothing. Past that, freeing space is each owner's job: remove a throwaway checkout as soon as its
+  run ends. Status line: `~/.claude/disk-floor.last`; log: `~/.claude/disk-floor.log`.
+- A worktree path that is a symlink into `/Volumes/rd-temp` cannot be opened (that drive stalled on
+  2026-12-24): never list or `cd` into it; ask the pool steward (`online-docker`).
 
 ## What to clear
 - Default: delete only that worktree's `node_modules` (the root and the app subfolders one level
