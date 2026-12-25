@@ -54,6 +54,8 @@ done
 above && { log "back to $(free_gb) GB"; exit 0; }
 # 3. move long-idle worktrees to the drive
 mount | grep -q " on $DRIVE " || [ -d "$D" ] || { log "drive $DRIVE not mounted: cannot move"; exit 0; }
+answers() { ( ls "$1" >/dev/null 2>&1 ) & local p=$! i; for i in 1 2 3 4 5 6 7 8 9 10; do kill -0 $p 2>/dev/null || { wait $p; return; }; sleep 0.5; done; kill $p 2>/dev/null; return 1; }
+answers "$DRIVE" || { log "drive $DRIVE not answering within 5 s: no moves (unplug/replug it)"; exit 0; }
 mkdir -p "$D"
 trees | while read -r w; do
   above && break
