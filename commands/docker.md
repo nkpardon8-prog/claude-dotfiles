@@ -551,7 +551,10 @@ that one worker, even while others sit idle.
   (`rr_timeout_pred_x`, at most `rr_timeout_max_min` 240; never lowered), announced as `rrun: this job is
   predicted to take ~N min on hp, longer than its 30 min normal cap: its cap is M min for this run`
   (2026-11-14: 20 of 41 exit-124 runs had a prediction above their cap). Every `test:db:<x>`
-  script (`test:db:migrated`, `test:db:rls`, ...) is a db job. At the cap the worker TERMs the
+  script (`test:db:migrated`, `test:db:rls`, ...) is a db job. So is a command that runs the docker CLI
+  itself, or a `bash x.sh` whose script does (`docker ps`, `docker run`, `docker compose` ...; a comment or a
+  message that only mentions docker does not count): only the db class is placed on a worker with Docker
+  (2026-12-25: a dev push stopped because its smoke script was classed normal and went to airm2, which has none). At the cap the worker TERMs the
   command's process group (KILL 10 s later, then checks it is empty), frees the slot, logs `outcome=timeout rc=124` in `runs.log`, and
   rrun exits **124** (like `timeout(1)`) with `rrun: infra (exit 124 ...; hit its 30 min wall-clock cap
   on hp ...)`. A command's own `timeout` that exits 124 is reported `fail`, never `infra`: the class

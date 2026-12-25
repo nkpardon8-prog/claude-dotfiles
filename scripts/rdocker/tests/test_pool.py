@@ -73,6 +73,27 @@ class Classify(unittest.TestCase):
         self.assertFalse(rd_pool.classify(["bash", "unit.sh"], cwd=d)["db"])
         self.assertFalse(rd_pool.classify(["bash", "missing.sh"], cwd=d)["db"])
 
+    def test_a_job_that_runs_docker_itself_goes_to_a_worker_with_docker(self):
+        """2026-12-25: a dev push stopped because its smoke script (`docker ps`, then throwaway Postgres
+        containers) was classed normal and placed on airm2, which has no Docker. Only the db class is placed
+        on a Docker worker. A script that only mentions docker (a comment, a message) stays as it was."""
+        d = tempfile.mkdtemp(); self.addCleanup(shutil.rmtree, d)
+        with open(os.path.join(d, "smoke.sh"), "w") as f:
+            f.write("set -e\nif ! docker ps >/dev/null 2>&1; then\n  echo 'INFRA: docker daemon not reachable' >&2\n"
+                    "  exit 3\nfi\nnode 01-smoke.mjs\n")
+        with open(os.path.join(d, "talks.sh"), "w") as f:
+            f.write("# connects through `docker exec psql` on the CI host\n"
+                    "echo 'docker daemon not reachable is an infra result'\nnpx vitest run src/a.test.ts\n")
+        self.assertEqual(rd_pool.classify(["bash", "smoke.sh"], cwd=d)["cls"], "db")
+        self.assertFalse(rd_pool.classify(["bash", "talks.sh"], cwd=d)["db"])
+        for cmd in ("docker ps && npm test", "set -e; docker compose up -d db; npx vitest run",
+                    "(docker run --rm postgres:17-alpine true)"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(rd_pool.classify(["bash", "-c", cmd])["cls"], "db")
+        for cmd in ("echo docker daemon not reachable", "npm run check:docker-files", "cat docs/docker.md"):
+            with self.subTest(cmd=cmd):
+                self.assertFalse(rd_pool.classify(["bash", "-c", cmd])["db"])
+
     def test_job_classes(self):
         table = [
             (["npm", "run", "test:db"], "db", False, False, True),
