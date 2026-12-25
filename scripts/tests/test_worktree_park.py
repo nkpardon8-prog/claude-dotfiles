@@ -135,6 +135,22 @@ class WorktreePark(unittest.TestCase):
         self.park()
         self.assertFalse(self.has("src/app.ts"))
 
+    def test_a_worktree_registered_on_an_external_drive_is_never_read(self):
+        """51 worktrees were registered directly under /Volumes/rd-temp (no link at the old path), so the
+        link check alone still hung (2026-12-25). PARK_EXTERNAL stands in for /Volumes here; without it
+        the same package link stops the park, which proves the skip is what lets it through."""
+        ext = os.path.join(os.path.dirname(self.main), "ext")
+        on_drive = os.path.join(ext, "wt3")
+        os.makedirs(ext)
+        self.git("worktree", "add", "-q", "-b", "b3", on_drive, cwd=self.main)
+        self.put(self.wt, "node_modules/p/i.js", "x\n")
+        os.symlink(os.path.join(self.wt, "node_modules"), os.path.join(on_drive, "node_modules"))
+        self.refused("uses its packages")
+        r = subprocess.run(["bash", TOOL, "park", self.wt], capture_output=True, text=True,
+                           env=dict(os.environ, PARK_EXTERNAL=ext))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertFalse(self.has("src/app.ts"))
+
     def test_the_shared_exclude_file_keeps_its_last_line(self):
         with open(os.path.join(self.main, ".git/info/exclude"), "a") as f:
             f.write("mysecret")
