@@ -408,9 +408,8 @@ that one worker, even while others sit idle.
   `./prisma` or the dir its postinstall's `--schema` names) the package's own postinstall reruns if it
   runs `prisma generate`, else `npx prisma generate`; no schema found -> nothing to generate.
   Folders are set up from the root down (a folder before the folders inside it): a subfolder's
-  `prisma generate --schema ../prisma/...` needs the root's packages already there. Every setup step runs with
-  `PRISMA_GENERATE_SKIP_AUTOINSTALL=1`, so a missing `@prisma/client` ends 78 instead of Prisma
-  installing it and rewriting the repo's package.json and lockfile (seen on dentall 2026-12-24).
+  `prisma generate --schema ../prisma/...` needs the root's packages already there, or Prisma installs
+  `@prisma/client` into the root and rewrites its package.json and lockfile (seen on dentall 2026-12-24).
   **Local packages** (`file:` / `link:` dependencies that are directories inside the repo, found in
   that dir's `package.json` and, transitively, in theirs, plus any `node_modules` entry, top level or
   `@scope/*`, that is a symlink resolving inside the repo, as npm workspaces link them) are linked, not

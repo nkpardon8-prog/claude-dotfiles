@@ -459,7 +459,7 @@ class RunnerTest(unittest.TestCase):
         """dentall 2026-12-24: the laptop sends dirs ["server", ""]. server's postinstall runs
         `prisma generate --schema ../prisma/schema.prisma`; with no root node_modules yet, Prisma
         installed @prisma/client into the root and rewrote the root package.json and lockfile."""
-        check = 'test -d ../node_modules || exit 9; test "$PRISMA_GENERATE_SKIP_AUTOINSTALL" = 1 || exit 8'
+        check = 'test -d ../node_modules || exit 9'
         files = [("package.json", json.dumps({"dependencies": {"prisma": "6"}}).encode()),
                  ("package-lock.json", b'{"root":1}'),
                  ("server/package.json", json.dumps({"scripts": {"postinstall": check}}).encode()),

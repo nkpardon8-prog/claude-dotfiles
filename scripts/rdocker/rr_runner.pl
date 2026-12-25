@@ -2298,8 +2298,7 @@ sub deps_failed {
 sub npm {    # npm/npx under the same heartbeat supervision as the command (a dead laptop stops them)
     my ($env, $dir, @args) = @_;
     unshift @args, 'npm' unless $args[0] eq 'npx';
-    # setup never edits the repo: a prisma that finds no @prisma/client fails here instead of installing it
-    supervise(spawn(\@args, { %$env, PRISMA_GENERATE_SKIP_AUTOINSTALL => '1' }, $dir, "$tmp/npm.log"));
+    supervise(spawn(\@args, $env, $dir, "$tmp/npm.log"));
 }
 
 # ----------------------------------------------------------------------------------- pnpm
