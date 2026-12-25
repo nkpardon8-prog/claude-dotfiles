@@ -2332,7 +2332,8 @@ def plan(cfg, job, slug="", deps=(), force=None, probe=None, rcache=None, fresh=
     if job.get("priority"):
         order = push_first(cfg, order)
     local_after = None
-    if pool and order and not any(h.state == "free" for h in order) and job.get("local_ok") and not job.get("priority"):
+    if pool and order and not any(h.state == "free" for h in order) and job.get("local_ok") and not job.get("priority") \
+            and os.environ.get("RRUN_STRICT") != "1":   # strict: it may never run here, so it queues
         lf = local_free_gb()
         if lf is not None and lf > float(cfg.get("rr_local_min_free_gb", LOCAL_MIN_FREE_GB)):
             local_after = float(cfg.get("rr_local_after_s", LOCAL_AFTER_S))

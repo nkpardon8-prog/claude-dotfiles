@@ -476,6 +476,10 @@ class PlanUnit(unittest.TestCase):
         with mock.patch.object(rd_pool, "local_free_gb", return_value=3.0):
             p, _ = self.plan(ms, busy, job=rd_pool.classify(["npm", "run", "lint"]))
             self.assertIsNone(p.local_after_s)                      # the laptop is short on memory
+        with mock.patch.object(rd_pool, "local_free_gb", return_value=10.0), \
+                mock.patch.dict(os.environ, {"RRUN_STRICT": "1"}):
+            p, _ = self.plan(ms, busy, job=rd_pool.classify(["npm", "run", "lint"]))
+            self.assertIsNone(p.local_after_s)                      # strict: it may never run here, so it queues
 
     def test_dead_workers_go_last(self):
         p, _ = self.plan([worker("a", 1.0), worker("b", 0.2)], {"b": probe()})

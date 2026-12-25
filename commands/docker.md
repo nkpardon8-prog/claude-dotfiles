@@ -567,7 +567,8 @@ that one worker, even while others sit idle.
   128+signal and runs nowhere. In a pool (2+ workers) heavy and DB jobs never run on this machine
   (exit 75 instead); light jobs (not the big checks, see "Memory per job") run here only when every worker stayed busy `rr_local_after_s`; a
   normal job runs here only when every worker is unreachable. `RRUN_STRICT=1`
-  refuses any local run and exits 75. A local run is the plain command (`exec`): its exit code is the
+  refuses any local run: with every worker unreachable it exits 75, and with workers only busy a light
+  job waits in line like any other instead of taking the `rr_local_after_s` local turn. A local run is the plain command (`exec`): its exit code is the
   command's own and no class line follows it. A shallow clone, or history the mini's `git fsck` rejects, also runs on
   the laptop, with the reason in the notice (`cannot send this repo to the Mac mini: ...`).
 - **Link lost once GO was sent → rrun reattaches (2026-11-11).** The started command does not depend
