@@ -455,6 +455,19 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(r.rc, 0, r.err)
         self.assertEqual(gen(), [])
 
+    def test_the_root_packages_are_in_place_before_a_subfolder_postinstall_runs(self):
+        """dentall 2026-12-24: the laptop sends dirs ["server", ""]. server's postinstall runs
+        `prisma generate --schema ../prisma/schema.prisma`; with no root node_modules yet, Prisma
+        installed @prisma/client into the root and rewrote the root package.json and lockfile."""
+        check = 'test -d ../node_modules || exit 9; test "$PRISMA_GENERATE_SKIP_AUTOINSTALL" = 1 || exit 8'
+        files = [("package.json", json.dumps({"dependencies": {"prisma": "6"}}).encode()),
+                 ("package-lock.json", b'{"root":1}'),
+                 ("server/package.json", json.dumps({"scripts": {"postinstall": check}}).encode()),
+                 ("server/package-lock.json", b'{"server":1}')]
+        r = self.run_runner(["true"], tar=tar_of(files), relcwd="",
+                            stamps={"dirs": ["server", ""]}, env={"FAKE_RUN_SCRIPTS": "1"})
+        self.assertEqual(r.rc, 0, r.err)
+
     def test_out_of_sync_lockfile_falls_back_to_npm_install(self):
         r = self.run_runner(["true"], env={"FAKE_EUSAGE": "1"})
         self.assertEqual(r.rc, 0, r.err)

@@ -2166,7 +2166,13 @@ sub deps {
     my $legacy = mk("$ROOT/state") . "/$h{repo_slug}.legacy-peer-deps";
     my $nodev = node_version();
     my $rm = realpath($mirror);
-    for my $rel (@{ $h{stamps}{dirs} }) {
+    # a folder's packages before those of the folders inside it: node and prisma resolve upward, and a
+    # subfolder's `prisma generate --schema ../prisma/...` with no root node_modules yet installs
+    # @prisma/client into the root, rewriting its package.json and lockfile (dentall, 2026-12-24)
+    my @dirs = @{ $h{stamps}{dirs} };
+    my %at = map { ($dirs[$_], $_) } reverse 0 .. $#dirs;
+    my $depth = sub { $_[0] eq '' ? 0 : 1 + ($_[0] =~ tr{/}{}) };
+    for my $rel (sort { $depth->($a) <=> $depth->($b) || $at{$a} <=> $at{$b} } @dirs) {
         my $dir = $rel eq '' ? $mirror : "$mirror/$rel";
         next unless -d $dir;
         # a tracked symlinked dir must not send npm ci / prisma outside the mirror
@@ -2292,7 +2298,8 @@ sub deps_failed {
 sub npm {    # npm/npx under the same heartbeat supervision as the command (a dead laptop stops them)
     my ($env, $dir, @args) = @_;
     unshift @args, 'npm' unless $args[0] eq 'npx';
-    supervise(spawn(\@args, $env, $dir, "$tmp/npm.log"));
+    # setup never edits the repo: a prisma that finds no @prisma/client fails here instead of installing it
+    supervise(spawn(\@args, { %$env, PRISMA_GENERATE_SKIP_AUTOINSTALL => '1' }, $dir, "$tmp/npm.log"));
 }
 
 # ----------------------------------------------------------------------------------- pnpm
