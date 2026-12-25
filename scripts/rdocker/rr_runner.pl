@@ -228,6 +228,7 @@ sub main {
     my $pv = eval { raise_pool_version() };
     status("PV " . ($pv // '?')) if defined $h{pool_version};    # ? = unknown (a bookkeeping error): never a number
     idle_priority() if $h{warm};
+    yield_to_push() unless $h{warm} || $h{priority};
     set_owner();
     $label = rand_hex();    # container label token: never the nonce (the command can read labels)
     take_slot();
@@ -3143,6 +3144,16 @@ sub raise_pool_version {
 
 # A background prepare (rd_warm, header warm): nice 19 and, on Linux, the idle I/O class, inherited by
 # the git checkout and npm install below - a warm never competes with a job for CPU or the disk.
+# An ordinary job (not a dev push, header priority) runs at nice ORDINARY_NICE, and so does everything it
+# starts: on a crowded worker a push gate (nice 0) gets the CPU first, and nothing stops or sits idle
+# (2026-12-24: a safe-push guard tier crawled for 20+ min on trialvm beside 7 ordinary jobs at load 32).
+# Never lowers a niceness that is already higher.
+use constant ORDINARY_NICE => 4;
+sub yield_to_push {
+    my $now = getpriority(0, 0);
+    eval { setpriority(0, 0, ORDINARY_NICE) } if defined $now && $now < ORDINARY_NICE;
+}
+
 sub idle_priority {
     eval { setpriority(0, 0, 19) };
     if ($OS eq 'linux') {

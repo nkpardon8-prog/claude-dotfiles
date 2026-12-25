@@ -709,6 +709,7 @@ that one worker, even while others sit idle.
   expired entries and dead leases, then least recently used over 512 MB (`RCACHE_MAX_MB`). Config:
   `rr_pool_cache` (false = off), `rr_pool_cache_stale_s` 90, `rr_pool_cache_refresh_s` 30,
   `rr_pool_cache_poll_s` 5. Entries are data: printed, never run.
+  **On the CPU too (2026-12-24):** every ordinary job runs at nice 4 (all it starts inherits it), a push job at the runner's own niceness, so on a crowded worker the push gets the CPU first while nothing stops or sits idle (rr_runner.pl `yield_to_push`).
 
 ### Browser tests (Playwright)
 

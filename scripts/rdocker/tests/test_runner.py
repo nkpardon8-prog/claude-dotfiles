@@ -763,6 +763,16 @@ class RunnerTest(unittest.TestCase):
             self.assertLess(time.time(), end, "timed out")
             time.sleep(0.05)
 
+    def test_a_push_job_runs_ahead_of_ordinary_jobs_on_the_cpu(self):
+        """An ordinary job runs at nice 4 (everything it starts inherits it), a push job at the runner's own
+        niceness: on a crowded worker the push gets the CPU first and nothing has to stop or sit idle."""
+        me = os.getpriority(os.PRIO_PROCESS, 0)
+        show = ["sh", "-c", "ps -o nice= -p $$"]
+        r = self.run_runner(show, stamps={"dirs": []})
+        self.assertEqual((r.rc, int(r.out)), (0, max(me, 4)), r.err)
+        r = self.run_runner(show, stamps={"dirs": []}, priority=1)
+        self.assertEqual((r.rc, int(r.out)), (0, me), r.err)
+
     def test_a_push_job_gets_the_freed_slot_before_earlier_waiters(self):
         order = os.path.join(self.d, "order")
         held, = self.holding("0")
