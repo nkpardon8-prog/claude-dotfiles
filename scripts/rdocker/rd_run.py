@@ -3031,9 +3031,11 @@ def host_loop(ctx, hosts, argv, give_up=None, out=None, err=None, threaded=False
         if on_host:
             on_host(h)
         g = give_up if i == 0 else None    # set only when all were busy: hosts[0] = wait host
-        # this attempt's slot wait: what is left of the job's rr_wait_min (at least a few seconds)
-        left = total - (time.monotonic() - busy_t0)
-        h.cfg = dict(h.cfg, rr_wait_min=max(0.05, left / 60.0))
+        # this attempt's slot wait: what is left of the job's rr_wait_min (at least a few seconds); its place
+        # in the worker's line dates from the first attempt (header queued_s), so a later worker never puts
+        # it behind runs that asked the pool after it
+        asked = time.monotonic() - busy_t0
+        h.cfg = dict(h.cfg, rr_wait_min=max(0.05, (total - asked) / 60.0), rr_queued_s=asked)
         mover = not threaded and ctx.plan.pool and ctx.moves < int(ctx.cfg.get("rr_move_max", MOVE_MAX)) \
             and len(hosts) > 1
         kind, val = attempt_on(ctx, h, argv, g, out, err, tag, frac, retry=n_attempts > 0, mover=mover)
@@ -3838,6 +3840,9 @@ def runner_frames(h, wt, argv, env, deps, tar, envs, deleted, job, pool, outputs
         header.update(rd_pool.heavy_fields(h))    # heavy_slots + mem_gb (rr_runner.pl ram_heavy_cap)
     if job.get("priority"):          # a dev push: the next freed slot is this job's (rr_runner.pl push_yield)
         header["priority"] = 1
+    queued_s = round(float(cfg.get("rr_queued_s") or 0), 1)   # host_loop: since this run first asked the pool
+    if queued_s:                     # not its first worker: the line there counts the wait so far (join_waiters)
+        header["queued_s"] = queued_s
     header.update(extra)
     script = runner_script()
     hjs = json.dumps(header).encode("utf-8")

@@ -479,8 +479,11 @@ that one worker, even while others sit idle.
   and 1-min load per CPU <= `rr_spare_max_load` 1.5, re-checked every 5 s). **Oldest first:** a run that finds
   a free slot while older runs wait on that worker leaves it for 1.5 to 4 s, longer the more are ahead, and
   takes it if it is still free: an older run that cannot use the slot (heavy slot, memory) never blocks it.
-  The two oldest waiters look every 1 s, the others every 5 s; a dev push still goes before all of them. A run that
-  moves to another worker starts at the back of that worker's line. **Spare slots grow one at a
+  The two oldest waiters look every 1 s, the others every 5 s; a dev push still goes before all of them. A run's
+  place in a worker's line dates from when it first asked the pool for a slot, on any worker (header
+  `queued_s`, since 2026-12-25): one a Mover brought there, or one another worker refused or had no slot
+  for, goes before the runs that asked after it instead of to the back (before that, three windows each lost
+  about an hour to a second full wait). The dashboard's mean wait of a worker's line counts that earlier wait too. **Spare slots grow one at a
   time (2026-11-25):** load1 lags a burst by about a minute, so runs arriving together all saw room
   (nickmbp ran 8 jobs at load 31.8 on 18 threads). A spare slot is taken under the worker-wide flock
   `~/rr/slots/.spare_lock`; `~/rr/slots/.spare_last` holds the busy count (held slot locks) after the

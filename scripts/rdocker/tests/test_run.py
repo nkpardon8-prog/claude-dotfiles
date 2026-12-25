@@ -1404,6 +1404,36 @@ class ReattachStates(RunBase):
         self.assertEqual(ctx.left, {"nickmbp"})
 
 
+    def test_the_next_worker_is_told_how_long_the_run_has_asked_the_pool_for_a_slot(self):
+        """A run that leaves its first worker (refused, no slot, moved) sends the next one the seconds since it
+        first asked the pool (header queued_s): that worker's line dates it from then (rr_runner.pl
+        join_waiters), not from its arrival. Its first worker gets none."""
+        from unittest import mock
+        rd_pool = rd_run.rd_pool
+
+        def host(name):
+            return type("H", (), {"name": name, "cfg": dict(rd_common.DEFAULTS, host=name), "entry": None})()
+        mac, hp = host("nickmbp"), host("hp")
+        job = rd_pool.classify(["npx", "tsc", "--noEmit"])
+        ctx = rd_run.Ctx(dict(rd_common.DEFAULTS, rr_wait_min=5), {"slug": "s", "top": self.wt, "wt12": "w"},
+                         {}, rd_run.Timing(False), time.monotonic(), job, rd_pool.Plan([mac, hp], True), [], [])
+        wire = {"slug": "s", "wt12": "w", "sha": "0" * 40, "relcwd": ""}
+        sent = {}
+
+        def attempt_on(ctx_, h, argv, *a, **k):
+            frames, _ = rd_run.runner_frames(h, wire, argv, {}, [], b"", [], [], ctx_.job, False)
+            sent[h.name] = json.loads(frames[3]).get("queued_s")
+            if h.name == "nickmbp":
+                time.sleep(1.0)                              # in its line, until its owner's apps needed the memory
+                return "busy", "nickmbp is not taking jobs for now (its owner's own apps need the memory now)"
+            return "done", 0
+        with mock.patch.object(rd_run, "attempt_on", attempt_on):
+            kind, val = rd_run.host_loop(ctx, [mac, hp], ["npx", "tsc", "--noEmit"])
+        self.assertEqual((kind, val), ("done", 0))
+        self.assertIsNone(sent["nickmbp"])
+        self.assertGreaterEqual(sent["hp"], 1.0)
+        self.assertLess(sent["hp"], 30)
+
 LANE_HOLDER = r"""
 import os, sys, time
 sys.path.insert(0, %r)

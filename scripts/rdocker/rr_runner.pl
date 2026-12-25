@@ -35,6 +35,8 @@
 #   INT (it wanted the run to stop); detach_grace_s (default detach_hb_s): how long it lives on without
 #   any client otherwise (a sleeping laptop is silent; never past timeout_s). waited_s: seconds the
 #   client spent before this attempt (worktree lock, other workers); job_cls: the job class (runs.log).
+#   queued_s (optional; anything else refused): seconds since this run first asked the pool for a slot,
+#   on any worker: its place in this worker's line dates from then (join_waiters).
 #   pred_s / client / pool_version (optional, runs.log; pool_version also raises $ROOT/pool_version):
 #   the client's predicted command seconds, its code sha, its pool version; spred_s (optional, runs.log):
 #   its setup estimate before the overrun correction (rd_pool.setup_base); placed (optional, runs.log;
@@ -417,6 +419,7 @@ sub read_header {
     fail("bad need_gb", 65) if defined $h{need_gb} && $h{need_gb} !~ /^\d+(\.\d+)?$/;
     fail("bad heavy_slots", 65) if defined $h{heavy_slots} && $h{heavy_slots} !~ /^\d+$/;
     fail("bad mem_gb", 65) if defined $h{mem_gb} && $h{mem_gb} !~ /^\d+(\.\d+)?$/;
+    fail("bad queued_s", 65) if defined $h{queued_s} && $h{queued_s} !~ /^\d{1,7}(\.\d+)?$/;
     # runs.log v2 extras (2026-11-11): the client's predicted command seconds, its code sha and pool version
     delete $h{pred_s} if defined $h{pred_s} && $h{pred_s} !~ /^\d{1,7}(\.\d+)?$/;
     delete $h{client} if defined $h{client} && $h{client} !~ /^[0-9a-f]{7,40}$/;
@@ -1097,6 +1100,8 @@ sub set_owner {
 
 # Runs waiting for a slot register as $ROOT/wait/<pid> ("<epoch>"), so a waiter can say how many
 # wait ahead of it. Best effort: a planted symlink or an unwritable dir just means "ahead=0".
+# The epoch is when the run first asked the pool for a slot, not when it reached this worker (header
+# queued_s): a run a Mover brought here, or one another worker refused, keeps its place.
 # A dev push's job (header priority) also holds its file locked while it waits and adds what others must not
 # take meanwhile: "all", "heavy" (only the heavy slot is in its way) or "-".
 my ($pushfh, $joined);
@@ -1105,7 +1110,7 @@ sub join_waiters {
     return '' if -l $d;
     mkdir $d, 0700 unless -d $d;
     my $f = "$d/$$";
-    $joined = sprintf '%.3f', time;
+    $joined = sprintf '%.3f', time - ($h{queued_s} // 0);
     if (!eval { write_file($f, "$joined\n"); 1 }) {
         my $why = $@;
         unlink $f;

@@ -2047,6 +2047,31 @@ class RunnerTest(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.root, "wait", "999999")))
         self.assertEqual(sorted(os.listdir(os.path.join(self.root, "wait"))), [str(os.getpid())])   # ours gone
 
+    def test_a_run_that_waited_on_another_worker_keeps_its_place_in_this_line(self):
+        """A run a Mover brought here, or one another worker refused, joined the back of this worker's line and
+        waited a second full time (2026-12-24: three windows lost about an hour each). Its place dates from
+        when it first asked the pool for a slot (header queued_s), so only a run that asked before it is ahead."""
+        slots = os.path.join(self.root, "slots")
+        os.makedirs(slots)
+        wfile(os.path.join(slots, "0.who"), "other-repo %d 1 aaaaaaaaaaaa\n" % (time.time() - 42))
+        os.makedirs(os.path.join(self.root, "wait"))
+        wfile(os.path.join(self.root, "wait", str(os.getpid())), "%.3f\n" % (time.time() - 300))   # asked 5 min ago
+
+        def ahead(**header):
+            r = self.run_runner(["true"], wait_min=0.02, wait_every=0.5, **header)
+            self.assertEqual(r.rc, 73, r.err)
+            waits = [ln for ln in r.err.splitlines() if ln.startswith(self.nonce + " WAIT")]
+            return int(re.search(r" ahead=(\d+)", waits[0]).group(1))
+        with open(os.path.join(slots, "0"), "a") as lk:
+            fcntl.flock(lk, fcntl.LOCK_EX)
+            self.assertEqual(ahead(), 1)                    # its first worker: it asked just now
+            self.assertEqual(ahead(queued_s=600.5), 0)      # asked 10 min ago on another worker: before the 5-min one
+            self.assertEqual(ahead(queued_s=100), 1)        # asked 100 s ago: still behind it
+        for bad in ("soon", "-5", "1e9", ""):               # the client's number or nothing: never a guess
+            r = self.run_runner(["true"], queued_s=bad)
+            self.assertEqual(r.rc, 65, (bad, r.err))
+            self.assertIn("bad queued_s", r.err)
+
     def test_run_log_one_line_per_run_no_secrets(self):
         r = self.run_runner(["/bin/sh", "-c", "exit 3", "-e", "PGPASSWORD=hunter2", "--env=TOK=sek",
                              "-eK=v2", "SECRET=s3", "--db-password=pw"], env={"API_KEY": "envsek"})
