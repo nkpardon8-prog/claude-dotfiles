@@ -1139,11 +1139,11 @@ class ContentionAware(unittest.TestCase):
 
 
 class HpCap(unittest.TestCase):
-    """hp's fleet cap: fleet.json's 6 slots / 3 heavy ride in every request header (host_for: pool, --host and
+    """hp's fleet cap: fleet.json's max_slots / heavy_slots (read here, not pinned: the steward tunes them) ride in every request header (host_for: pool, --host and
     warm plans alike), win over a lower rd-tune slots.cap, and the placement's queue estimate counts them. The
     contention cap is hp's learned ceiling now (rd_pool.apply_curve: conc_max), so max_slots is only the
-    fleet ceiling. Its heavy_slots 3 is only a ceiling too: hp's live RAM decides (24 GB -> 2, 32 GB -> 3), and
-    more RAM stops at that ceiling."""
+    fleet ceiling. Its heavy_slots is only a ceiling too: hp's live RAM decides (24 GB -> 2, 32 GB -> 3, 48 GB -> 5),
+    never above that ceiling."""
     setUp, run_probe = ProbeSnippet.setUp, ProbeSnippet.run_probe     # same fake ~/rr + /proc
 
     def hp(self):
@@ -1152,15 +1152,16 @@ class HpCap(unittest.TestCase):
 
     def test_the_fleet_cap_reaches_the_worker_and_beats_its_slots_cap(self):
         hp = self.hp()
-        self.assertEqual((hp["max_slots"], hp["heavy_slots"]), (6, 3))
+        slots, ceiling = hp["max_slots"], hp["heavy_slots"]
+        self.assertTrue(1 <= ceiling <= slots, (slots, ceiling))
         h = rd_pool.host_for(dict(rd_common.DEFAULTS), hp)
-        self.assertEqual(h.cfg["rr_slots"], 6)
+        self.assertEqual(h.cfg["rr_slots"], slots)
         test_run.wfile(os.path.join(self.root, "slots.cap"), "10\n")      # a higher rd-tune cap never raises it
-        # 24 GB today (as Linux reads it: a little under), 32 GB, 48 GB: the fleet ceiling 3
-        for kb, heavy in ((24411000, 2), (25165824, 2), (32800000, 3), (33554432, 3), (50331648, 3)):
+        # 24 GB (as Linux reads it: a little under), 32 GB, 48 GB; never above the fleet ceiling
+        for kb, heavy in ((24411000, 2), (25165824, 2), (32800000, 3), (33554432, 3), (50331648, 5)):
             test_run.wfile(os.path.join(self.d, "proc", "meminfo"), "MemTotal: %d kB\nMemAvailable: 16777216 kB\n" % kb)
             o = self.run_probe({"slots": h.cfg["rr_slots"], "heavy_slots": hp["heavy_slots"]})
-            self.assertEqual((int(o["slots_cap"]), int(o["heavy_cap"])), (6, heavy), kb)
+            self.assertEqual((int(o["slots_cap"]), int(o["heavy_cap"])), (slots, min(heavy, ceiling)), kb)
         # the job's need_gb rides in the request: the probe's cap is the runner's (32 GB, a 12 GB job: 2)
         test_run.wfile(os.path.join(self.d, "proc", "meminfo"), "MemTotal: 33554432 kB\nMemAvailable: 16777216 kB\n")
         o = self.run_probe({"slots": 6, "heavy_slots": 6, "need_gb": 12})
@@ -1170,27 +1171,28 @@ class HpCap(unittest.TestCase):
         self.assertEqual(int(self.run_probe({"slots": 6, "heavy_slots": 6, "mem_gb": 24})["heavy_cap"]), 2)
         self.assertEqual(int(self.run_probe({"slots": 6, "heavy_slots": 6})["heavy_cap"]), 1)
         # the planner sends both (rd_pool.heavy_fields)
-        self.assertEqual(rd_pool.heavy_fields(h), {"heavy_slots": 3, "mem_gb": 32})
+        self.assertEqual(rd_pool.heavy_fields(h), {"heavy_slots": ceiling, "mem_gb": 32})
 
     def test_placement_and_queue_estimate_use_the_fleet_slots(self):
         hp = self.hp()
+        n = hp["max_slots"]
         pu = PlanUnit("setUp")
         pu.setUp()
         self.addCleanup(pu.doCleanups)
 
         def hp_probe(busy):
-            return dict(probe(slots_cap=6, slots_busy=busy, heavy_cap=3, ncpu=8, mem_mb=16000),
+            return dict(probe(slots_cap=n, slots_busy=busy, heavy_cap=3, ncpu=8, mem_mb=16000),
                         held=[[i, 30] for i in range(busy)], ages=[30] * busy, waiting=0)
         machines = [hp, worker("b", 0.3)]
-        p, m = pu.plan(machines, {"rd-hp": hp_probe(5), "b": probe(slots_busy=2)})
+        p, m = pu.plan(machines, {"rd-hp": hp_probe(n - 1), "b": probe(slots_busy=2)})
         reqs = {c.args[0].name: c.args[1] for c in m.call_args_list}
-        self.assertEqual((reqs["hp"]["slots"], reqs["hp"]["heavy_slots"]), (6, 3))   # the header the runner caps on
+        self.assertEqual((reqs["hp"]["slots"], reqs["hp"]["heavy_slots"]), (n, hp["heavy_slots"]))   # the header the runner caps on
         self.assertEqual((reqs["hp"]["mem_gb"], reqs["hp"]["need_gb"]), (32, 2))     # its RAM fallback, the job's need
         h = next(x for x in p.hosts if x.name == "hp")
-        self.assertEqual((h.state, h.queue_s), ("free", 0.0))                         # 5 of 6 held: one open
-        p, _ = pu.plan(machines, {"rd-hp": hp_probe(6), "b": probe(slots_busy=2)})
+        self.assertEqual((h.state, h.queue_s), ("free", 0.0))                         # all but one held: one open
+        p, _ = pu.plan(machines, {"rd-hp": hp_probe(n), "b": probe(slots_busy=2)})
         h = next(x for x in p.hosts if x.name == "hp")
-        self.assertEqual(h.state, "busy")                                             # 6 of 6: it queues
+        self.assertEqual(h.state, "busy")                                             # every slot held: it queues
         self.assertGreater(h.queue_s, 0.0)
 
 
