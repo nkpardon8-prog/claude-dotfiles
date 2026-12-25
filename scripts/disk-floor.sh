@@ -23,9 +23,9 @@ lock=/tmp/disk-floor.lock; mkdir "$lock" 2>/dev/null || { log "another run is ac
 trap 'rmdir "$lock"' EXIT
 inuse=$(mktemp); { lsof -Fn -d cwd 2>/dev/null | grep ^n | cut -c2-; ps -Ao command; } > "$inuse"
 now=$(date +%s)
-idle_days() {   # git activity only: removing node_modules must not make a folder look fresh
+idle_days() {   # index and HEAD only: removing node_modules or a reflog rewrite must not make a folder look fresh
   local w=$1 gd last; if [ -d "$w/.git" ]; then gd=$w/.git; else gd=$(sed -n 's/^gitdir: //p' "$w/.git" 2>/dev/null); fi
-  last=$(stat -f %m "$w/.git" "$gd/index" "$gd/HEAD" "$gd/logs/HEAD" 2>/dev/null | sort -n | tail -1)
+  last=$(stat -f %m "$w/.git" "$gd/index" "$gd/HEAD" 2>/dev/null | sort -n | tail -1)
   echo $(( (now-${last:-$now})/86400 )); }
 chat_recent() { local enc; enc=$(printf '%s' "$1" | tr '/._ ' '----'); [ -n "$(find "$CHATS/$enc" "$CHATS/$enc"-* -maxdepth 1 -name '*.jsonl' -mtime -"$2" 2>/dev/null | head -1)" ]; }
 eligible() {   # $1 worktree, $2 idle days needed
