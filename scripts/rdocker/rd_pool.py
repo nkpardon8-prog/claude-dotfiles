@@ -64,7 +64,7 @@ and it wins ties (no transfer). Off, no file or unreadable: left out. shardable(
 across the free workers in shares proportional to their predicted rate (rd_run.run_shards runs them);
 a worker with "shards": false in fleet.json never gets a shard, only whole jobs.
 
-Job classes (classify): db (test:db & friends, a *.db.test.* file, or a whole vitest suite whose
+Job classes (classify): db (test:db & friends, a *.db.test.* file, a `bash x.sh` whose script runs one, or a whole vitest suite whose
 setup reads DATABASE_URL - needs_db(): never re-run after GO, never local in a pool, never sharded),
 heavy (tsc / typecheck: ~6 GB, never local in a pool), build (declared outputs, copied back),
 normal (vitest / jest / test scripts), light (lint, check / verify scripts: may run on the laptop
@@ -176,7 +176,7 @@ def classify(argv, outputs=None, cwd=None, pg=None):
     cwd: where the command runs - a vitest/jest run there may need a test DB (needs_db).
     pg: its rr_pg_lanes spec (rd_pnpm.pg_lane) - a db job that gets a run-local Postgres (job["pg"])."""
     s = " ".join(argv)
-    db = bool(pg) or bool(_DB_RE.search(s)) or needs_db(argv, cwd)
+    db = bool(pg) or bool(_DB_RE.search(s)) or needs_db(argv, cwd) or wrapper_needs_db(argv, cwd)
     if db:
         cls = "db"
     elif outputs:
@@ -203,6 +203,27 @@ def classify(argv, outputs=None, cwd=None, pg=None):
     if pg:
         job["pg"] = pg
     return job
+
+
+_SHELLS = ("bash", "sh", "zsh")
+_DB_TEST_FILE_IN_TEXT_RE = re.compile(r"\.db\.(test|spec)\.[cm]?[jt]sx?\b")
+
+
+def wrapper_needs_db(argv, cwd):
+    """`bash some-checks.sh` hides a test:db run inside the file, so the command line alone sends it to a
+    worker without Docker (12-24: airm2, then minim4 failed "docker daemon not reachable" mid-job). Read the
+    script the shell runs (relative to cwd, first 256 KB) and apply the same db markers to its text."""
+    if cwd is None or len(argv) < 2 or os.path.basename(argv[0]) not in _SHELLS:
+        return False
+    path = next((a for a in argv[1:] if not a.startswith("-")), None)
+    if path is None or not path.endswith(".sh"):
+        return False
+    try:
+        with open(os.path.join(cwd, path), errors="replace") as f:
+            text = f.read(262144)
+    except OSError:
+        return False
+    return any(_DB_RE.search(line) or _DB_TEST_FILE_IN_TEXT_RE.search(line) for line in text.splitlines())
 
 
 def script_big_heap(s, cwd):

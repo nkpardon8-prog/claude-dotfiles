@@ -63,6 +63,16 @@ def probe(slots_cap=2, slots_busy=0, heavy_cap=1, heavy_busy=0, mem_mb=16000, lo
 
 
 class Classify(unittest.TestCase):
+    def test_a_shell_script_that_runs_test_db_is_a_db_job(self):
+        d = tempfile.mkdtemp(); self.addCleanup(shutil.rmtree, d)
+        with open(os.path.join(d, "checks.sh"), "w") as f:
+            f.write("set -e\nnpx tsc --noEmit\n(cd server && npm run test:db -- src/x.db.test.ts)\n")
+        with open(os.path.join(d, "unit.sh"), "w") as f:
+            f.write("npx vitest run src/a.test.ts\n")
+        self.assertTrue(rd_pool.classify(["bash", "checks.sh"], cwd=d)["db"])
+        self.assertFalse(rd_pool.classify(["bash", "unit.sh"], cwd=d)["db"])
+        self.assertFalse(rd_pool.classify(["bash", "missing.sh"], cwd=d)["db"])
+
     def test_job_classes(self):
         table = [
             (["npm", "run", "test:db"], "db", False, False, True),
