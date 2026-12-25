@@ -1152,6 +1152,9 @@ user with its own sshd (key-only, Tailscale-only); nothing touches the owner's a
   container uses, never `rdocker.keep` nor a pinned DB image (below), then `fstrim`. Log: `/var/log/rd-worker-mac.log`. A Mac not yet
   re-installed can run `rd-tune prune-loop` as `rd` (detached; `~/rr/state/prune-loop.lock`,
   `~/rr/log/prune.log`).
+- **/tmp on a Linux worker (rd-tune prune, every 30 min):** entries owned by the worker account whose entry and
+  contents went unchanged for a day go (jobs' test fixtures and tool temp folders; dell1 held 1,413 and trialvm
+  filled to 96 % before 2026-12-24). Node's `node-compile-cache` stays. Macs: macOS cleans its own temp folders.
 - **Docker prune on a non-home worker (rd-tune, every 30 min, no slot held) keeps the DB images.** Stopped
   containers > 24 h and images built > 72 h ago that no container uses go (`image prune -a --filter
   until=72h`, never `rdocker.keep`). `until` tests the BUILD date, so until 2026-11-24 postgres:17 went

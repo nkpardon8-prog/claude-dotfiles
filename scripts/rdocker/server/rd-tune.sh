@@ -33,7 +33,7 @@
 # Test hooks (env): RD_MEMINFO, RD_TEMP_FILES, RD_CAP_FILE, RD_CONF, RD_RR_ROOT, RD_STATE_DIR,
 # RD_NO_SERVICES=1, RD_DRAIN_FILE, RD_WSL=0|1, RD_BENCH_N, RD_BENCH_REF, RD_DF_CMD (prints what `df -Pk <path>` does),
 # RD_OS (default uname -s), RD_DOCKER_SOCK (a Mac's Colima socket), RR_COLIMA, RD_FINDMNT, RD_SYS_BLOCK, RD_FSTRIM,
-# RD_UID. `rd-tune --source` only defines the functions.
+# RD_UID, RD_TMP_ROOT (default /tmp). `rd-tune --source` only defines the functions.
 set -u
 CONF="${RD_CONF:-/etc/rdocker/tune.conf}"
 # shellcheck disable=SC2034  # HEAVY_SLOTS: read by the runner's probe via tune.conf
@@ -354,6 +354,20 @@ sweep_spool() {
     }' "$1" 2>/dev/null
 }
 
+# /tmp on a Linux worker: what jobs left there as this account (test fixtures, tool temp folders) once the
+# entry and everything in it went unchanged for a day; no job runs that long untouched. Node's compile
+# cache stays: every job reuses it. A Mac's per-user temp folder is cleaned by macOS itself.
+sweep_tmp() {
+  is_mac && return 0
+  local me e n=0; me=$(id -un)
+  while IFS= read -r -d '' e; do
+    [ -n "$(find "$e" -mtime -1 -print -quit 2>/dev/null)" ] && continue
+    rm -rf -- "$e" 2>/dev/null; [ -e "$e" ] || [ -L "$e" ] || n=$((n + 1))
+  done < <(find "${RD_TMP_ROOT:-/tmp}" -mindepth 1 -maxdepth 1 -user "$me" -mtime +0 ! -name node-compile-cache -print0 2>/dev/null)
+  [ "$n" -gt 0 ] && echo "rd-tune: prune rm $n temp entries in ${RD_TMP_ROOT:-/tmp} (unchanged 1d)"
+  return 0
+}
+
 # ~/rr/rcache (rd_cache's pool result cache, on the home worker): entries past their TTL (pass 24 h,
 # failure 20 min) or unreadable, leases past their expiry or untouched 1 h, temp files over 1 h; then
 # the least recently used entries (mtime: a hit touches it) until the store is under RCACHE_MAX_MB.
@@ -486,6 +500,7 @@ prune() {
   for g in "$rr"/git/*.git; do [ -d "$g" ] && git --git-dir="$g" worktree prune 2>/dev/null; done
   evict "$rr" deps $(( 2 * 86400 )) 0 "unused 2d"
   sweep_spool "$rr"
+  sweep_tmp
   idle_run normal                                     # npm cache / docker: no per-run owner to check
 }
 

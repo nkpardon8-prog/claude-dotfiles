@@ -1546,5 +1546,39 @@ elif a[:2] == ["container", "create"]:
         self.assertEqual(set(n.split(".")[0] for n in os.listdir(d)),
                          {ids["fresh"], ids["live"], ids["held"], ids["side_new"]})
 
+    def test_prune_sweeps_this_accounts_day_old_tmp_entries_never_a_used_one(self):
+        """Jobs leave test fixtures and tool folders in /tmp: dell1 held 1,413 such entries (5 GB) and
+        trialvm filled to 96 % (2026-12-24). Gone once unchanged for a day, inside too."""
+        t = os.path.join(self.tmp, "fake-tmp")
+        os.makedirs(t)
+        old = time.time() - 2 * 86400
+
+        def make(name, is_dir=True, inner_age=None):
+            p = os.path.join(t, name)
+            if is_dir:
+                os.makedirs(os.path.join(p, "sub"))
+                f = os.path.join(p, "sub", "x")
+                open(f, "w").close()
+                a = time.time() - inner_age if inner_age is not None else old
+                os.utime(f, (a, a))
+                os.utime(os.path.join(p, "sub"), (old, old))
+            else:
+                open(p, "w").close()
+            os.utime(p, (old, old))
+            return p
+
+        fixture, log = make("summit-full-stop-fixture-1"), make("m1-tsc.log", is_dir=False)
+        in_use = make("vite-abc", inner_age=60)              # a file inside changed a minute ago
+        cache = make("node-compile-cache")
+        fresh = os.path.join(t, "fresh-dir")
+        os.makedirs(fresh)
+        r = self.prune(RD_TMP_ROOT=t)
+        self.assertEqual(self.exists(fixture, log, in_use, cache, fresh), (False, False, True, True, True))
+        self.assertIn("prune rm 2 temp entries", r.stdout)
+        shutil.rmtree(os.path.join(self.tmp, "st"))          # past the 30-min cooldown
+        mac_left = make("printer-e8Y691")
+        self.prune(RD_TMP_ROOT=t, RD_OS="Darwin")            # a Mac: macOS cleans its own temp folders
+        self.assertTrue(os.path.exists(mac_left))
+
 if __name__ == "__main__":
     unittest.main()
