@@ -1142,7 +1142,7 @@ user with its own sshd (key-only, Tailscale-only); nothing touches the owner's a
   that address is up but nothing listens. rd-doctor on macOS ignores `lost` rows logged within 5 min of a
   wake (the lid close's own losses, `DOCTOR_WAKE_GRACE_S`) and stops a Colima VM whose engine no longer
   answers after sleep (2 checks, no slot held). A db job's `docker info` probe has a 20 s limit.
-  On every worker rd-doctor drains (slots.cap 0 until 3 healthy checks) after 3 infra failures in 5 min
+  On every worker rd-doctor drains (slots.cap 0 until 3 healthy checks; a drained worker is healthy only with 10 % of disk free, so it does not reopen at the 5 % mark it closed at) after 3 infra failures in 5 min
   (`lost rc=N`, `rc=134`, `error rc=70`, `deps-failed`); `deps-failed` counts once per worktree and per agent
   session, so one project's broken install retried in a loop cannot take the worker offline. A drained worker
   (`slots.cap` 0) takes no new job: the runner refuses at once (73 + `UNAVAIL drained`, also when drained while a

@@ -546,6 +546,26 @@ class Drain(DoctorBase):
         self.doctor()
         self.assertIn("disk_free=2%", read(self.drain))
 
+    def test_a_worker_closed_for_a_full_disk_reopens_only_with_real_room(self):
+        """dell1, 2026-12-25: closed at 4 % free, reopened at 5 %, a full set of jobs came in and it closed
+        again, every few minutes for hours, so its cleaner never got ahead. An open worker still closes only
+        below the drain mark; a closed one counts as healthy from the critical mark up."""
+        self.df = self.fake_df(6)
+        self.doctor()
+        self.assertFalse(os.path.exists(self.drain))          # open at 6 %: above the drain mark
+        self.df = self.fake_df(4)
+        self.doctor()
+        self.assertIn("disk_free=4%", read(self.drain))
+        self.df = self.fake_df(6)                             # the cleaner won two points back
+        for _ in range(5):
+            self.doctor()
+        self.assertTrue(os.path.exists(self.drain))
+        self.assertEqual(read(self.cap).strip(), "0")
+        self.df = self.fake_df(10)
+        for _ in range(3):
+            self.doctor()
+        self.assertFalse(os.path.exists(self.drain))
+
     def test_disk_under_the_rr_image_counts_too(self):
         """rd-rrfs: ~/rr on a sparse image; its own fs can look fine while the disk under it is full."""
         imgdir = os.path.join(self.tmp, "varlib")

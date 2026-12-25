@@ -26,7 +26,9 @@
 #                    last DOCTOR_INFRA_WINDOW_S of runs.log, or memory / disk critical -> drain: write the
 #                    drain marker and slots.cap = 0 (the runner and the pool probe then admit nothing; jobs
 #                    already running are untouched). Re-open after DOCTOR_REOPEN_OK healthy ticks in a
-#                    row: remove the marker and restore the slots.cap from before the drain.
+#                    row: remove the marker and restore the slots.cap from before the drain. A drained
+#                    worker is healthy only with DOCTOR_DISK_CRIT_PCT % of disk free, not the drain mark:
+#                    at the mark itself it reopened, took a full set of jobs and closed again.
 #                    macOS: rows logged within DOCTOR_WAKE_GRACE_S of the last wake or boot are not counted -
 #                    a lid close cuts every running job (no heartbeat while asleep), and each one is logged
 #                    `lost rc=N` at once on wake; that is the sleep, not a sick worker.
@@ -537,11 +539,13 @@ infra_floor() {
 
 INFRA="" MEMP="" DISKP=""
 rule_drain() {
-  local why="" streak
+  local why="" streak disk_min
   INFRA=$(perl -e "$INFRA_PL" "$RR/log/runs.log" "$NOW" "$DOCTOR_INFRA_WINDOW_S" "$(infra_floor)" 2>/dev/null)
   [ "${INFRA:-0}" -ge "$DOCTOR_INFRA_N" ] 2>/dev/null && why="infra=${INFRA}/${DOCTOR_INFRA_WINDOW_S}s"
   [ -n "$MEMP" ] && [ "$MEMP" -lt "$DOCTOR_MEM_CRIT_PCT" ] 2>/dev/null && why="${why:+$why,}mem_free=${MEMP}%"
-  [ -n "$DISKP" ] && [ "$DISKP" -lt "$DOCTOR_DISK_DRAIN_PCT" ] 2>/dev/null && why="${why:+$why,}disk_free=${DISKP}%"
+  disk_min=$DOCTOR_DISK_DRAIN_PCT
+  [ -f "$DRAIN" ] && disk_min=$DOCTOR_DISK_CRIT_PCT    # closed: it reopens with real room, never at the mark it closed at
+  [ -n "$DISKP" ] && [ "$DISKP" -lt "$disk_min" ] 2>/dev/null && why="${why:+$why,}disk_free=${DISKP}%"
   mkdir -p "$STATE"
   if [ -n "$why" ]; then
     echo 0 > "$STATE/ok_streak"
