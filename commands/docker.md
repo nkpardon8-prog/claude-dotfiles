@@ -410,6 +410,8 @@ that one worker, even while others sit idle.
   Folders are set up from the root down (a folder before the folders inside it): a subfolder's
   `prisma generate --schema ../prisma/...` needs the root's packages already there, or Prisma installs
   `@prisma/client` into the root and rewrites its package.json and lockfile (seen on dentall 2026-12-24).
+  So when a folder's postinstall generates from a schema in a parent folder, that parent's packages
+  (the nearest package.json + lockfile above the schema) are set up too, even if the job did not list it.
   **Local packages** (`file:` / `link:` dependencies that are directories inside the repo, found in
   that dir's `package.json` and, transitively, in theirs, plus any `node_modules` entry, top level or
   `@scope/*`, that is a symlink resolving inside the repo, as npm workspaces link them) are linked, not

@@ -443,17 +443,21 @@ class RunnerTest(unittest.TestCase):
         kw = {"relcwd": "server", "stamps": {"dirs": ["server"]}}
         r = self.run_runner(["true"], tar=tar_of(srv), **kw)
         self.assertEqual(r.rc, 0, r.err)
-        self.assertEqual((post(), gen()), ([], []))      # npm ci just ran postinstall itself
+        # the schema's own package (the root) is set up too, first, and generates its client; server's
+        # npm ci just ran its postinstall itself
+        self.assertIn("(in ./)", r.err)
+        self.assertEqual((post(), len(gen())), ([], 1))
         self.assertEqual(self.run_runner(["true"], tar=tar_of(srv), **kw).rc, 0)
-        self.assertEqual((post(), gen()), ([], []))      # warm
+        self.assertEqual((post(), len(gen())), ([], 1))  # warm
         self.run_runner(["true"], tar=tar_of(srv + [("prisma/schema.prisma", b"model C {}")]), **kw)
-        self.assertEqual((len(post()), gen()), (1, []))  # schema change -> the package's own generate
+        self.assertEqual((len(post()), len(gen())), (1, 2))  # schema change -> both generate again
         # a prisma package with no schema anywhere it can find: nothing to generate, not a failure
         bare = [("server/package.json", json.dumps({"dependencies": {"@prisma/client": "5"}}).encode()),
                 ("server/package-lock.json", b'{"v":3}')]
+        before = len(gen())
         r = self.run_runner(["true"], tar=tar_of(bare), **kw)
         self.assertEqual(r.rc, 0, r.err)
-        self.assertEqual(gen(), [])
+        self.assertEqual(len(gen()), before)
 
     def test_the_root_packages_are_in_place_before_a_subfolder_postinstall_runs(self):
         """dentall 2026-12-24: the laptop sends dirs ["server", ""]. server's postinstall runs
@@ -467,6 +471,20 @@ class RunnerTest(unittest.TestCase):
         r = self.run_runner(["true"], tar=tar_of(files), relcwd="",
                             stamps={"dirs": ["server", ""]}, env={"FAKE_RUN_SCRIPTS": "1"})
         self.assertEqual(r.rc, 0, r.err)
+
+    def test_a_folder_that_generates_from_a_parent_schema_gets_the_parent_packages_first(self):
+        """dentall server-only jobs: the laptop sends dirs ["server"]; server's postinstall generates from
+        ../prisma/schema.prisma, so the root's packages (its @prisma/client) must be set up, first."""
+        post = 'true prisma generate --schema ../prisma/schema.prisma; test -d ../node_modules || exit 9'
+        files = [("package.json", json.dumps({"dependencies": {"@prisma/client": "6"}}).encode()),
+                 ("package-lock.json", b'{"root":1}'),
+                 ("prisma/schema.prisma", b"model A {}"),
+                 ("server/package.json", json.dumps({"scripts": {"postinstall": post}}).encode()),
+                 ("server/package-lock.json", b'{"server":1}')]
+        r = self.run_runner(["true"], tar=tar_of(files), relcwd="server",
+                            stamps={"dirs": ["server"]}, env={"FAKE_RUN_SCRIPTS": "1"})
+        self.assertEqual(r.rc, 0, r.err)
+        self.assertIn("(in ./)", r.err)
 
     def test_out_of_sync_lockfile_falls_back_to_npm_install(self):
         r = self.run_runner(["true"], env={"FAKE_EUSAGE": "1"})

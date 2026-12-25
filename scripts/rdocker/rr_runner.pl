@@ -2160,6 +2160,25 @@ sub store_save {     # after a real install: publish $dir/node_modules (incl. it
     remove_tree($t);
 }
 
+# A folder whose postinstall runs `prisma generate --schema X` with X in a parent folder resolves
+# @prisma/client from X's side: -> the mirror-relative folder holding the nearest package.json and
+# lockfile at or above X, when that is outside the folder itself, else ().
+sub schema_pkg {
+    my ($rm, $rel) = @_;
+    my $dir = $rel eq '' ? $rm : "$rm/$rel";
+    my $pkg = eval { JSON::PP->new->decode(slurp("$dir/package.json")) } || {};
+    my $post = ref $pkg->{scripts} eq 'HASH' ? ($pkg->{scripts}{postinstall} // '') : '';
+    return () unless $post =~ /\bprisma\s+generate\b/ && $post =~ /--schema[=\s]+(\S+)/;
+    my $sp = realpath("$dir/$1");
+    return () unless defined $sp && index($sp, "$rm/") == 0;
+    for (my $d = -d $sp ? $sp : dirname($sp); index("$d/", "$rm/") == 0; $d = dirname($d)) {
+        next unless -f "$d/package.json" && grep { -f "$d/$_" } qw(npm-shrinkwrap.json package-lock.json);
+        return () if index("$d/", realpath($dir) . "/") == 0;    # the folder's own packages
+        return $d eq $rm ? '' : substr($d, length($rm) + 1);
+    }
+    return ();
+}
+
 sub deps {
     my ($env) = @_;
     my @saves;
@@ -2170,6 +2189,7 @@ sub deps {
     # subfolder's `prisma generate --schema ../prisma/...` with no root node_modules yet installs
     # @prisma/client into the root, rewriting its package.json and lockfile (dentall, 2026-12-24)
     my @dirs = @{ $h{stamps}{dirs} };
+    push @dirs, grep { my $p = $_; !grep { $_ eq $p } @dirs } map { schema_pkg($rm, $_) } @dirs;
     my %at = map { ($dirs[$_], $_) } reverse 0 .. $#dirs;
     my $depth = sub { $_[0] eq '' ? 0 : 1 + ($_[0] =~ tr{/}{}) };
     for my $rel (sort { $depth->($a) <=> $depth->($b) || $at{$a} <=> $at{$b} } @dirs) {
