@@ -643,6 +643,8 @@ class RunTest(RunBase):
         self.assertEqual(p.returncode, 128 + signal.SIGTERM, err)
         self.assertIn(b"not running it anywhere", err)
         self.assertFalse(os.path.exists(marker))              # not run on the laptop either
+        route = self.read(os.path.join(self.home, ".local", "state", "rdocker", "route.log"))
+        self.assertRegex(route, r" rc=%d " % (128 + signal.SIGTERM))   # the exit code the caller saw, not ssh's
 
     def test_connection_lost_after_go_but_go_never_arrived_is_known_and_safe(self):
         """GO was written, then the link died before it arrived. The reconnect finds the run never
@@ -1379,6 +1381,27 @@ class ReattachStates(RunBase):
         self.assertEqual((kind, val), ("done", 77))                     # needs-human: fleet.json
         self.assertEqual(val.klass, "needs-human")
         self.assertEqual(len(tried), 1)                                 # never the stale list again
+
+    def test_a_worker_that_refused_the_job_is_never_a_move_target_again(self):
+        """A lent Mac took the job into its line, then refused it when its owner's memory ran short; the
+        job went back to the first worker's line, and an hour later a Mover sent it to that Mac again,
+        which refused again (2026-12-24, nickmbp). The Mover skips every worker in ctx.left."""
+        from unittest import mock
+        rd_pool = rd_run.rd_pool
+
+        def host(name):
+            return type("H", (), {"name": name, "cfg": {"host": name}})()
+        mac, hp = host("nickmbp"), host("hp")
+        job = rd_pool.classify(["npx", "tsc", "--noEmit"])
+        ctx = rd_run.Ctx(dict(rd_common.DEFAULTS, rr_wait_min=5), {"slug": "s", "top": self.wt, "wt12": "w"},
+                         {}, rd_run.Timing(False), time.monotonic(), job, rd_pool.Plan([mac, hp], True), [], [])
+        answers = {"nickmbp": ("busy", "nickmbp is not taking jobs for now (its owner's own apps need the memory now)"),
+                   "hp": ("done", 0)}
+        with mock.patch.object(rd_run, "attempt_on", lambda ctx_, h, *a, **k: answers[h.name]), \
+                mock.patch.object(rd_run.time, "sleep"):
+            kind, val = rd_run.host_loop(ctx, [mac, hp], ["npx", "tsc", "--noEmit"])
+        self.assertEqual((kind, val), ("done", 0))
+        self.assertEqual(ctx.left, {"nickmbp"})
 
 
 LANE_HOLDER = r"""

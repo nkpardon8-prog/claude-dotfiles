@@ -1055,6 +1055,9 @@ class MoverUnit(unittest.TestCase):
             hot = host("win1", 200.0, "busy", overloaded=True)
             plan.hosts = [full, open_, hot]
             self.assertIs(mv.candidate(sess)[0], hot)
+            ctx.left = {"win1"}                                 # the job left win1 before (moved away, or refused there)
+            self.assertIs(mv.candidate(sess)[0], open_)
+            ctx.left = set()
             ctx.job = {"cls": "normal", "priority": True}       # a push job takes the next freed slot there
             plan.hosts = [full, open_]
             with mock.patch.object(rd_pool, "push_hosts", return_value=[]):

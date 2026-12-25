@@ -3003,7 +3003,7 @@ class Ctx:
         self.cache = cache           # rd_cache.Run for a cacheable run, else None
         self.force = None            # --host NAME: re-plans keep to that worker
         self.moves = 0               # Mover moves used (rr_move_max)
-        self.left = set()            # workers a Mover moved this job away from: never moved back to (no ping-pong)
+        self.left = set()            # workers this job left (a Mover moved it away, or the worker refused it): never a move target again
 
 
 def host_loop(ctx, hosts, argv, give_up=None, out=None, err=None, threaded=False, tag="", frac=1.0,
@@ -3096,6 +3096,8 @@ def host_loop(ctx, hosts, argv, give_up=None, out=None, err=None, threaded=False
             record(h.name, argv, EXIT_SIGILL, time.monotonic() - t0)
             return "done", infra(EXIT_SIGILL, tag + val, "rerun it" + ("; placement sends this repo to a newer CPU "
                                                                       "when the pool has one" if ctx.plan.pool else ""))
+        if kind == "busy" and "not taking jobs" in val:
+            ctx.left.add(h.name)                # a Mover must not send the job back to a worker that refused it
         if kind == "busy" and ("not taking jobs" not in val or ("not taking jobs for now" in val and not retried)):
             slot_busy = True                    # a slot wait or a refusal that clears: worth a re-plan (never after a
             #                                     lost-run retry: the lost worker may still be running it)
@@ -3972,7 +3974,8 @@ def attempt(h, wt, argv, env_pairs, timing, t0, job, pool, outputs=(), deps=None
         else:
             res = ("done", infra(rc if 0 < rc < 256 else EXIT_NEVER_RAN,
                                  "the runner on %s ended with %s before the command started" % (h.name, rc)))
-        record(h.name, argv, rc, secs, log=res[0] == "done")   # clears the in-flight entry before a local exec
+        # the invocation's own exit code when this attempt ends it, never ssh's (255 on a dropped link, 73 on a refusal)
+        record(h.name, argv, int(res[1]) if res[0] == "done" else rc, secs, log=res[0] == "done")   # clears the in-flight entry before a local exec
         timing.report()
         return res
     timing.mark("command")
