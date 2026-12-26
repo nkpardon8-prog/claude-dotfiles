@@ -52,6 +52,12 @@ stays off). On a new Mac `setup-mac-worker.sh --disk-cap 40g` does it before the
 VM disk is 20 GB (rr_runner.pl `$VM_DISK_GB`). A worker whose disk is under 5 % free drains itself
 (rd-doctor), so a full Mac is routed around, never a blocker.
 
+**Changing the cap later:** `sudo sh share/rd-disk-grow-mac.sh <CAP e.g. 45g>` from the owner's admin account (it needs
+no other file). macOS cannot resize a quota, so it makes a second volume, copies the logs, state, git objects and tool
+caches, swaps the two and deletes the old one only once the new one is mounted. Running jobs finish first (at most
+20 min, else nothing changes), a failure puts the old volume back, and it refuses a cap that could leave the Mac under
+20 GB free. A worker with 4 slots needs about 45 GB: at 25 GB (minim4, 2026-12-25) it filled within minutes of a prune.
+
 ## The menu bar (SwiftBar)
 
 `rdocker-share.1m.sh` is a [SwiftBar](https://swiftbar.app) (or xbar) plugin, refreshed every minute and
