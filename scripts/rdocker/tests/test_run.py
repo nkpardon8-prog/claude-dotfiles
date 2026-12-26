@@ -1404,6 +1404,113 @@ class ReattachStates(RunBase):
         self.assertEqual(ctx.left, {"nickmbp"})
 
 
+    def movers_to(self, free, n):
+        """n runs of this Mac, each waiting far back in hp's line, with trialvm just reopened with `free` open slots."""
+        rd_pool = rd_run.rd_pool
+
+        def host(name, **k):
+            return type("H", (), dict({"name": name, "cfg": dict(rd_common.DEFAULTS, host=name), "probe": None,
+                                       "overloaded": False}, **k))()
+        job = rd_pool.classify(["npx", "tsc", "--noEmit"])
+        out = []
+        for _ in range(n):
+            hp = host("hp", queue_s=3600.0, setup_s=10.0, rank_s=60.0, run_s=60.0, state="busy", eta=3670.0)
+            vm = host("trialvm", free=free, state="free", eta=70.0)
+            ctx = rd_run.Ctx(dict(rd_common.DEFAULTS), {"slug": "s", "top": self.wt, "wt12": "w"}, {},
+                             rd_run.Timing(False), time.monotonic(), job, rd_pool.Plan([hp, vm], True), [], [])
+            sess = self.session()
+            sess.wait_since = time.monotonic()
+            out.append((rd_run.Mover(ctx, hp, type("L", (), {"session": sess})()), sess, ctx.plan))
+        return out
+
+    def picks(self, movers):
+        from unittest import mock
+        got = []
+        for m, sess, plan in movers:
+            with mock.patch.object(rd_run.rd_pool, "plan", return_value=plan), \
+                    mock.patch.object(rd_run, "probe_lanes", return_value={}):
+                got.append(m.candidate(sess)[0])
+                if got[-1] is not None:
+                    self.addCleanup(rd_run.release_ticket, got[-1])
+        return got
+
+    def test_no_more_runs_move_to_a_worker_than_it_has_open_slots(self):
+        """trialvm came back empty (2026-12-25): its slots read as open until the first uploads were done, so every
+        waiting run of the Mac moved there at once, queued for the one-at-a-time upload and timed out."""
+        movers = self.movers_to(free=2, n=4)
+        got = self.picks(movers)
+        self.assertEqual([c.name if c else None for c in got], ["trialvm", "trialvm", None, None])
+        got[0].move_ticket.release()                          # the first one is in the worker's own books now
+        self.assertEqual([c.name if c else None for c in self.picks(movers[2:])], ["trialvm", None])
+
+    def test_a_moving_run_frees_its_ticket_once_the_worker_counts_it_or_the_attempt_ends(self):
+        from unittest import mock
+        for word, rest in (("PV", "?"), ("WAIT", "ahead=0")):
+            (m, sess, plan), = self.movers_to(free=1, n=1)
+            c, = self.picks([(m, sess, plan)])
+            there = self.session()
+            there.ticket = c.move_ticket
+            there.on_status(("%s %s" % (word, rest)).strip())
+            self.assertIsNone(c.move_ticket.fd, word)
+        for kind in ("lost", "busy"):                         # the upload failed; the worker refused it
+            (m, sess, plan), = self.movers_to(free=1, n=1)
+            c, = self.picks([(m, sess, plan)])
+            with mock.patch.object(rd_run, "attempt", return_value=(kind, "why")), \
+                    mock.patch.object(rd_run, "hedge_on", return_value=False):
+                rd_run.attempt_on(m.ctx, c, ["npx", "tsc", "--noEmit"])
+            self.assertIsNone(c.move_ticket.fd, kind)
+
+    def test_a_run_that_got_its_slot_after_all_frees_the_ticket_of_the_move(self):
+        from unittest import mock
+        (m, sess, plan), = self.movers_to(free=1, n=1)
+        m.ctx.cfg.update(rr_move_first_s=0, rr_move_poll_s=0.02)
+        sess.ready = sess.go_sent = False
+
+        def attempt(h, wt, argv, *a, **k):
+            a[8].bind(sess)
+            end = time.monotonic() + 10
+            while sess.move_to is None and time.monotonic() < end:
+                time.sleep(0.01)
+            self.assertIsNotNone(sess.move_to[0].move_ticket.fd)     # claimed while it waits to leave
+            sess.on_status("SLOT 1.0")                              # the worker's slot came first
+            self.assertIsNone(target.move_ticket.fd)                # freed now, not when this job ends
+            return "done", 0
+        target = plan.hosts[1]
+        with mock.patch.object(rd_run, "attempt", attempt), mock.patch.object(rd_run, "hedge_on", return_value=False), \
+                mock.patch.object(rd_run.rd_pool, "plan", return_value=plan), \
+                mock.patch.object(rd_run, "probe_lanes", return_value={}):
+            self.assertEqual(rd_run.attempt_on(m.ctx, m.h, ["npx", "tsc", "--noEmit"], mover=True), ("done", 0))
+
+    def test_a_run_that_arrived_frees_its_ticket_at_the_workers_first_word(self):
+        from unittest import mock
+        (m, sess, plan), = self.movers_to(free=1, n=1)
+        c, = self.picks([(m, sess, plan)])
+        c.queue_s = c.run_s = None
+        seen = []
+
+        def run(there):
+            seen.append(c.move_ticket.fd)
+            there.on_status("PV ?")
+            seen.append(c.move_ticket.fd)
+            there.unavail = "drained"
+            return 73
+        wt = {"slug": "s", "top": self.wt, "wt12": "w", "sha": "0" * 40, "relcwd": "", "overlay": (b"", [], [], [])}
+        with mock.patch.object(rd_run, "push", return_value=[]), mock.patch.object(rd_run.Session, "run", run), \
+                mock.patch.object(rd_run, "runner_frames", return_value=([], "ab" * 16)), \
+                mock.patch.object(rd_run, "record"):
+            kind, _ = rd_run.attempt(c, wt, ["true"], {}, rd_run.Timing(False), time.monotonic(), m.ctx.job, True, deps=[])
+        self.assertEqual(kind, "busy")
+        self.assertIsNotNone(seen[0])
+        self.assertIsNone(seen[1])
+
+    def test_a_push_job_moves_without_a_ticket(self):
+        movers = self.movers_to(free=1, n=2)
+        for m, _, _ in movers:
+            m.ctx.job = dict(m.ctx.job, priority=True)
+        for _, sess, _ in movers:
+            sess.wait_since -= 10 * rd_run.rd_pool.PUSH_PREF_QUEUE_S
+        self.assertEqual([c.name if c else None for c in self.picks(movers)], ["trialvm", "trialvm"])
+
     def test_the_next_worker_is_told_how_long_the_run_has_asked_the_pool_for_a_slot(self):
         """A run that leaves its first worker (refused, no slot, moved) sends the next one the seconds since it
         first asked the pool (header queued_s): that worker's line dates it from then (rr_runner.pl

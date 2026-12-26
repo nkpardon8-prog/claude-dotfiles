@@ -1420,6 +1420,7 @@ class Session:
         self.move_sent = False               # MOVE written (a move or the give-up hand-off): the runner decides
         self.got_slot = False                # the runner said SLOT (only on admission): it holds a slot now
         self.may_move = False                # a Mover watches this wait (said on the queue line)
+        self.ticket = None                   # MoveTicket of the move that brought it here: freed at the runner's first word
 
     host_name = None     # the worker's name, for messages
     tag = ""             # shards: "[shard i/n host] "
@@ -1548,6 +1549,8 @@ class Session:
 
     def on_status(self, line):
         word, _, rest = line.partition(" ")
+        if self.ticket is not None:
+            self.ticket.release()
         if word == "READY":
             self.timing.mark("remote prepare (checkout, overlay, deps, slot)", "remote_s")
             if self.on_ready is not None:
@@ -1587,6 +1590,8 @@ class Session:
                 self.got_slot = True
                 # the runner took its slot before it read our MOVE: it ignores the MOVE and goes on, so
                 # this attempt does too (the runner arbitrates a move against its slot; never abandoned)
+                if self.move_to is not None:
+                    release_ticket(self.move_to[0])
                 self.move_to, self.gave_up = None, False
             self.slot_wait(rest)
         elif word == "MOVED":            # the runner ended its slot wait on our MOVE (no slot taken)
@@ -3206,7 +3211,10 @@ def attempt_on(ctx, h, argv, give_up=None, out=None, err=None, tag="", frac=1.0,
     finally:
         if mv:
             mv.stop()
+        release_ticket(h)
         drop_lane(key, n)
+    if mv and kind != "move":
+        release_ticket(mv.target)            # it asked to leave, and ended another way (a signal, a lost link)
     won = hedge.finish(primary_lost=kind in ("lost_go", "isa")) if hedge else None
     if won is not None:
         kind, val, lane = "done", won, hedge.dup_lane
@@ -3230,6 +3238,42 @@ MOVE_GAIN_RATIO = 0.25   # rr_move_gain_ratio: another worker must finish this m
 MOVE_MIN_GAIN_S = 30.0   # rr_move_min_gain_s: ...plus this, so a rough estimate never moves a job for nothing
 
 
+class MoveTicket:
+    """One open slot of a worker, claimed by a run of this Mac on its way there (a flock on
+    STATE_DIR/move-<host>.<k>.lock, freed with its process), until that worker's runner answers. The worker's
+    own books show the run only then, minutes after the move when uploads queue at push_lock."""
+
+    def __init__(self, fd):
+        self.fd, self.lock = fd, threading.Lock()
+
+    @classmethod
+    def take(cls, host_key, open_now):
+        """-> a ticket, or None: as many runs as it has open slots are already on their way."""
+        import fcntl
+        rd_common.ensure_dirs()
+        for k in range(open_now):
+            fd = os.open(os.path.join(rd_common.STATE_DIR, "move-%s.%d.lock" % (NAME_RE.sub("_", str(host_key))[:80], k)),
+                         os.O_RDWR | os.O_CREAT, 0o600)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return cls(fd)
+            except OSError:
+                os.close(fd)
+        return None
+
+    def release(self):
+        with self.lock:                      # the Mover, the reader and the main thread may all let go
+            fd, self.fd = self.fd, None
+        if fd is not None:
+            os.close(fd)
+
+
+def release_ticket(h):
+    t = getattr(h, "move_ticket", None)
+    if t is not None:
+        t.release()
+
+
 class Mover:
     """Watches one attempt's slot wait (after the runner's first WAIT, before READY). It re-plans
     rr_move_first_s after that first WAIT, then every rr_move_poll_s (x MOVE_FAR_X far back in line); when another worker's predicted
@@ -3247,6 +3291,7 @@ class Mover:
         self.gain = float(ctx.cfg.get("rr_move_min_gain_s", MOVE_MIN_GAIN_S))
         self.stopped = threading.Event()
         self.thread = None
+        self.target = None               # where it last asked the session to go
 
     def start(self):
         self.thread = threading.Thread(target=self.watch, daemon=True)
@@ -3281,7 +3326,7 @@ class Mover:
         if (ctx.job.get("priority") and self.h.name in rd_pool.push_hosts(ctx.cfg)
                 and time.monotonic() - (s.wait_since or time.monotonic()) < rd_pool.PUSH_PREF_QUEUE_S):
             return None, here, p     # a push job gives its push machine that long before it looks elsewhere
-        best = None                  # the earliest finish that clears the gain rule (rank() is not purely
+        better = []                  # every finish that clears the gain rule (rank() is not purely
         for c in p.hosts:            # by finish: this Mac's own worker goes first while free, so look at all)
             # only where a slot is open now (a free worker, or an overloaded one with a slot open): a full
             # worker would put the job at the back of its line. A push job never waits behind a line (the
@@ -3289,9 +3334,15 @@ class Mover:
             open_now = c.state == "free" or (c.state == "busy" and (c.overloaded is True or bool(ctx.job.get("priority"))))
             if c.name == self.h.name or c.name in getattr(ctx, "left", ()) or c.eta is None or not open_now:
                 continue
-            if c.eta <= here * (1.0 - self.ratio) - self.gain and (best is None or c.eta < best.eta):
-                best = c
-        return best, here, p
+            if c.eta <= here * (1.0 - self.ratio) - self.gain:
+                better.append(c)
+        for c in sorted(better, key=lambda c: c.eta):
+            if ctx.job.get("priority"):
+                return c, here, p
+            c.move_ticket = MoveTicket.take(c.cfg["host"], c.free)
+            if c.move_ticket is not None:
+                return c, here, p
+        return None, here, p
 
     def watch(self):
         due = None                       # the next re-plan (monotonic): rr_move_first_s after the first WAIT
@@ -3311,14 +3362,18 @@ class Mover:
                 continue
             due = time.monotonic() + self.poll * (MOVE_FAR_X if s.ahead >= MOVE_FAR_AHEAD else 1)
             c, here, p = self.candidate(s)
-            if c is None or self.stopped.is_set():
+            if c is None:
+                continue
+            if self.stopped.is_set():
+                release_ticket(c)
                 continue
             msg = ("%smoving to %s: it finishes in about %s, this queue on %s in about %s (%d ahead); "
                    "move %d of %d" % (s.tag, c.name, fmt_wait(c.eta), self.h.name, fmt_wait(here), s.ahead,
                                         self.ctx.moves + 1, int(self.ctx.cfg.get("rr_move_max", MOVE_MAX))))
+            self.target = c
             if s.request_move((c, p, msg)):
                 return               # host_loop adopts the fresh plan and says so once the session has left
-            # refused (it got its slot meanwhile): nothing changes, nothing said
+            release_ticket(c)        # refused (it got its slot meanwhile): nothing changes, nothing said
 
 
 # ---------------------------------------------------------------------------- hedge
@@ -3914,6 +3969,7 @@ def attempt(h, wt, argv, env_pairs, timing, t0, job, pool, outputs=(), deps=None
     sess.run_id = run_id
     sess.tag = lane.tag if lane is not None else ""
     sess.may_move = bool(getattr(lane, "may_move", False))
+    sess.ticket = getattr(h, "move_ticket", None)
     if h.queue_s is not None and h.state == "busy":
         sess.wait_eta_s = h.queue_s      # the scheduler's estimate of this worker's slot wait
     sess.qpred_s = h.queue_s if isinstance(h.queue_s, (int, float)) else None   # route.log qpred_s (at SLOT)

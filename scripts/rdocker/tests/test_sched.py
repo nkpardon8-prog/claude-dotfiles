@@ -1007,7 +1007,7 @@ class MoverUnit(unittest.TestCase):
         mv = rd_run.Mover(ctx, here, mock.Mock(session=sess))
 
         def host(name, eta, own):
-            h = mock.Mock(eta=eta, state="free", entry={"_self": "high"} if own else {})
+            h = mock.Mock(eta=eta, state="free", free=9, cfg={"host": name}, entry={"_self": "high"} if own else {})
             h.name = name
             return h
         own, fast = host("air", 290.0, True), host("mini", 20.0, False)
@@ -1042,8 +1042,8 @@ class MoverUnit(unittest.TestCase):
         mv = rd_run.Mover(ctx, here, mock.Mock(session=sess))
 
         def host(name, eta, state, overloaded=False):
-            h = rd_pool.Host(name, {}, {})
-            h.eta, h.state, h.overloaded = eta, state, overloaded
+            h = rd_pool.Host(name, {"host": name}, {})
+            h.eta, h.state, h.overloaded, h.free = eta, state, overloaded, 0 if state == "busy" and not overloaded else 9
             return h
         full = host("trialvm", 10.0, "busy")
         plan = mock.Mock(hosts=[full])
