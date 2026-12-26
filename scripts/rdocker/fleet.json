@@ -148,7 +148,7 @@
       "mem_gb": 16,
       "enabled": true,
       "optional": true,
-      "classes": ["light", "normal", "heavy", "build", "db"]
+      "classes": ["light", "normal", "heavy", "build"]
     },
     {
       "name": "mini-a",
