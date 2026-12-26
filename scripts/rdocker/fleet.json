@@ -148,7 +148,7 @@
       "mem_gb": 16,
       "enabled": true,
       "optional": true,
-      "classes": ["light", "normal", "heavy", "build"]
+      "classes": ["light", "normal", "heavy", "build", "db"]
     },
     {
       "name": "mini-a",
@@ -254,8 +254,8 @@
       "os": "linux",
       "wsl": false,
       "speed": 1.36,
-      "max_slots": 2,
-      "heavy_slots": 2,
+      "max_slots": 3,
+      "heavy_slots": 1,
       "mem_gb": 31,
       "name": "dell1",
       "roles": [
@@ -267,8 +267,7 @@
         "light",
         "normal",
         "heavy",
-        "build",
-        "db"
+        "build"
       ]
     },
     {
