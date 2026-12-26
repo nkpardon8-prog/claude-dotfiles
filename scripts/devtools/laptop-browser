@@ -1,0 +1,70 @@
+#!/bin/bash
+# A real Chrome on the browser laptop, driven from any agent on any Mac (Claude or Codex; no MCP, no reconnect).
+# Each chat gets its own clean browser; it closes after 20 idle minutes.
+#   laptop-browser new_page https://example.com          every command prints or takes a page number
+#   laptop-browser take_snapshot 2                       the page as text, with uids to click
+#   laptop-browser click 2 <uid> | fill 2 <uid> "text"
+#   laptop-browser emulate 2 --viewport 390x844x3,mobile,touch      phone view
+#   laptop-browser take_screenshot 2 --filePath shot.png            saved on THIS Mac; then Read it
+#   laptop-browser evaluate_script "() => document.title" --pageId 2
+#   laptop-browser localhost 5173                        the laptop opens this Mac's localhost:5173 as its own
+#   laptop-browser stop                                  close my browser and tunnels
+#   laptop-browser --help                                every command (console, network, lighthouse, ...)
+# WebKit, Firefox and scripted tests: rrun npx playwright test ... (goes to the same laptop).
+set -euo pipefail
+
+HOST="${LAPTOP_BROWSER_SSH:-odwin-docker}"
+MAX_BROWSERS=6
+STATE="$HOME/.local/state/laptop-browser"
+ID="${LAPTOP_BROWSER_ID:-${CLAUDE_CODE_SESSION_ID:-}}"
+[ -n "$ID" ] || ID="$(printf '%s' "${CODEX_THREAD_ID:-${PANE_PANEL_ID:-$(ps -o tty= -p $$)$HOSTNAME}}" | shasum | cut -c1-32)"
+SSH=(ssh -T -o BatchMode=yes -o ConnectTimeout=15)
+
+remote() {  # remote <chrome-devtools args...>: start my browser when it is not running, then run the command
+  local args; args="$(printf '%q ' "$@")"
+  "${SSH[@]}" "$HOST" "bash -s" <<REMOTE
+export PATH="\$HOME/.local/share/mise/installs/node/25/bin:\$PATH" CHROME_DEVTOOLS_SESSION_ID=$ID
+cdt="\$HOME/devtools/node_modules/.bin/chrome-devtools"
+if [ "$1" != stop ] && [ "$1" != --help ] && ! "\$cdt" status 2>/dev/null | grep -q 'daemon is running'; then
+  open=\$(ls -d /run/user/\$(id -u)/chrome-devtools-mcp-*/server.sock 2>/dev/null | wc -l)
+  [ "\$open" -lt $MAX_BROWSERS ] || { echo "laptop-browser: \$open browsers are open there already (max $MAX_BROWSERS); try again in a few minutes" >&2; exit 75; }
+  chrome=\$(ls -d "\$HOME"/.cache/ms-playwright/chromium-*/chrome-linux*/chrome | tail -1)
+  "\$cdt" start --headless --isolated --executablePath "\$chrome" --idleTimeout 20m --experimentalVision --no-usage-statistics >/dev/null 2>&1 \
+    || { echo "laptop-browser: Chrome did not start on the laptop; tell online-docker" >&2; exit 69; }
+fi
+"\$cdt" $args </dev/null
+REMOTE
+}
+
+tunnel() {
+  mkdir -p "$STATE"
+  "${SSH[@]}" -f -N -o ControlPath=none -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 \
+    -R "127.0.0.1:$1:127.0.0.1:$1" "$HOST" || { echo "laptop-browser: port $1 is taken on the laptop; use another port" >&2; exit 1; }
+  pgrep -n -f -- "-R 127.0.0.1:$1:127.0.0.1:$1 $HOST" >> "$STATE/$ID.tunnels"
+  echo "http://localhost:$1 now opens this Mac's server on the laptop"
+}
+
+case "${1:---usage}" in
+  --usage) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  localhost)
+    [[ "${2:-}" =~ ^[0-9]+$ ]] || { echo "usage: laptop-browser localhost <port>" >&2; exit 2; }
+    tunnel "$2" ;;
+  stop)
+    remote stop
+    if [ -f "$STATE/$ID.tunnels" ]; then
+      while read -r pid; do ps -o args= -p "$pid" | grep -q -- "-R 127.0.0.1:" && kill "$pid"; done < "$STATE/$ID.tunnels" || true
+      rm -f "$STATE/$ID.tunnels"
+    fi ;;
+  *)
+    args=("$@"); save_to=""
+    for i in "${!args[@]}"; do
+      if [ "${args[$i]}" = --filePath ] && [[ "$1" = take_* ]]; then
+        save_to="${args[$((i + 1))]}"; far="/tmp/laptop-browser-$ID-$$.${save_to##*.}"; args[$((i + 1))]="$far"
+      fi
+    done
+    remote "${args[@]}"
+    if [ -n "$save_to" ]; then
+      "${SSH[@]}" "$HOST" "cat '$far' && rm -f '$far'" > "$save_to"
+      echo "saved on this Mac: $save_to ($(wc -c < "$save_to" | tr -d ' ') bytes)"
+    fi ;;
+esac

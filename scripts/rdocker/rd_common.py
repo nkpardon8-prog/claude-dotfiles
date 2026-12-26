@@ -150,7 +150,7 @@ DEFAULTS = {
     "rr_reattach_backoff_s": [0, 5, 10, 20, 30, 60],   # waiting this long before each try (the last repeats)
     # hard wall-clock cap on the command per job class (minutes; RRUN_TIMEOUT=<min|0> overrides for
     # one run, 0 = no cap): past it the worker kills the command's process group -> exit 124
-    "rr_timeout_min": {"light": 30, "normal": 30, "heavy": 60, "db": 90, "build": 60},
+    "rr_timeout_min": {"light": 30, "normal": 30, "heavy": 60, "db": 90, "build": 60, "browser": 60},
     # ... raised per run to rr_timeout_pred_x x the scheduler's prediction for the chosen worker (never
     # lowered, at most rr_timeout_max_min; an explicit RRUN_TIMEOUT wins): rd_run.job_cap_s
     "rr_timeout_pred_x": 2.0,

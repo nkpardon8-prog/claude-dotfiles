@@ -147,8 +147,12 @@ generating `.env.example`, use the catalog's names.
   it holds the playbook, exit codes and details.
 
 ## Browser and desktop
-- Browser tasks go to whichever devtools agent is online: SendMessage it by its `/line` name, with a URL
-  it can reach (a deploy or preview URL, or a dev server on `--host 0.0.0.0` at this machine's Tailscale
-  name). Do not run devtools locally unless you are that agent or its worker.
+- All browser work runs on the browser laptop, which takes nothing else; never start a browser or devtools on
+  an agent's Mac. Scripted (Playwright, WebKit, Firefox, phone layouts, screenshots): `rrun npx playwright test ...`,
+  or `rrun` any script that uses Playwright; the pool sends it there by itself. By hand (open, click, console,
+  network, phone view): `~/.claude-dotfiles/scripts/devtools/laptop-browser` (run it bare for the commands); it
+  opens this Mac's own dev server too. Keep browser runs separate from type-checks and test suites.
+- Pages that need the owner's signed-in accounts go to the devtools agent on the owner's Mac (SendMessage it by
+  its `/line` name).
 - For a GUI surface no CLI, MCP or native tool can reach (macOS permission dialogs, app modals), use
   `/desktop` instead of asking the user to click.

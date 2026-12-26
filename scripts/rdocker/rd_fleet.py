@@ -42,7 +42,7 @@ FIELDS = {"name": str, "alias": str, "ip": str, "port": int, "user": str, "os": 
 # rd_run worktree lanes (Phase C1, 2026-11-13): concurrent rrun jobs per agent worktree; each lane has its
 # own worker mirror and push ref. Small on purpose: every lane is one more checkout + node_modules per worker.
 WT_LANES_DEFAULT, WT_LANES_MAX = 3, 8
-JOB_CLASSES = ("light", "normal", "heavy", "db", "build")    # rd_pool.classify's classes
+JOB_CLASSES = ("light", "normal", "heavy", "db", "build", "browser")    # rd_pool.classify's classes
 REQUIRED = ("name", "roles", "enabled")
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,30}$")
 USER_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")

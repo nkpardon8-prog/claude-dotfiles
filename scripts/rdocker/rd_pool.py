@@ -67,7 +67,8 @@ a worker with "shards": false in fleet.json never gets a shard, only whole jobs.
 Job classes (classify): db (test:db & friends, a *.db.test.* file, a `bash x.sh` whose script runs one, a command or such a script that runs docker itself, or a whole vitest suite whose
 setup reads DATABASE_URL - needs_db(): never re-run after GO, never local in a pool, never sharded),
 heavy (tsc / typecheck: ~6 GB, never local in a pool), build (declared outputs, copied back),
-normal (vitest / jest / test scripts), light (lint, check / verify scripts: may run on the laptop
+browser (Playwright / Puppeteer, in the command or in the script it runs: only a worker whose fleet classes
+list it takes one, and never after GO twice), normal (vitest / jest / test scripts), light (lint, check / verify scripts: may run on the laptop
 when every worker is busy for rr_local_after_s and the laptop has > 4 GB free; a big check never does).
 """
 import json
@@ -88,7 +89,7 @@ PROBE_TIMEOUT_S = 6.0   # a busy Mac answers in ~3 s (its load is a 1 s CPU samp
 LOCAL_AFTER_S = 20           # light jobs: run locally after waiting this long for any worker
 LOCAL_MIN_FREE_GB = 4
 COLD_GIT_S, COLD_DEPS_S = 30.0, 90.0   # eta: no bare git mirror yet / packages not installed there
-NEED_GB = {"heavy": 6, "build": 3, "normal": 2, "light": 1, "db": 2}
+NEED_GB = {"heavy": 6, "build": 3, "normal": 2, "light": 1, "db": 2, "browser": 3}
 # A db job that also type-checks (a repo guard tier, or tsc / typecheck in the same command) holds a DB and
 # a full tsc at once: dentall's server tsc alone peaks near 7 GB (2026-11-21: a guard tier placed as a 2 GB
 # db job swapped the 8.5 GB laptop to load 37 for 90 min). It needs this much, so 8 GB workers never get it.
@@ -97,8 +98,8 @@ NEED_GB_DB_TYPECHECK = 8
 _GUARD_RE = re.compile(r"run-guard-tier\.mjs")
 _TYPECHECK_ANY_RE = re.compile(r"""(^|[\s/;&|("'])(tsc|typecheck|type-check)($|[\s;&|)"':])""")
 # seconds a job class takes at speed 1.0 until the workers' runs.log teaches better (rr_job_cost_s)
-JOB_COST_S = {"heavy": 60.0, "normal": 60.0, "db": 120.0, "light": 30.0, "build": 90.0}
-JOB_CPUS = {"heavy": 2, "normal": 4, "db": 2, "light": 1, "build": 2}   # cores a job keeps busy
+JOB_COST_S = {"heavy": 60.0, "normal": 60.0, "db": 120.0, "light": 30.0, "build": 90.0, "browser": 120.0}
+JOB_CPUS = {"heavy": 2, "normal": 4, "db": 2, "light": 1, "build": 2, "browser": 3}   # cores a job keeps busy
 MIN_RUN_S = 1.0              # a finished run's cost is never below this (ssh + spawn alone take that)
 HIST_MIN = 3                 # runs of a class before its median replaces the default cost
 HOLDER_COST_S = 60.0         # a slot holder's run at speed 1.0 when the worker has no history (queue wait)
@@ -202,12 +203,41 @@ def classify(argv, outputs=None, cwd=None, pg=None):
     big = bool(_BIG_CHECK_RE.search(s)) or script_big_heap(s, cwd)
     if big:
         need = max(need, NEED_GB_BIG_CHECK)
+    if need < NEED_GB_DB_TYPECHECK and runs_browser(s, cwd):    # a bigger job would swap the browser worker
+        cls, need, retry_ok = "browser", max(need, NEED_GB["browser"]), False
     job = {"cls": cls, "db": db, "need_gb": need, "retry_ok": retry_ok,
-           "local_ok": cls == "light" and not big, "never_local": big or cls in ("db", "heavy"),
+           "local_ok": cls == "light" and not big, "never_local": big or cls in ("db", "heavy", "browser"),
            "sig": run_sig(argv)}
     if pg:
         job["pg"] = pg
     return job
+
+
+_BROWSER_CMD_RE = re.compile(r"""(^|[\s/;&|("'])playwright(@[\w.-]+)?\s+(test|install|install-deps|screenshot|pdf)\b"""
+                             r"|mcr\.microsoft\.com/playwright")
+_BROWSER_CODE_RE = re.compile(r"""(from|import|import\(|require\()\s*['"](@playwright/test|(playwright|puppeteer)(-core)?)['"]""")
+_SCRIPT_FILE_RE = re.compile(r"(?:^|[\s;&|(\"'/])(?:bash|sh|zsh|node|tsx)\s+(?:-\S+\s+)*([\w./-]+\.(?:sh|[cm]?[jt]s))(?=$|[\s;&|)\"'])")
+
+
+def runs_browser(s, cwd):
+    """Does the command, a package.json script it runs, or a script file it names start a real browser?"""
+    if _BROWSER_CMD_RE.search(s):
+        return True
+    if cwd is None:
+        return False
+    dirs = [cwd] + [os.path.join(cwd, d) for d in _CD_RE.findall(s) + _PREFIX_RE.findall(s)]
+    if any(_BROWSER_CMD_RE.search(b) for b in package_script_bodies(s, dirs)):
+        return True
+    for path in {os.path.join(d, f) for d in dirs for f in _SCRIPT_FILE_RE.findall(s)}:
+        try:
+            with open(path, errors="replace") as f:
+                text = f.read(262144)
+        except OSError:
+            continue
+        if any(not line.lstrip().startswith(("#", "//")) and (_BROWSER_CMD_RE.search(line) or _BROWSER_CODE_RE.search(line))
+               for line in text.splitlines()):
+            return True
+    return False
 
 
 _SHELLS = ("bash", "sh", "zsh")
@@ -242,20 +272,22 @@ def script_big_heap(s, cwd):
     shows in the command itself. Looked up in cwd's package and in every directory the command names (cd / --prefix)."""
     if cwd is None:
         return False
-    names = [n for _, n in _RUN_SCRIPT_RE.findall(s) if not n.endswith(":self-test")]
-    if not names:
-        return False
     dirs = [cwd] + [os.path.join(cwd, d) for d in _CD_RE.findall(s) + _PREFIX_RE.findall(s)]
+    return any(_BIGHEAP_RE.search(b) or _BIG_CHECK_RE.search(b) for b in package_script_bodies(s, dirs))
+
+
+def package_script_bodies(s, dirs):
+    """The package.json script texts behind every `npm run <name>` in the command, looked up from dirs."""
+    names = [n for _, n in _RUN_SCRIPT_RE.findall(s) if not n.endswith(":self-test")]
+    bodies = []
     for pkg in {_pkg_dir(d) for d in dirs if os.path.isdir(d)} - {None}:
         try:
             with open(os.path.join(pkg, "package.json")) as f:
                 scripts = json.load(f).get("scripts") or {}
-            bodies = [str(scripts.get(n, "")) for n in names]
-            if any(_BIGHEAP_RE.search(b) or _BIG_CHECK_RE.search(b) for b in bodies):
-                return True
+            bodies += [str(scripts.get(n, "")) for n in names]
         except (OSError, ValueError, AttributeError):
             continue
-    return False
+    return bodies
 
 
 _DB_TEST_FILE_RE = re.compile(r"\.db\.(test|spec)\.[cm]?[jt]sx?$")
@@ -1668,7 +1700,7 @@ def gb_txt(gb):
 def eligibility(host, job, cost_s=None, probed=False):
     """-> None when the worker may take this job, else why not. Hard rules from its fleet entry (a
     missing field = no limit):
-      classes     the job classes it takes (light / normal / heavy / db / build)
+      classes     the job classes it takes (light / normal / heavy / db / build / browser; browser must be listed)
       mem_gb      the job's need_gb must fit under its total RAM less 1 GB (the probe's live mem_total_mb when
                   it answered, else this fleet value)
       heavy_slots 0, or probe heavy_cap 0 (heavy_slots is a ceiling: the runner lowers it to what the live RAM
@@ -1683,6 +1715,8 @@ def eligibility(host, job, cost_s=None, probed=False):
     if job["cls"] == "db" and is_own(host):
         return "this Mac's own worker never takes its own db jobs (they go to the pool)"
     classes = _f(host.entry, "classes")
+    if job["cls"] == "browser" and "browser" not in (classes or ()):
+        return "takes no browser jobs"
     if isinstance(classes, list) and job["cls"] not in classes:
         return "takes only %s jobs (this is %s)" % ("/".join(classes), job["cls"])
     mem_gb = mem_total_gb(host)

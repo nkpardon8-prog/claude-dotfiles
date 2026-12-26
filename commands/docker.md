@@ -878,6 +878,10 @@ fleet.json) is used once it answers.
   A worker that cannot take the job now (short of memory, no slot of its kind, paused, share off) never
   counts as that other worker: then the down optional one stays in the order.
 
+- **Browser jobs.** Class `browser`: Playwright or Puppeteer in the command, in the npm script it runs, or in the
+  shell / node script it names. It plans 3 GB and goes only to a worker whose fleet `classes` list `browser` (the
+  laptop, which takes nothing else); no other worker is a fallback. A command that also needs 8 GB or more (guard
+  tier, server test type-check) keeps its own class: split it. Interactive browsing: `scripts/devtools/laptop-browser`.
 - **Memory per job (2026-11-21).** A job plans light 1 / normal 2 / db 2 / build 3 / heavy 6 GB; a db job that
   also type-checks (any `run-guard-tier.mjs`, or tsc / typecheck in the same command) plans **8 GB**, as does
   dentall's server test type-check however it is called (npm script or `.mjs`; it peaks near 10.4 GB), and a

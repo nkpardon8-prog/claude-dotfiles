@@ -19,6 +19,14 @@ The user's everyday Chrome runs from a **migrated profile** at `~/.chrome-debug-
 
 The MCP config (`~/.claude.json` `mcpServers.chrome-devtools` + `~/.claude/chrome-devtools-mcp-entry.json`) runs `/bin/bash ~/.claude-dotfiles/scripts/devtools/devtools-host mcp`; the launcher passes `--browserUrl http://127.0.0.1:9222`. If you ever see `--autoConnect` or `127.0.0.1:9333` back in it, that's a regression.
 
+## Agents without this MCP: `scripts/devtools/laptop-browser`
+
+Any agent on any Mac (Codex too) drives a real Chrome on the browser laptop from the shell: its own clean headless
+browser per chat, the same commands as this MCP, screenshots saved on the caller's Mac, `localhost <port>` for the
+caller's dev server. It runs in the laptop's Linux side over the pool's limited `rd` login, never the Windows admin
+account. Setup there: `~/devtools` (chrome-devtools-mcp 1.17.0) and Playwright's browsers in `~/.cache/ms-playwright`,
+with their system libraries from `playwright install-deps` (root).
+
 ## Devtools host: which machine runs the browser (switchable)
 
 The browser can run on this Mac or on another machine (Windows, Mac or Linux). The MCP config always starts `scripts/devtools/devtools-host mcp`, which reads the active host from `~/.claude/devtools-host` (per Mac; default `local`) and the machine list from `scripts/devtools/hosts.json`:

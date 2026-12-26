@@ -160,7 +160,7 @@ import rd_logcache  # noqa: E402  (stdlib only)
 import rd_pool  # noqa: E402  (the contention curve's constants and knee: one definition with the probe)
 
 FLEET = os.path.join(HERE, "..", "fleet.json")
-CLASSES = ("light", "normal", "heavy", "db", "build")
+CLASSES = ("light", "normal", "heavy", "db", "build", "browser")
 JOIN_S = 90.0
 COLD_BUDGET_OLD = 60.0
 STARTED = re.compile(r"^(?:(?:timeout|lost|interrupted) )?rc=\d+$")

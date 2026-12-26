@@ -2227,7 +2227,7 @@ def owner_info(environ=None):
             "client": _clean(socket.gethostname().split(".")[0], 48)}
 
 
-TIMEOUT_MIN = {"light": 30, "normal": 30, "heavy": 60, "db": 90, "build": 60}
+TIMEOUT_MIN = {"light": 30, "normal": 30, "heavy": 60, "db": 90, "build": 60, "browser": 60}
 
 
 def timeout_s(cfg, cls, environ=None):

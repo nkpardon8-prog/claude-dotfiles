@@ -178,6 +178,42 @@ class Classify(unittest.TestCase):
             with self.subTest(cmd=cmd):
                 self.assertEqual(rd_pool.classify(["bash", "-c", cmd])["cls"], cls)
 
+    def test_browser_work_is_recognised_in_the_command_and_in_the_script_it_runs(self):
+        d = os.path.join(rdmods.TEST_HOME, "browserjobs")
+        for name, text in (("walk.sh", "cd client\nnpx playwright test -c x.config.ts\n"),
+                           ("shot.mjs", "import { webkit } from 'playwright'\n"),
+                           ("img.sh", "docker run --rm mcr.microsoft.com/playwright:v1.61.0-noble true\n"),
+                           ("plain.sh", "# playwright runs elsewhere\necho ok\n"), ("plain.mjs", "console.log(1)\n"),
+                           ("client/package.json", json.dumps({"scripts": {
+                               "e2e:mobile": "FULL=1 playwright test -c m.ts", "typecheck:e2e": "tsc -p tsconfig.e2e.json"}}))):
+            os.makedirs(os.path.dirname(os.path.join(d, name)), exist_ok=True)
+            with open(os.path.join(d, name), "w") as f:
+                f.write(text)
+        for cmd in ("npx playwright test --config playwright.mobile.config.ts e2e/mobile",
+                    "cd client && MOBILE_E2E_PORT=4711 npx playwright test -c playwright.mobile.config.ts; echo $?",
+                    "cd client && npx playwright install webkit", "docker run --rm mcr.microsoft.com/playwright:v1 true",
+                    "bash walk.sh phone owner 1", "node shot.mjs", "bash img.sh", "cd client && npm run e2e:mobile",
+                    "npm --prefix client run e2e:mobile", "npm run test:db; npx playwright test"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(rd_pool.classify(["bash", "-c", cmd], cwd=d)["cls"], "browser")
+        self.assertEqual(rd_pool.classify(["bash", "walk.sh"], cwd=d)["cls"], "browser")
+        self.assertEqual(rd_pool.classify(["node", "shot.mjs"], cwd=d)["cls"], "browser")
+        for cmd, cls in (("bash plain.sh", "normal"), ("node plain.mjs", "normal"),
+                         ("cd client && npm run typecheck:e2e", "heavy"), ("npx vitest run src/lib/playwright.test.ts", "normal"),
+                         ("npm run check:server-test-typecheck && npx playwright test", "heavy")):   # 10 GB: not on the laptop
+            with self.subTest(cmd=cmd):
+                self.assertEqual(rd_pool.classify(["bash", "-c", cmd], cwd=d)["cls"], cls)
+
+    def test_a_browser_job_goes_only_to_a_worker_that_lists_the_class(self):
+        job = rd_pool.classify(["npx", "playwright", "test"])
+        self.assertFalse(job["retry_ok"] or job["local_ok"])
+        self.assertTrue(job["never_local"])
+        laptop = rd_pool.Host("laptop", {"host": "laptop"}, {"mem_gb": 8.5, "classes": ["browser"]})
+        anything = rd_pool.Host("hp", {"host": "hp"}, {"mem_gb": 32})
+        self.assertIsNone(rd_pool.eligibility(laptop, job))
+        self.assertIn("browser", rd_pool.eligibility(anything, job))
+        self.assertIsNotNone(rd_pool.eligibility(laptop, rd_pool.classify(["npx", "vitest", "run"])))
+
     def test_db_job_that_typechecks_needs_8gb_and_skips_small_workers(self):
         """A guard tier (or a db command with tsc in it) holds a DB and a full tsc at once: 8 GB, so the
         8-8.5 GB workers never get it (2026-11-21: one swapped the laptop for 90 min). Plain db / tsc keep theirs."""
