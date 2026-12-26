@@ -414,7 +414,7 @@ prune_rcache() {   # $1 = rr
 docker_up() {
   if is_mac; then
     local s=${RD_DOCKER_SOCK:-$(dirname "$(rr_root)")/.colima/default/docker.sock}
-    PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"
+    PATH="$(rr_root)/tools-docker/bin:$PATH:/opt/homebrew/bin:/usr/local/bin"
     [ -S "$s" ] && command -v docker >/dev/null 2>&1 || return 1
     unset DOCKER_CONTEXT DOCKER_API_VERSION          # they would override this socket / the API version
     export DOCKER_HOST="unix://$s"
@@ -471,7 +471,7 @@ docker_prune() {   # $1 = pressure | (empty)
          for (i = 1; i <= 2; i++) { split(w[i], a, "."); if (a[1] + 0 < 1 || (a[1] == 1 && a[2] + 0 < 42)) exit 1 } }'; then
       $t docker volume prune -f --filter "label!=rdocker.keep" >/dev/null 2>&1
     fi
-    local colima=${RR_COLIMA:-/opt/homebrew/bin/colima}   # rr_runner.pl's
+    local colima=${RR_COLIMA:-$(command -v colima || echo /opt/homebrew/bin/colima)}   # docker_up set PATH; rr_runner.pl's
     is_mac && [ -x "$colima" ] && tmo 120 "$colima" ssh -- sudo fstrim -a >/dev/null 2>&1
     echo "rd-tune: prune docker (disk low: unused images and volumes)"
   else

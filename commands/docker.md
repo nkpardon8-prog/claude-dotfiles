@@ -877,6 +877,10 @@ fleet.json) is used once it answers.
   shell / node script it names. It plans 3 GB and goes only to a machine in fleet.json `browser_hosts` (the
   laptop, which takes nothing else); no other worker is a fallback. A command that also needs 8 GB or more (guard
   tier, server test type-check) keeps its own class: split it. Interactive browsing: `scripts/devtools/laptop-browser`.
+- **`db_hosts` (fleet.json, top level).** Machines that take db jobs on top of their `classes` (minim4, whose
+  Docker is the worker account's own, `share/mac-user-colima.sh`). A waiting rrun brings the runner it started with,
+  and one from before this key cannot find that Docker; it does not know the key either, so it never goes there.
+  A failed run's containers are removed there at once, not kept: rd-doctor does not cover that engine.
 - **Memory per job (2026-11-21).** A job plans light 1 / normal 2 / db 2 / build 3 / heavy 6 GB; a db job that
   also type-checks (any `run-guard-tier.mjs`, or tsc / typecheck in the same command) plans **8 GB**, as does
   dentall's server test type-check however it is called (npm script or `.mjs`; it peaks near 10.4 GB), and a

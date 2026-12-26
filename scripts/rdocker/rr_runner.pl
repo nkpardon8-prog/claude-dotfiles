@@ -130,7 +130,8 @@ my $OS = $ENV{RR_OS} || $^O;                # RR_OS: tests only
 # (RR_TEST=1): a worker's inherited env never redirects it.
 sub test_env { ($ENV{RR_TEST} // '') eq '1' ? $ENV{$_[0]} : undef }
 # Homebrew's, else the worker account's own copy (share/mac-user-colima.sh: a Mac with no Homebrew)
-sub mac_tool { my ($n) = @_; (grep { -x } "/opt/homebrew/bin/$n", "$ROOT/tools-docker/bin/$n")[0] // "/opt/homebrew/bin/$n" }
+my $OWN_TOOLS = "$ROOT/tools-docker/bin";
+sub mac_tool { my ($n) = @_; (grep { -x } "/opt/homebrew/bin/$n", "$OWN_TOOLS/$n")[0] // "/opt/homebrew/bin/$n" }
 my $REAL_DOCKER = $ENV{RR_REAL_DOCKER} || ($^O eq 'linux' && !-x '/opt/homebrew/bin/docker' ? '/usr/bin/docker' : mac_tool('docker'));
 my $COLIMA = $ENV{RR_COLIMA} || mac_tool('colima');
 my $VM_DISK_GB = 20;     # colima --disk (GB, sparse; owner 2026-11-22: 20 is plenty, it is not a constraint); --cpu / --memory come from the share level (share_caps)
@@ -3283,7 +3284,8 @@ sub containers {
     my %objs = map { $_ => 1 } split /\n/, slurp("$tmp/docker.objs");    # what the shim saw this run make
     # never an rdocker.keep container: the job marked it to outlive the run
     my @names = map { $_->[0] } grep { !length $_->[1] } run_listing('container', \%objs);
-    my $keep = $h{keep_containers_on_fail} // 1;
+    # the doctor that reaps kept containers does not know the account's own engine: nothing is kept there
+    my $keep = ($h{keep_containers_on_fail} // 1) && $REAL_DOCKER ne "$OWN_TOOLS/docker";
     if ($rc == 0 || $lost || $intr || $killed || !$keep) {
         run_cmd('/dev/null', $REAL_DOCKER, 'rm', '-f', '-v', @names) if @names;
         for my $kind (grep { $objs{$_ eq 'network' ? 'net' : 'vol'} || $objs{compose} } qw(network volume)) {

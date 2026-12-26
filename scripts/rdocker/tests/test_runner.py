@@ -2487,6 +2487,16 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(self.mac_calls("colima"), ["colima start --cpu 4 --memory 3 --disk 10 --root-disk 10 "
                                                     "--vm-type vz --ssh-config=false"])
 
+    def test_a_failed_run_leaves_no_container_in_the_accounts_own_engine(self):
+        own = os.path.join(self.root, "tools-docker", "bin")
+        os.makedirs(own)
+        shutil.copy(os.path.join(self.bin, "docker"), os.path.join(own, "docker"))
+        wfile(os.path.join(self.d, "ps.out"), "%s\n" % PG1)
+        r = self.run_runner(["/bin/sh", "-c", "exit 7"], env_extra={"RR_REAL_DOCKER": os.path.join(own, "docker")})
+        self.assertEqual(r.rc, 7, r.err)
+        self.assertIn("docker rm -f -v " + PG1, self.calls())
+        self.assertNotIn("KEPT", r.err)
+
     def test_mac_colima_failure_or_timeout_is_73_before_anything_runs(self):
         kw = self.mac_docker()
         marker = os.path.join(self.d, "ran")

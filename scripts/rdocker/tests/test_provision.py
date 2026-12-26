@@ -1284,6 +1284,16 @@ class Tune(unittest.TestCase):
         r = subprocess.run(["/bin/bash", TUNE, "prune-loop", "1"], env=env, capture_output=True, timeout=30)
         self.assertEqual(r.returncode, 75)
 
+    def test_mac_prune_uses_the_accounts_own_docker_when_there_is_no_other(self):
+        self.mirror(0, 60)                                                # 15 % free, nothing evictable
+        sock, log = self.fake_docker()
+        own = os.path.join(self.rr, "tools-docker", "bin")
+        os.makedirs(own)
+        os.rename(os.path.join(self.bin, "docker"), os.path.join(own, "docker"))
+        r = self.mac_prune(75, RD_DOCKER_SOCK=sock)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("unix://%s info" % sock, self.docker_calls(log))
+
     def test_mac_pressure_prunes_colima_only_while_it_runs_and_no_slot_is_held(self):
         self.mirror(0, 60)                                                # 15 % free, nothing evictable
         sock, log = self.fake_docker()

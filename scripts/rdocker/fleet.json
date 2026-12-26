@@ -312,6 +312,7 @@
   "wt_lanes": 8,
   "pool_node_major": 25,
   "browser_hosts": ["laptop"],
+  "db_hosts": ["minim4"],
   "push_hosts": [
     "trialvm"
   ]
