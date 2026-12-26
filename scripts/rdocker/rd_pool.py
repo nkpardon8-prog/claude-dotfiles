@@ -850,9 +850,9 @@ if (defined $hs) {
     $o{heavy_cap} = $hc; $o{heavy_busy} = 0; $o{heavy_busy} += busy("$R/slots/heavy-$_") for 0 .. $hc - 1 }
 # Mac worker, share off, no slot held at all: stop its Colima in the background (rr_runner.pl's
 # colima_stop_if_off does the same at job end). Never on Linux, never without colima installed.
-my $col = $ENV{RR_COLIMA} || "/opt/homebrew/bin/colima";
+my ($col) = $ENV{RR_COLIMA} || grep { -x } "/opt/homebrew/bin/colima", "$R/tools-docker/bin/colima";
 my $mark = "$R/state/colima.started";
-if ($share eq "off" && $o{os} ne "linux" && -x $col
+if ($share eq "off" && $o{os} ne "linux" && $col && -x $col
         && ((-f $mark && !-l $mark) || -S ($ENV{RR_COLIMA_SOCK} || "$ENV{HOME}/.colima/default/docker.sock"))
         && !grep { busy($_) } grep { !/\.who$/ } glob("$R/slots/*")) {
     my $L = "$R/colima.lock";

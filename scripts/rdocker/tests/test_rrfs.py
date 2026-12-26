@@ -452,12 +452,23 @@ class RamBase(RrfsBase):
 
 class RamSizing(RamBase):
     def test_refused_below_the_ram_floor(self):
-        self.mem_gib(60)
-        r = self.run_rrfs("create", "--ram", "--gb", "20")
-        self.assertNotEqual(r.returncode, 0)
-        self.assertIn("at least 64 GB of RAM", r.stderr)
-        self.assertFalse(os.path.exists(self.mode_file))
-        self.assertEqual(self.mounted(), [])
+        for gib, gb, floor in ((60, "auto", 64), (24, "9", 30)):
+            self.mem_gib(gib)
+            r = self.run_rrfs("create", "--ram", "--gb", gb)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("at least %d GB of RAM" % floor, r.stderr)
+            self.assertFalse(os.path.exists(self.mode_file))
+            self.assertEqual(self.mounted(), [])
+
+    def test_a_32_gb_box_takes_an_explicit_size_and_keeps_it_across_a_reboot(self):
+        with open(os.path.join(self.tmp, "meminfo"), "w") as f:
+            f.write("MemTotal:       32754688 kB\n")                 # dell1
+        r = self.run_rrfs("create", "--ram", "--gb", "12")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.reboot()
+        r = self.run_rrfs("mount")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.mode()["gb"], "12")
 
     def test_a_64_gb_box_passes_the_floor(self):
         """MemTotal of a 64 GB box is a little under 64 GiB (firmware and kernel reservations)."""
@@ -827,6 +838,32 @@ class RamCutover(RamBase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertFalse(os.path.exists(self.img))
         self.assertIn(self.rr, self.mounted())
+
+    def test_a_cold_cutover_leaves_the_caches_on_the_disk_image_and_rolls_back(self):
+        self.make_image()
+        for step in ("presync", "cutover", "drop-old"):
+            self.assertEqual(self.run_rrfs(step).returncode, 0)
+        self.run_rrfs("cutover", "--cold")                                      # no RAM volume: nothing changes
+        self.assertTrue(os.path.isdir(os.path.join(self.rr, "deps", "k1")))
+        self.write("log/runs.log", "one\n")
+        self.assertEqual(self.run_rrfs("create", "--ram", "--gb", "40").returncode, 0)
+        os.makedirs(os.path.join(self.rr, "slots"), exist_ok=True)
+        with open(os.path.join(self.rr, "slots", "0"), "a") as lk:
+            fcntl.flock(lk, fcntl.LOCK_EX)
+            r = self.run_rrfs("cutover", "--cold")
+            self.assertEqual(r.returncode, 75, r.stderr)
+            self.assertEqual(self.mode()["live"], "0")
+        r = self.run_rrfs("cutover", "--cold")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("mode=ram:40:live=1", self.run_rrfs("status").stdout)
+        self.assertFalse(os.path.exists(os.path.join(self.rr, "deps", "k1")))
+        self.assertEqual(self.runs_log(), "one\n")
+        self.assertEqual(open(os.path.join(self.rr, "speed")).read(), "2.0\n")
+        self.write("log/runs.log", "one\ntwo\n")
+        r = self.run_rrfs("rollback")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(os.path.isdir(os.path.join(self.rr, "deps", "k1")))
+        self.assertEqual(self.runs_log(), "one\ntwo\n")
 
     def test_drop_old_keeps_the_disk_image_unless_rr_is_the_ram_volume(self):
         self.make_image()

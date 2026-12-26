@@ -1594,6 +1594,9 @@ that image on a tmpfs instead (`rd-rrfs create --ram`, then `presync` + `cutover
 box with >= 96 GB RAM and a rotational or slow root disk, `--rr-ram auto|N|off`): after a reboot `~/rr` starts
 empty (jobs run cold once) except `~/rr/log` and `~/rr/spool`, bind-mounted from `/var/lib/rdocker-rr-keep`, and
 `speed` / `pool_version` / the owner's `share` switch (and its removal), saved there on shutdown and by rd-doctor
-every tick (`rd-rrfs save`). The volume and the tmpfs are resized to fit when the RAM shrank. Never prompts: only `sudo -n`. sudoers (`visudo -f /etc/sudoers.d/rdocker`):
+every tick (`rd-rrfs save`). The volume and the tmpfs are resized to fit when the RAM shrank. On a disk too slow
+to copy from (dell1), `rd-rrfs create --ram --gb N` (30 GB of RAM or more) then `rd-rrfs cutover --cold` starts with
+empty caches and keeps the disk image for `rollback`; Docker's data stays on the disk, so such a worker takes no `db`
+jobs. Never prompts: only `sudo -n`. sudoers (`visudo -f /etc/sudoers.d/rdocker`):
 
     <user> ALL=(root) NOPASSWD: /usr/bin/systemctl start docker, /usr/bin/systemctl restart docker, /usr/bin/journalctl --vacuum-size=*, /usr/sbin/fstrim -a

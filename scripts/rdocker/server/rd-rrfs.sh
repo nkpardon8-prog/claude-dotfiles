@@ -24,6 +24,8 @@
 #                               ~/rr, final pass, move ~/rr to ~/rr.pre-xfs, mount the image at ~/rr, verify (xfs,
 #                               a reflink probe, the rd user can write ~/rr and every dir in it), restart. A failed
 #                               verify rolls back.
+#   rd-rrfs cutover --cold      RAM mode, without a presync: carry over only what survives a reboot ($KEEP) and start
+#                               with empty caches, for a disk too slow to copy from. Same locks and rollback.
 #   rd-rrfs mount               (rd-rrfs.service, at boot) attach + mount the image at ~/rr. Staged RAM mode: a
 #                               ~/rr.pre-xfs that a cut-short switch left goes back to ~/rr first. Live RAM mode:
 #                               also binds what $KEEP holds (see below; on a volume already mounted, only that)
@@ -58,7 +60,8 @@
 # the RAM volume). The tmpfs is N GB; the image is N-1 GB, so the image can never fill the tmpfs: a full volume
 # is ENOSPC inside XFS (what rd-tune's prune and rd-doctor already watch on ~/rr), never a failed write under
 # it. Mounted with discard, so files deleted in XFS punch holes in the image and give the memory back.
-#   * refused below 64 GB of RAM or above 40% of it; --gb auto = min(48, 40% of MemTotal). A tmpfs or image left
+#   * --gb auto = min(48, 40% of MemTotal), refused below 64 GB of RAM; an explicit --gb N is refused below 30 GB
+#     of RAM or above 40% of it (a small volume needs PRUNE_*_FREE_GB in tune.conf lowered to match). A tmpfs or image left
 #     at another size by a create that did not finish is made again at the size asked (never one in use). At
 #     boot a box whose RAM shrank since gets a volume of 40% of the RAM it has now (the volume starts empty).
 #   * memory accounting: the tmpfs pages are Shmem, which MemAvailable leaves out, so the live gates (rd-tune's
@@ -113,7 +116,7 @@ KEEP_DIRS="log spool"                                            # ~/rr/<dir> bi
 PENDING="$KEEP/restore-pending"                                  # a RAM volume mounted, its restore not done
 MODE_FILE="${RD_RRFS_MODE_FILE:-/etc/rdocker/rrfs.mode}"
 MEMINFO="${RD_MEMINFO:-/proc/meminfo}"
-RAM_FLOOR_GB=64 RAM_PCT=40 RAM_AUTO_MAX_GB=48 RAM_AUTO_MIN_MEM_GB=96 SLOW_DISK_MBPS=100
+RAM_FLOOR_GB=64 RAM_MIN_GB=30 RAM_PCT=40 RAM_AUTO_MAX_GB=48 RAM_AUTO_MIN_MEM_GB=96 SLOW_DISK_MBPS=100
 STAGE="${RD_RRFS_STAGE:-/var/lib/rdocker-rr.stage}"
 OLD="$RR.pre-xfs"
 die() { echo "rd-rrfs: $*" >&2; exit 1; }
@@ -232,9 +235,9 @@ mem_kb() { awk '$1 == "MemTotal:" { print $2; exit }' "$MEMINFO" 2>/dev/null; }
 mem_at_least() { local kb; kb=$(mem_kb); [ -n "$kb" ] && [ "$kb" -ge $(( $1 * 1048576 * 97 / 100 )) ]; }
 ram_max_gb() { local kb; kb=$(mem_kb); echo $(( ${kb:-0} * RAM_PCT / 100 / 1048576 )); }
 ram_auto_gb() { local m; m=$(ram_max_gb); [ "$m" -gt "$RAM_AUTO_MAX_GB" ] && m=$RAM_AUTO_MAX_GB; echo "$m"; }
-check_ram_gb() {   # $1 GB: refused below the RAM floor and above RAM_PCT % of MemTotal
+check_ram_gb() {   # $1 GB, $2 RAM floor GB: refused below the floor and above RAM_PCT % of MemTotal
   local max
-  mem_at_least "$RAM_FLOOR_GB" || die "--ram needs at least $RAM_FLOOR_GB GB of RAM (MemTotal $(( $(mem_kb) / 1048576 )) GB)"
+  mem_at_least "$2" || die "--ram needs at least $2 GB of RAM (MemTotal $(( $(mem_kb) / 1048576 )) GB)"
   max=$(ram_max_gb)
   [[ "$1" =~ ^[0-9]+$ ]] && [ "$1" -ge 9 ] || die "--ram --gb N needs N >= 9 (the image is N-1 GB)"
   [ "$1" -le "$max" ] || die "--ram --gb $1 is over ${RAM_PCT}% of RAM: at most $max GB"
@@ -519,9 +522,9 @@ create() {
 # to copy: the unit mounts it);
 # otherwise staged (live=0) until a cutover: the box keeps its current ~/rr, also across a reboot.
 create_ram() {
-  local gb=${1:-auto}
-  [ "$gb" = auto ] && gb=$(ram_auto_gb)
-  check_ram_gb "$gb"
+  local gb=${1:-auto} floor=$RAM_MIN_GB
+  [ "$gb" = auto ] && { gb=$(ram_auto_gb); floor=$RAM_FLOOR_GB; }
+  check_ram_gb "$gb" "$floor"
   gb=$((10#$gb))
   if [ "$MODE" = ram ]; then
     [ "$RAM_GB" = "$gb" ] || die "$MODE_FILE says a ${RAM_GB} GB RAM volume: rd-rrfs rollback first to change it"
@@ -604,8 +607,8 @@ do_mount() {
 # The volume is made afresh at boot, so it can take the RAM the box has now: at most RAM_PCT % of it.
 fit_ram_gb() {
   local max; max=$(ram_max_gb)
-  mem_at_least "$RAM_FLOOR_GB" && [ "$max" -ge 9 ] \
-    || die "this box has $(( $(mem_kb) / 1048576 )) GB of RAM now, under the $RAM_FLOOR_GB GB a RAM volume needs: no RAM volume made"
+  mem_at_least "$RAM_MIN_GB" && [ "$max" -ge 9 ] \
+    || die "this box has $(( $(mem_kb) / 1048576 )) GB of RAM now, under the $RAM_MIN_GB GB a RAM volume needs: no RAM volume made"
   [ "$RAM_GB" -le "$max" ] && return 0
   say "the RAM is down to $(( $(mem_kb) / 1048576 )) GB: the volume is $max GB, not $RAM_GB"
   RAM_GB=$max; write_mode || exit 1
@@ -873,15 +876,15 @@ unswitch() {   # $1 from_img: before the commit, the old copy (or the disk image
   if [ "$1" = 1 ]; then ( IMG=$DISK_IMG; mount_at "$RR" ) || echo "rd-rrfs: cannot mount $DISK_IMG at $RR again: rd-rrfs mount" >&2
   else restore_old || echo "rd-rrfs: $OLD is not back at $RR: rd-rrfs rollback" >&2; fi
 }
-switch() {   # runs under LOCK_PL
+switch() {   # runs under LOCK_PL; $1 cold: only the KEEP_DIRS are copied (and KEEP_FILES, below)
   local t0 from_img=0; t0=$(date +%s)
   if img_in_ram; then
     src_ok || exit 1
     rr_from "$DISK_IMG" && from_img=1   # a staged RAM volume from the disk image that is ~/rr now
   fi
   stop_writers
-  sync_all || { start_writers; die "final pass failed; ~/rr untouched"; }
-  umount "$STAGE" || { start_writers; die "cannot unmount $STAGE"; }
+  if [ "${1:-}" = cold ]; then sync_keep; else sync_all; fi || { start_writers; die "final pass failed; ~/rr untouched"; }
+  ! is_mount "$STAGE" || umount "$STAGE" || { start_writers; die "cannot unmount $STAGE"; }
   if img_in_ram; then save_keep || { start_writers; die "cannot save to $KEEP/files; ~/rr untouched"; }; fi
   if [ "$from_img" = 1 ]; then
     # lazily: this script's slot locks are open files on it. The empty immutable mountpoint under it shows.
@@ -911,16 +914,19 @@ switch() {   # runs under LOCK_PL
   say "cutover done in $(( $(date +%s) - t0 )) s: $RR is xfs (reflink$(img_in_ram && echo ", RAM")); old copy at $old (rd-rrfs drop-old frees it)"
 }
 
-cutover() {
+cutover() {   # $1: --cold or nothing
+  local how=""
+  case "${1:-}" in "") ;; --cold) how=cold ;; *) die "usage: rd-rrfs cutover [--cold]" ;; esac
   if ram_live || { [ "$MODE" = disk ] && rr_is_xfs; }; then say "$RR is already the XFS volume"; return 0; fi
-  is_mount "$STAGE" || die "nothing staged: run rd-rrfs presync first"
+  if [ "$how" = cold ]; then img_in_ram || die "cutover --cold is for a RAM volume: rd-rrfs create --ram first"
+  else is_mount "$STAGE" || die "nothing staged: run rd-rrfs presync first"; fi
   if [ -e "$OLD" ]; then
     rr_is_xfs && die "$OLD exists (the copy from the first cutover; $DISK_IMG holds its data now): rd-rrfs drop-old first"
     die "$OLD exists (an earlier cutover?): resolve it first"
   fi
   if img_in_ram; then src_ok || exit 1; fi
   [ -d "$RR/slots" ] || mkdir -p "$RR/slots"
-  perl -e "$LOCK_PL" "$RR/slots" "$RD_USER" /bin/bash "$0" _switch
+  perl -e "$LOCK_PL" "$RR/slots" "$RD_USER" /bin/bash "$0" _switch "$how"
 }
 
 # RAM mode, rollback: the KEEP_DIRS into the old copy, ~/rr.pre-xfs or the disk image (mounted at STAGE)
@@ -1045,8 +1051,8 @@ case "${1:-}" in
   ram-auto) ram_auto ;;
   save) save ;;
   presync) take_lock; presync ;;
-  cutover) take_lock; cutover ;;
-  _switch) switch ;;
+  cutover) take_lock; cutover "${2:-}" ;;
+  _switch) switch "${2:-}" ;;
   _bind_one) bind_one "$2" locked ;;
   restore-nm) take_lock; restore_nm ;;
   _restore_one) restore_one "$2" "$3" "$4" ;;
@@ -1054,5 +1060,5 @@ case "${1:-}" in
   rollback) take_lock; rollback ;;
   drop-old) take_lock; drop_old ;;
   max-gb) max_gb ;;
-  *) die "usage: rd-rrfs status|mode|create --gb N|create --ram [--gb N|auto]|presync|cutover|mount|save|rollback|drop-old|restore-nm|max-gb|ram-auto" ;;
+  *) die "usage: rd-rrfs status|mode|create --gb N|create --ram [--gb N|auto]|presync|cutover [--cold]|mount|save|rollback|drop-old|restore-nm|max-gb|ram-auto" ;;
 esac

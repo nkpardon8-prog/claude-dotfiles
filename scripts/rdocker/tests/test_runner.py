@@ -2469,6 +2469,24 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(self.mac_calls("colima")[-1],
                          "colima start --cpu 12 --memory 24 --disk 20 --vm-type vz --vz-rosetta")
 
+    @unittest.skipIf(os.path.exists("/opt/homebrew/bin/colima"), "Homebrew's colima goes first")
+    def test_a_mac_without_homebrew_uses_the_accounts_own_engine_at_its_own_size(self):
+        kw = self.mac_docker()
+        own = os.path.join(self.root, "tools-docker", "bin")
+        os.makedirs(own)
+        shutil.copy(kw["RR_REAL_DOCKER"], os.path.join(own, "docker"))
+        shutil.copy(kw["RR_COLIMA"], os.path.join(own, "colima"))
+        kw["RR_COLIMA"] = ""                                         # not the harness's stand-in: the real lookup
+        shutil.copy(os.path.join(own, "docker"), os.path.join(own, "limactl"))
+        script = os.path.join(os.path.dirname(RUNNER), "share", "mac-user-colima.sh")
+        for _ in range(2):                                           # safe to run again
+            subprocess.run(["/bin/sh", script, "4", "3", "10"], check=True, env={**os.environ, "RR_ROOT": self.root},
+                           stdout=subprocess.DEVNULL)
+        r = self.run_runner(["true"], cls="db", env_extra=dict(self.share("high", self.AIR), **kw))
+        self.assertEqual(r.rc, 0, r.err)
+        self.assertEqual(self.mac_calls("colima"), ["colima start --cpu 4 --memory 3 --disk 10 --root-disk 10 "
+                                                    "--vm-type vz --ssh-config=false"])
+
     def test_mac_colima_failure_or_timeout_is_73_before_anything_runs(self):
         kw = self.mac_docker()
         marker = os.path.join(self.d, "ran")

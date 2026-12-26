@@ -91,8 +91,8 @@
 # a compose call naming any project is refused); anything else, and any target it cannot check, is
 # refused (exit 1); only full immutable ids reach docker.
 # Test-only overrides: RR_ROOT (default ~/rr), RR_PATH (command PATH after the shim dir),
-# RR_REAL_DOCKER (default /opt/homebrew/bin/docker, else /usr/bin/docker on a Linux server),
-# RR_SHARE_FILE, RR_COLIMA (default /opt/homebrew/bin/colima), RR_COLIMA_TIMEOUT (default 120 s),
+# RR_REAL_DOCKER (default /opt/homebrew/bin/docker or ~/rr/tools-docker/bin/docker, else /usr/bin/docker on a Linux server),
+# RR_SHARE_FILE, RR_COLIMA (default: the same two places), RR_COLIMA_TIMEOUT (default 120 s),
 # RR_NODE_V_S (the `node -v` bound, default 5 s).
 #
 # Share switch (a worker's owner rents it in or out; the share-spec block and take_slot): off = take no new
@@ -129,8 +129,10 @@ my $OS = $ENV{RR_OS} || $^O;                # RR_OS: tests only
 # A test fake that swaps a reading's source (RR_PROC: the /proc dir) counts only when the harness says so
 # (RR_TEST=1): a worker's inherited env never redirects it.
 sub test_env { ($ENV{RR_TEST} // '') eq '1' ? $ENV{$_[0]} : undef }
-my $REAL_DOCKER = $ENV{RR_REAL_DOCKER} || (-x '/opt/homebrew/bin/docker' || $^O ne 'linux' ? '/opt/homebrew/bin/docker' : '/usr/bin/docker');
-my $COLIMA = $ENV{RR_COLIMA} || '/opt/homebrew/bin/colima';
+# Homebrew's, else the worker account's own copy (share/mac-user-colima.sh: a Mac with no Homebrew)
+sub mac_tool { my ($n) = @_; (grep { -x } "/opt/homebrew/bin/$n", "$ROOT/tools-docker/bin/$n")[0] // "/opt/homebrew/bin/$n" }
+my $REAL_DOCKER = $ENV{RR_REAL_DOCKER} || ($^O eq 'linux' && !-x '/opt/homebrew/bin/docker' ? '/usr/bin/docker' : mac_tool('docker'));
+my $COLIMA = $ENV{RR_COLIMA} || mac_tool('colima');
 my $VM_DISK_GB = 20;     # colima --disk (GB, sparse; owner 2026-11-22: 20 is plenty, it is not a constraint); --cpu / --memory come from the share level (share_caps)
 my $SLUG = qr/^(?!\.\.?$)[A-Za-z0-9._-]+$/;    # one path component; never "." or ".."
 # fair_share: the env vars vitest 3-5 read for its worker count; config words that mean "a limit is set"

@@ -90,6 +90,7 @@ One way for every Mac (a new one, or re-provisioning Nick's), from the unpacked 
 
 ```sh
 sudo sh share/setup-mac-worker.sh            # add --docker on a Mac that takes db jobs (Colima)
+                                             # no Homebrew (minim4): share/mac-user-colima.sh, no admin
 ```
 
 **First**, before any account, key or sshd: `/Users/Shared/rdocker` (yours or root's, no group/world write;
