@@ -2270,7 +2270,7 @@ def wait_min(cfg):
     for the whole job (host_loop sets it per attempt). The job queues on its best worker for all of it
     (it may move once: Mover), never a short wait followed by a bounce to another worker (2026-11-13:
     68 busy bounces a day, 15,025 s, before)."""
-    return max(0.0, float(cfg.get("rr_wait_min", 180)))
+    return max(0.0, float(cfg.get("rr_wait_min", 360)))
 
 
 def wt_wait_s(cfg, job, environ=None):
@@ -3027,7 +3027,7 @@ def host_loop(ctx, hosts, argv, give_up=None, out=None, err=None, threaded=False
     busy_t0 = round_t0 = time.monotonic()
     slot_busy = False
     n_attempts, infra_n = 0, 0
-    total = 60.0 * float(ctx.cfg.get("rr_wait_min", 180))
+    total = 60.0 * float(ctx.cfg.get("rr_wait_min", 360))
     local_ok = job["retry_ok"] and not job.get("never_local")   # a lost / crashed run may be repeated here
     while True:
         if threaded and STOP_SIG[0]:

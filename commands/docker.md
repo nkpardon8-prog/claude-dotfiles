@@ -505,7 +505,7 @@ that one worker, even while others sit idle.
   hp: about 2 min (2 ahead); 4 of 4 slots busy; held longest by <repo> (<owner>) for 120s; waits here up
   to 60 min, moving if another worker becomes clearly faster`, then a short `rrun: still queued on
   hp: about 1 min (next in line); waited 1 min` every `rr_status_every_s` (60 s). **No bounce
-  (2026-11-13):** the job waits there for all of `rr_wait_min` (180 since 2026-12-24 afternoon, when lines reached 158 min estimated and jobs quit at 60 right before their turn; 60 that morning, 30 before) → exit 73; before, a runner answered
+  (2026-11-13):** the job waits there for all of `rr_wait_min` (360: giving up loses the place in line, so it must outlast the line of a full pool) → exit 73; before, a runner answered
   busy after 120 s and the job hopped to another worker (68 bounces a day, 15,025 s, one DB test 367 s
   between hp and the laptop). While it waits, rrun re-plans `rr_move_first_s` (3 s) after the runner's
   first WAIT, then every `rr_move_poll_s` (15 s; four times less often with 3 or more runs ahead of it, because the checks
@@ -734,14 +734,9 @@ that one worker, even while others sit idle.
 
 ### Browser tests (Playwright)
 
-- Chromium starts directly on hp and mini-a. trialvm, dell1, dell2 and win1 lack its system libraries (every test fails at
-  launch, "error while loading shared libraries"): run browser jobs with `RRUN_NOT=trialvm,dell1,dell2,win1`.
-- WebKit does not start on hp, trialvm, dell1, dell2 or win1: its system libraries (gtk4,
-  gstreamer extras, avif...) were never installed there ("Host system is missing dependencies").
-- Run WebKit in the official image on hp, from the package dir (tag = the Playwright version in package.json):
-  `rrun --host hp bash -c 'R="$(cd .. && pwd)"; docker run --rm --ipc=host --label rdocker.ttl=1h --user "$(id -u):$(id -g)"
-  -e HOME=/tmp -v "$R:$R" -w "$R/client" mcr.microsoft.com/playwright:v1.61.0-noble npx playwright test -c <config>
-  --project=<webkit project> --workers=1'`. Allow two to three times the Chromium time (software rendering).
+- `rrun npx playwright test ...` goes to the browser laptop by itself (fleet.json `browser_hosts`). Chromium, WebKit and
+  Firefox are installed there with their system libraries; no other worker takes browser jobs. Do not pin a worker or set
+  `RRUN_NOT` for them.
 - Two browser runs on one worker clash on fixed ports: give each its own (dentall: `MOBILE_E2E_PORT`,
   `MOBILE_E2E_BUNDLED_PORT`).
 
@@ -860,7 +855,7 @@ fleet.json) is used once it answers.
     every 1 s (others 5 s). Push jobs do not hold each other back, and are never sharded, hedged or timed out
     onto this Mac (nor when a Codex agent started the push). Nothing running is stopped: it gets the **next** slot that frees. A push needs one slot
     at a time, so no worker is closed to other jobs.
-  - **Push machines.** fleet.json top-level `"push_hosts"` (`dell1`, then `trialvm`). A push job goes to the
+  - **Push machines.** fleet.json top-level `"push_hosts"` (in order). A push job goes to the
     first that is up and can start within 5 min, whatever its ordinary rank (`max_cost_s` does not apply to
     this choice); else the normal ranking (down, share off, drained or a long queue fall back at once). One
     waiting on its push machine looks elsewhere only after 5 min there (a drained one refuses it at once).
