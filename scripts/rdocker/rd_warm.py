@@ -195,6 +195,8 @@ def probe(h, repo, cfg):
     req = {"slug": repo["slug"], "deps": [list(d) for d in rd_pool.deps_shas(repo["top"], repo["deps"])],
            "slots": h.cfg.get("rr_slots", 1)}
     req.update(rd_pool.heavy_fields(h))
+    if rd_pool._f(h.entry, "ready_only"):
+        req["wt"] = [rd_run.lane_mirror_id(repo["wt12"], 0, 0)]
     for a in ("probe", "rtt", "why"):
         h.__dict__.pop(a, None)
     rd_pool.probe_all([h], lambda _h: req, _cfg_num(cfg, "rr_probe_timeout_s", rd_pool.PROBE_TIMEOUT_S))
@@ -364,7 +366,8 @@ def warm_one(h, repo, cfg):
         return "skipped"
     p = h.probe
     need_push = not p.get("warm_git") or mirror_sha(h, repo) != repo["sha"]
-    need_deps = not p.get("warm_deps")
+    # a ready_only worker takes only loaded jobs, and a prepare is also what starts its spare copies
+    need_deps = rd_pool.setup_state(h) != "ready" if rd_pool._f(h.entry, "ready_only") else not p.get("warm_deps")
     if not (need_push or need_deps):
         _last_skip.pop((h.name, repo["slug"]), None)
         return "warm"

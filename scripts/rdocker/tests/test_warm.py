@@ -189,6 +189,15 @@ class Selection(unittest.TestCase):
         self.run_pass([W("fast")], {"fast": P(warm_git=0, warm_deps=0, slots_busy=1)})
         self.assertIn("running a job (warms only an idle worker)", "\n".join(self.logs()))
 
+    def test_a_ready_only_worker_is_prepared_until_the_project_is_loaded_there(self):
+        """Its packages in the store are not enough (such a worker takes loaded jobs only), and the prepare is
+        what starts the helper that makes its spare copies."""
+        W, P = test_pool.worker, test_pool.probe
+        workers = [dict(W(n), ready_only=True) for n in ("ready", "spare", "clone")] + [W("other")]
+        self.run_pass(workers, {**{n: dict(P(), setup_lanes=[n]) for n in ("ready", "spare", "clone")},
+                                "other": dict(P(), setup_lanes=["clone"])})
+        self.assertEqual(self.did("prepare"), ["spare", "clone"])
+
     def test_behind_mirror_is_pushed_without_reinstall(self):
         self.run_pass([test_pool.worker("w")], {"w": test_pool.probe()}, mirror={"w": "0" * 40})
         self.assertEqual((self.did("push"), self.did("prepare")), (["w"], []))
