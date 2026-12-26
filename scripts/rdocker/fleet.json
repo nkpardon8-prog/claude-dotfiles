@@ -261,7 +261,7 @@
       "roles": [
         "worker"
       ],
-      "enabled": false,
+      "enabled": true,
       "ts_key_expiry": "none",
       "classes": [
         "light",
