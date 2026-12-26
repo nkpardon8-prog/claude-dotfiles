@@ -105,7 +105,7 @@
         "worker"
       ],
       "speed": 4.0,
-      "max_slots": 4,
+      "max_slots": 7,
       "heavy_slots": 2,
       "mem_gb": 32,
       "enabled": true,
@@ -239,7 +239,7 @@
       "os": "linux",
       "wsl": false,
       "speed": 0.48,
-      "max_slots": 8,
+      "max_slots": 10,
       "heavy_slots": 4,
       "mem_gb": 125,
       "name": "trialvm",
