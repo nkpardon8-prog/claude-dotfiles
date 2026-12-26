@@ -140,7 +140,7 @@ if [ -z "$R" ]; then
   else say "note tailscale not installed yet: run 'sudo tailscale up' then 'sudo tailscale set --auto-update'"; fi
 fi
 
-# 7. unattended security updates, reboot 04:30 (not on WSL) ---------------------------------------------------------------
+# 7. unattended security updates, never a restart (not on WSL) ---------------------------------------------------------------
 if [ "$IS_WSL" != 1 ]; then
   [ -n "$R" ] || apt-get install -y -qq unattended-upgrades
   case "$DISTRO" in
@@ -148,12 +148,10 @@ if [ "$IS_WSL" != 1 ]; then
     *) ORIGINS="\"Ubuntu:${CODENAME}-security\"; \"UbuntuESMApps:${CODENAME}-apps-security\"; \"UbuntuESM:${CODENAME}-infra-security\";" ;;
   esac
   put /etc/apt/apt.conf.d/52rdocker-unattended 644 <<CONF
-// rdocker: security updates only, automatic reboot at 04:30 local
+// rdocker: security updates only; a restart kills running jobs, so an admin picks its time
 #clear Unattended-Upgrade::Allowed-Origins;
 Unattended-Upgrade::Allowed-Origins { $ORIGINS };
-Unattended-Upgrade::Automatic-Reboot "true";
-Unattended-Upgrade::Automatic-Reboot-Time "04:30";
-Unattended-Upgrade::Automatic-Reboot-WithUsers "true";
+Unattended-Upgrade::Automatic-Reboot "false";
 CONF
   put /etc/apt/apt.conf.d/20auto-upgrades 644 <<'CONF'
 APT::Periodic::Update-Package-Lists "1";

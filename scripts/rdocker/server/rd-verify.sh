@@ -41,8 +41,7 @@ else
                   && res PASS ac-power "setpci unit" || res FAIL ac-power "rd-ac-poweron.service missing" ;;
     *) res SKIP ac-power "set BIOS 'After Power Loss = On' by hand (HP ProDesk: F10 > Advanced > Power-On Options)" ;;
   esac
-  has /etc/apt/apt.conf.d/52rdocker-unattended 'Automatic-Reboot "true"' \
-    && has /etc/apt/apt.conf.d/52rdocker-unattended 'Automatic-Reboot-Time "04:30"' \
+  has /etc/apt/apt.conf.d/52rdocker-unattended 'Automatic-Reboot "false"' \
     && has /etc/apt/apt.conf.d/20auto-upgrades 'Unattended-Upgrade "1"' && res PASS unattended-upgrades || res FAIL unattended-upgrades
 fi
 if command -v tailscale >/dev/null 2>&1; then

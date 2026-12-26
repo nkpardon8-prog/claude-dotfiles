@@ -246,14 +246,14 @@ class Resilience(unittest.TestCase):
         self.assertIn("ExecStart=/usr/bin/setpci -s 00:1f.0 0xa4.b=0:1", u)
         self.assertIn("enable rd-ac-poweron.service", self.f("systemctl.log"))
 
-    def test_unattended_security_only_with_0430_reboot(self):
+    def test_unattended_security_only_and_never_restarts_by_itself(self):
         self.apply()
         u = self.f("/etc/apt/apt.conf.d/52rdocker-unattended")
         self.assertIn("#clear Unattended-Upgrade::Allowed-Origins;", u)
         self.assertIn('"Ubuntu:noble-security"', u)
         self.assertNotIn("-updates", u)
-        self.assertIn('Automatic-Reboot "true"', u)
-        self.assertIn('Automatic-Reboot-Time "04:30"', u)
+        self.assertIn('Automatic-Reboot "false"', u)
+        self.assertNotIn("Automatic-Reboot-Time", u)
         self.assertIn('Unattended-Upgrade "1"', self.f("/etc/apt/apt.conf.d/20auto-upgrades"))
 
     def test_debian_origin(self):
