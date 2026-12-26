@@ -107,6 +107,16 @@ class Grow(unittest.TestCase):
         self.assertIn("the old volume is back in place", r.stdout)
         self.assert_old_volume_untouched()
 
+    def test_a_program_that_holds_the_old_volume_open_does_not_stop_the_swap(self):
+        """Spotlight (mds) held it on the first real Mac: `Volume rdocker-rr-old failed to unmount: dissented by PID`."""
+        with open(os.path.join(self.rr, "log/runs.log")):
+            r = self.grow("45g")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("RD-DISK-GROW-OK cap=45g", r.stdout)
+        self.assertEqual(sorted(self.volumes()), sorted([self.vol, self.vol + "base"]))
+        self.assertNotEqual(self.info(self.rr)["VolumeUUID"], self.old)
+        self.assertEqual(self.read(os.path.join(self.rr, "log/runs.log")), "log/runs.log")
+
     def test_a_failed_copy_changes_nothing(self):
         self.stub("rsync", "exit 23")
         r = self.grow("45g")

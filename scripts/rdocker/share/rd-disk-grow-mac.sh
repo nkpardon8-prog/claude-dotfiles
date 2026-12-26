@@ -18,6 +18,11 @@ say() { echo "rd-disk-grow: $*"; }
 [ -n "${RD_GROW_RR:-}" ] || [ "$(id -u)" = 0 ] || { say "run it with sudo"; exit 1; }
 info() { diskutil info -plist "$1" 2>/dev/null | plutil -extract "$2" raw - 2>/dev/null; }
 mounted() { mount | grep -q " on $RR (apfs"; }
+# Spotlight can hold a volume open for as long as it likes; by the time this runs no job and no pool service is left
+let_go() {
+  for t in 1 2 3; do diskutil unmount "$1" >/dev/null 2>&1 && return; sleep 2; done
+  sync; diskutil unmount force "$1" >/dev/null
+}
 
 mounted || { say "$RR is not the pool's own volume; nothing to change"; exit 1; }
 OLD_ID=$(info "$RR" VolumeUUID); CONT=$(info "$RR" APFSContainerReference)
@@ -40,7 +45,7 @@ finish() {
   rc=$?; trap - EXIT INT TERM HUP; set +e
   if [ "$done" = 0 ]; then
     say "stopped before the end; putting everything back"
-    [ "$(info "$RR" VolumeUUID)" = "$OLD_ID" ] || diskutil unmount "$RR" >/dev/null 2>&1
+    [ "$(info "$RR" VolumeUUID)" = "$OLD_ID" ] || let_go "$RR"
     mounted || diskutil mount -mountPoint "$RR" "$OLD_ID" >/dev/null
     [ "$swapped" = 0 ] || diskutil rename "$OLD_ID" "$VOL" >/dev/null
     [ -z "${NEW_ID:-}" ] || [ "$(info "$RR" VolumeUUID)" != "$OLD_ID" ] || diskutil apfs deleteVolume "$NEW_ID" >/dev/null
@@ -71,8 +76,8 @@ rsync -aH --exclude /w --exclude /w2 --exclude /deps --exclude /jobtmp --exclude
   --exclude /.Spotlight-V100 --exclude /.fseventsd --exclude /.Trashes --exclude /.TemporaryItems "$RR/" "$RR.new/"
 # renamed while mounted: diskutil refuses to rename an unmounted volume
 swapped=1; diskutil rename "$OLD_ID" "$OLD" >/dev/null; diskutil rename "$NEW_ID" "$VOL" >/dev/null
-diskutil unmount "$RR.new" >/dev/null; rmdir "$RR.new"
-diskutil unmount "$RR" >/dev/null
+let_go "$RR.new"; rmdir "$RR.new"
+let_go "$RR"
 diskutil mount -mountPoint "$RR" "$NEW_ID" >/dev/null
 [ -n "${RD_GROW_RR:-}" ] || { diskutil enableOwnership "$RR" >/dev/null; chown rd:staff "$RR"; chmod 755 "$RR"; }
 [ "$(info "$RR" VolumeUUID)" = "$NEW_ID" ] && [ -d "$RR/log" ] || { say "the new volume is not in place"; exit 1; }
