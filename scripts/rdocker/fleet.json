@@ -22,7 +22,7 @@
       "heavy_slots": 0,
       "mem_gb": 8.5,
       "enabled": true,
-      "classes": ["browser"],
+      "classes": ["heavy"],
       "history_since": 1794615360
     },
     {
@@ -312,6 +312,7 @@
   ],
   "wt_lanes": 8,
   "pool_node_major": 25,
+  "browser_hosts": ["laptop"],
   "push_hosts": [
     "trialvm"
   ]

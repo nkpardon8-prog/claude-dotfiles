@@ -493,5 +493,19 @@ class RemoveServer(unittest.TestCase):
                          ("remove-server", "box", "adm", True, False, True))
 
 
+class WaitingClients(unittest.TestCase):
+    def test_the_shipped_fleet_uses_only_job_classes_that_older_waiting_runs_know(self):
+        with open(os.path.join(os.path.dirname(rd_fleet.__file__), "fleet.json")) as f:
+            raw = json.load(f)
+        used = {c for m in raw["machines"] for c in m.get("classes", ())}
+        self.assertLessEqual(used, {"light", "normal", "heavy", "db", "build"})
+
+    def test_a_browser_host_takes_browser_jobs_and_nothing_else(self):
+        path = os.path.join(os.path.dirname(rd_fleet.__file__), "fleet.json")
+        classes = {m["name"]: m.get("classes") for m in rd_fleet.load_doc(path)["machines"]}
+        self.assertEqual(classes["laptop"], ["browser"])
+        self.assertNotIn("browser", classes["minim4"])
+
+
 if __name__ == "__main__":
     unittest.main()
