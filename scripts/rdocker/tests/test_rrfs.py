@@ -28,11 +28,13 @@ FAKES = {
                 '  *" OPTIONS "*) cat "$FS/opts$(k "$p")" 2>/dev/null; exit 0 ;; esac\n'
                 'while IFS= read -r m; do case "$p/" in "$m"/*) echo xfs; exit 0 ;; esac; done '
                 '< "$FS/mounted" 2>/dev/null\necho ext4\n'),
-    "losetup": (KEY + 'case "$1" in\n  -j) cat "$FS/loop$(k "$2")" 2>/dev/null ;;\n'
+    "xfs_growfs": 'echo "$*" >> "$FS/growfs.args"\n',
+    "losetup": (KEY + 'case "$1" in\n  -c) echo "$2" >> "$FS/resized"; exit 0 ;;\n  -j) cat "$FS/loop$(k "$2")" 2>/dev/null ;;\n'
                 '  -d) for f in "$FS"/loop_*; do [ "$(cat "$f")" = "$2" ] && rm -f "$f"; done; exit 0 ;;\n'
                 '  *) for a; do i=$a; done; echo "$*" >> "$FS/losetup.args"\n'
                 '     echo "/dev/loop$(k "$i")" > "$FS/loop$(k "$i")"; cat "$FS/loop$(k "$i")" ;;\nesac\n'),
     "mount": (KEY + 'd=""; for a; do s=$d; d=$a; done\ncase " $* " in\n'
+              '  *" remount,"*) echo "$s" > "$FS/opts$(k "$d")"; exit 0 ;;\n'
               '  *" -t tmpfs "*) mkdir -p "$d"; echo "$d" >> "$FS/mounted"; echo "$d" >> "$FS/tmpfs"; echo "$*" > "$FS/tmpfs.args"\n'
               '    echo "$*" | sed -n "s/.* -o \\([^ ]*\\).*/\\1/p" > "$FS/opts$(k "$d")"; exit 0 ;;\n'
               '  *" --bind "*) [ -f "$FS/fail-bind" ] && exit 32; [ "$d" = . ] && d=$(pwd -P); rmdir "$d" || exit 32; ln -s "$s" "$d"; echo "$d" >> "$FS/mounted"; echo "$d" >> "$FS/binds"; exit 0 ;;\nesac\n'
@@ -478,12 +480,39 @@ class RamSizing(RamBase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.mode()["gb"], "25")
 
-    def test_refused_above_40_pct_of_ram(self):
-        r = self.run_rrfs("create", "--ram", "--gb", "52")        # 40% of 128 GiB = 51
+    def test_refused_above_half_of_the_ram(self):
+        r = self.run_rrfs("create", "--ram", "--gb", "65")
         self.assertNotEqual(r.returncode, 0)
-        self.assertIn("over 40% of RAM: at most 51 GB", r.stderr)
+        self.assertIn("over 50% of RAM: at most 64 GB", r.stderr)
         self.assertFalse(os.path.exists(self.mode_file))
-        self.assertEqual(self.run_rrfs("create", "--ram", "--gb", "51").returncode, 0)
+        self.assertEqual(self.run_rrfs("create", "--ram", "--gb", "64").returncode, 0)
+
+    def test_a_volume_in_use_grows_and_keeps_its_size_across_a_reboot(self):
+        with open(os.path.join(self.tmp, "meminfo"), "w") as f:
+            f.write("MemTotal:       32754688 kB\n")                 # dell1
+        self.assertEqual(self.run_rrfs("create", "--ram", "--gb", "12").returncode, 0)
+        self.assertEqual(self.run_rrfs("mount").returncode, 0)
+        self.write("deps/x", "kept")
+        for gb, why in (("16", "at most 15 GB"), ("12", "larger than 12"), ("11", "larger than 12")):
+            r = self.run_rrfs("grow", "--gb", gb)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn(why, r.stderr)
+        self.assertEqual((self.mode()["gb"], os.path.getsize(self.ram_img)), ("12", 11 << 30))
+        r = self.run_rrfs("grow", "--gb", "15")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual((self.mode()["gb"], self.mode()["live"], os.path.getsize(self.ram_img)), ("15", "1", 14 << 30))
+        self.assertIn("size=15g", open(os.path.join(self.fs, "opts" + key(self.ramdir))).read())
+        self.assertTrue(os.path.exists(os.path.join(self.fs, "resized")))
+        self.assertEqual(open(os.path.join(self.fs, "growfs.args")).read().split()[-1], self.rr)
+        self.assertEqual(open(os.path.join(self.rr, "deps/x")).read(), "kept")
+        self.reboot()
+        self.assertEqual(self.run_rrfs("mount").returncode, 0)
+        self.assertEqual((self.mode()["gb"], os.path.getsize(self.ram_img)), ("15", 14 << 30))
+
+    def test_only_a_live_ram_volume_grows(self):
+        r = self.run_rrfs("grow", "--gb", "15")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("no RAM volume in use", r.stderr)
 
     def test_auto_is_min_48_and_40_pct(self):
         self.assertEqual(self.run_rrfs("create", "--ram").returncode, 0)
@@ -748,8 +777,8 @@ class RamBoot(RamBase):
         self.assertEqual(self.run_rrfs("mount").returncode, 0)
         self.assertFalse(os.path.exists(os.path.join(self.rr, "share")))
 
-    def test_boot_shrinks_a_volume_over_40_pct_of_the_ram_now(self):
-        self.mem_gib(64)                                             # 40% = 25 GB; the mode file says 40
+    def test_boot_shrinks_a_volume_over_half_of_the_ram_now(self):
+        self.mem_gib(50)                                             # half = 25 GB; the mode file says 40
         self.reboot()
         r = self.run_rrfs("mount")
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -1064,7 +1093,7 @@ class RamCutover(RamBase):
     def test_a_staged_volume_after_a_reboot_fits_the_ram_now(self):
         self.assertEqual(self.run_rrfs("create", "--ram", "--gb", "40").returncode, 0)
         self.reboot()
-        self.mem_gib(64)
+        self.mem_gib(50)
         r = self.run_rrfs("presync")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.mode(), {"mode": "ram", "gb": "25", "live": "0"})

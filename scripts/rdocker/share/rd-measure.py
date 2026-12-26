@@ -508,7 +508,7 @@ def replay(runs, fleet, lo, hi, spike_s, mini_db, strict=False):
             prior = [r for r in rows if arrive - 14 * 86400 <= r["end"] < arrive]
             warm = any(r["repo"] == j["repo"] and (not strict or r["wt"] == j["wt"]) and r["end"] >= arrive - 48 * 3600
                        for r in prior)
-            kind = [r["prep"] for r in prior if (r["setup"] == "cold") != warm and r["setup"] in ("cold", "warm", "clone")]
+            kind = [r["prep"] for r in prior if (r["setup"] == "cold") != warm and r["setup"] in ("cold", "warm", "spare", "clone")]
             setup = pct(kind, 0.75) if len(kind) >= 3 else (2.0 if warm else 90.0)
             cold_p75 = pct([r["prep"] for r in prior if r["setup"] == "cold"], 0.75)
             own = medcmd.get((w, j["repo"], j["argv"]))

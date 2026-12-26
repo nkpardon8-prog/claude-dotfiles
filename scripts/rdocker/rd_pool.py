@@ -215,13 +215,13 @@ def classify(argv, outputs=None, cwd=None, pg=None):
 
 _BROWSER_CMD_RE = re.compile(r"""(^|[\s/;&|("'])playwright(@[\w.-]+)?\s+(test|install|install-deps|screenshot|pdf)\b"""
                              r"|mcr\.microsoft\.com/playwright")
-_BROWSER_CODE_RE = re.compile(r"""(from|import|import\(|require\()\s*['"](@playwright/test|(playwright|puppeteer)(-core)?)['"]""")
+_BROWSER_CODE_RE = re.compile(r"""(from|import|import\(|require\()\s*\\?['"](@playwright/test|(playwright|puppeteer)(-core)?)\\?['"]""")
 _SCRIPT_FILE_RE = re.compile(r"(?:^|[\s;&|(\"'/])(?:bash|sh|zsh|node|tsx)\s+(?:-\S+\s+)*([\w./-]+\.(?:sh|[cm]?[jt]s))(?=$|[\s;&|)\"'])")
 
 
 def runs_browser(s, cwd):
     """Does the command, a package.json script it runs, or a script file it names start a real browser?"""
-    if _BROWSER_CMD_RE.search(s):
+    if _BROWSER_CMD_RE.search(s) or _BROWSER_CODE_RE.search(s):
         return True
     if cwd is None:
         return False
@@ -899,9 +899,10 @@ $o{warm_deps} = $warm;
 # w2/<repo_slug>-<id>), decided by rr_runner.pl's own rule (deps(), store_clone(), pnpm_deps()) on its FULL
 # deps stamp - lockfile digest, then the worker's raw `node -v` on the run's PATH (node_dir) and the install
 # args - so a stamp left by another Node version or another install is not "there":
-#   npm   ready: the mirror's stamp is this stamp; clone: the store entry deps/<deps_key> holds it; else cold
+#   npm   ready: the mirror's stamp is this stamp; clone: the store entry deps/<deps_key> holds it, spare: with a
+#         ready copy beside it (rr_runner.pl claim_ready: a rename instead of a copy); else cold
 #   pnpm  ready: the mirror's stamp is this stamp; else cold (an install: pnpm has no store clone)
-# A mirror is cold when any deps dir is, clone when any is, else ready. -> setup_lanes [state per q.wt id],
+# A mirror is what its slowest deps dir is (cold, clone, spare, ready). -> setup_lanes [state per q.wt id],
 # setup_fresh (a mirror holding none of them), and warm_deps / warm_wt become lane 0's (not cold / ready).
 # Asked only with q.wt and every q.deps entry carrying its tool (rd_pool.deps_shas); without them, or with
 # `node -v` not answering in 1.5 s: none of these - warm_deps / warm_wt stay the digest-prefix guesses.
@@ -952,13 +953,15 @@ if (defined $nv) {
         my $e = "$R/deps/" . substr(Digest::SHA::sha256_hex("$slug\0$rel\0$stamp"), 0, 32);
         my $store = $tool eq "npm" && !-l $e && -d "$e/node_modules" && !-l "$e/node_modules"
                     && slurp("$e/node_modules/.rr-deps-stamp") eq $stamp ? 1 : 0;
-        push @need, [$rel eq "" ? "" : "/$rel", $stamp, $store];
+        my $spare = $store && -d $e =~ s{([^/]+)$}{.ready-$1}r . "/node_modules" ? 1 : 0;
+        push @need, [$rel eq "" ? "" : "/$rel", $stamp, $spare ? "spare" : $store ? "clone" : "cold"];
     }
+    my %rank = (ready => 0, spare => 1, clone => 2, cold => 3);
     my $state = sub {
         my ($m) = @_; my $s = "ready";
         for my $n (@need) {
             next if defined $m && slurp("$m$n->[0]/node_modules/.rr-deps-stamp") eq $n->[1];
-            $s = $n->[2] && $s ne "cold" ? "clone" : "cold";
+            $s = $n->[2] if $rank{$n->[2]} > $rank{$s};
         }
         $s;
     };
@@ -980,7 +983,7 @@ $o{rcache} = rcache($R, $q->{rcache}) if ref $q->{rcache} eq "HASH";
 # shorter): rows in [since, now] and the last q.days (EV_DAYS) days. Times are parsed WITH their offset (the
 # workers keep different time zones). Outcomes are relabelled truthfully (ev_code): a bare pre-GO
 # "lost"/"interrupted" from before 2026-11-11 is "aband" (abandoned-setup), never a lost job.
-#   rows  the last EV_ROWS: [code, prepare_s|null, setup 0 warm / 1 cold / null, setup= "warm"|"clone"|"cold"|null]
+#   rows  the last EV_ROWS: [code, prepare_s|null, setup 0 warm / 1 cold / null, setup= "warm"|"spare"|"clone"|"cold"|null]
 #         (the 4th: the runner's own label; null on rows from before setup=, which only the 15 s guess classifies)
 # A command's timing is keyed on (repo, argv): `npm run test` is a different script in every repo
 # (2026-11-13: dentall's took 30 min where another repo's took 5 s).
@@ -1046,9 +1049,9 @@ if (ref $q->{kinds} eq "ARRAY" && defined $q->{kind}) {
                  : $out =~ /^interrupted rc=\d+$/ ? "stop" : $out =~ /^(lost|interrupted|abandoned-setup)$/ ? "aband"
                  : $out eq "moved" ? "moved" : $out eq "busy" ? "busy" : $out eq "warm" ? "warm" : "other";
         my $p = $ps =~ /^\d+(\.\d+)?$/ ? $ps + 0 : undef;
-        my $cold = ($kv{setup} // "") eq "cold" ? 1 : ($kv{setup} // "") =~ /^(warm|clone)$/ ? 0
+        my $cold = ($kv{setup} // "") eq "cold" ? 1 : ($kv{setup} // "") =~ /^(warm|spare|clone)$/ ? 0
                  : defined $p ? ($p > 15 ? 1 : 0) : undef;     # rows before setup= : > 15 s means an install ran
-        push @rows, [$code, $p, $cold, ($kv{setup} // "") =~ /^(warm|clone|cold)$/ ? $1 : undef];
+        push @rows, [$code, $p, $cold, ($kv{setup} // "") =~ /^(warm|spare|clone|cold)$/ ? $1 : undef];
         if (defined $crows) {
             my $run = $out =~ /^(?:(?:timeout|lost|interrupted) )?rc=\d+$/;
             push @busy, [$t - ($run && $cs =~ /^\d+(\.\d+)?$/ ? $cs : 0) - ($p // 0), 1], [$t, -1] if $run || $out eq "warm";
@@ -1377,6 +1380,7 @@ WARM_SETUP_S = 2.0           # a warm prepare (checkout + overlay) without evide
 # a store clone into a new or stale mirror without evidence: fleet runs.log setup=clone prepares measured
 # p50 33 s / p75 53 s on hp and p50 81 s / p75 112 s on trialvm (warm: under 1 s on both)
 CLONE_SETUP_S = 60.0
+SPARE_SETUP_S = 15.0         # a ready copy taken by rename, without evidence: the lifecycle scripts still run
 SETUP_OVER_MAX = 4.0         # the cold-setup overrun factor is capped at this (setup_over)
 SHARD_SLOW_X = 2.0           # a worker whose shard would take > this x the fastest's gets none
 FAIR = ("pass", "fail", "infra")     # outcomes of runs that got a fair start (p_infra's denominator)
@@ -1495,6 +1499,7 @@ def p_infra(host):
 # worktree id asked): ready and clone priced together, from every non-cold row.
 SETUP_STATES = {
     "ready": (lambda r: r[3] == "warm", WARM_SETUP_S),
+    "spare": (lambda r: r[3] == "spare", SPARE_SETUP_S),
     "clone": (lambda r: r[3] == "clone", CLONE_SETUP_S),
     "cold": (lambda r: r[2] == 1, COLD_DEPS_S),
     "warm": (lambda r: r[2] == 0, WARM_SETUP_S),
@@ -1503,7 +1508,8 @@ SETUP_STATES = {
 
 def setup_state(host, lane=None):
     """"ready" (the mirror of process lane `lane` - default host.lane, the lane this job's next run there
-    takes - holds the packages: a checkout), "clone" (the runner copies them in from the store), "cold"
+    takes - holds the packages: a checkout), "spare" (a ready copy of them is renamed in), "clone" (the runner
+    copies them in from the store), "cold"
     (an install), or "warm" (ready or clone, unknown which). The probe's setup_lanes says it per lane
     (setup_fresh past the ids asked); a probe without them: warm_deps / warm_wt, lane 0's guess."""
     p = host.probe or {}
@@ -1511,7 +1517,7 @@ def setup_state(host, lane=None):
     if isinstance(lanes, list):
         k = host.lane if lane is None else lane
         s = lanes[k] if k < len(lanes) else p.get("setup_fresh")
-        if s in ("ready", "clone", "cold"):
+        if s in ("ready", "spare", "clone", "cold"):
             return s
     if not p.get("warm_deps"):
         return "cold"
@@ -1703,6 +1709,8 @@ def gb_txt(gb):
     return "%d" % g if g == int(g) else "%s" % g
 
 
+SPARES_KEPT = 40        # header spares on a ready_only worker: every package set it used in the last two days
+
 FILLER_MAX_S = 600.0    # a filler job holds one of the browser machine's slots: nobody waits longer for it
 
 
@@ -1757,6 +1765,8 @@ def eligibility(host, job, cost_s=None, probed=False):
         return None
     if host.probe is not None and setup_state(host) == "cold" and _f(host.entry, "cold_ok") is False:
         return "its packages for this lockfile are not prepared yet (cold_ok: false)"
+    if host.probe is not None and _f(host.entry, "ready_only") and setup_state(host) not in ("ready", "spare"):
+        return "its packages are not loaded there (a copy takes minutes on its disk)"
     return None
 
 

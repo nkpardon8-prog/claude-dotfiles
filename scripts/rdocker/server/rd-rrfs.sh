@@ -61,9 +61,9 @@
 # is ENOSPC inside XFS (what rd-tune's prune and rd-doctor already watch on ~/rr), never a failed write under
 # it. Mounted with discard, so files deleted in XFS punch holes in the image and give the memory back.
 #   * --gb auto = min(48, 40% of MemTotal), refused below 64 GB of RAM; an explicit --gb N is refused below 30 GB
-#     of RAM or above 40% of it (a small volume needs PRUNE_*_FREE_GB in tune.conf lowered to match). A tmpfs or image left
+#     of RAM or above 50% of it (a small volume needs PRUNE_*_FREE_GB in tune.conf lowered to match). A tmpfs or image left
 #     at another size by a create that did not finish is made again at the size asked (never one in use). At
-#     boot a box whose RAM shrank since gets a volume of 40% of the RAM it has now (the volume starts empty).
+#     boot a box whose RAM shrank since gets a volume of 50% of the RAM it has now (the volume starts empty).
 #   * memory accounting: the tmpfs pages are Shmem, which MemAvailable leaves out, so the live gates (rd-tune's
 #     slot cap, rd-doctor's memory rule, the pool probe's mem_free_pct) see the volume as used. The heavy-slot
 #     ceiling (rr_runner.pl ram_heavy_cap) counts MemTotal and does not: it can over-count by up to N GB.
@@ -116,7 +116,7 @@ KEEP_DIRS="log spool"                                            # ~/rr/<dir> bi
 PENDING="$KEEP/restore-pending"                                  # a RAM volume mounted, its restore not done
 MODE_FILE="${RD_RRFS_MODE_FILE:-/etc/rdocker/rrfs.mode}"
 MEMINFO="${RD_MEMINFO:-/proc/meminfo}"
-RAM_FLOOR_GB=64 RAM_MIN_GB=30 RAM_PCT=40 RAM_AUTO_MAX_GB=48 RAM_AUTO_MIN_MEM_GB=96 SLOW_DISK_MBPS=100
+RAM_FLOOR_GB=64 RAM_MIN_GB=30 RAM_PCT=50 RAM_AUTO_PCT=40 RAM_AUTO_MAX_GB=48 RAM_AUTO_MIN_MEM_GB=96 SLOW_DISK_MBPS=100
 STAGE="${RD_RRFS_STAGE:-/var/lib/rdocker-rr.stage}"
 OLD="$RR.pre-xfs"
 die() { echo "rd-rrfs: $*" >&2; exit 1; }
@@ -233,8 +233,8 @@ mem_kb() { awk '$1 == "MemTotal:" { print $2; exit }' "$MEMINFO" 2>/dev/null; }
 # MemTotal runs 1-3% under the installed RAM (firmware and kernel reservations): "at least F GB" of RAM is
 # MemTotal >= 97% of F GiB, so a 64 GB box passes a 64 GB floor
 mem_at_least() { local kb; kb=$(mem_kb); [ -n "$kb" ] && [ "$kb" -ge $(( $1 * 1048576 * 97 / 100 )) ]; }
-ram_max_gb() { local kb; kb=$(mem_kb); echo $(( ${kb:-0} * RAM_PCT / 100 / 1048576 )); }
-ram_auto_gb() { local m; m=$(ram_max_gb); [ "$m" -gt "$RAM_AUTO_MAX_GB" ] && m=$RAM_AUTO_MAX_GB; echo "$m"; }
+ram_max_gb() { local kb; kb=$(mem_kb); echo $(( ${kb:-0} * ${1:-$RAM_PCT} / 100 / 1048576 )); }
+ram_auto_gb() { local m; m=$(ram_max_gb "$RAM_AUTO_PCT"); [ "$m" -gt "$RAM_AUTO_MAX_GB" ] && m=$RAM_AUTO_MAX_GB; echo "$m"; }
 check_ram_gb() {   # $1 GB, $2 RAM floor GB: refused below the floor and above RAM_PCT % of MemTotal
   local max
   mem_at_least "$2" || die "--ram needs at least $2 GB of RAM (MemTotal $(( $(mem_kb) / 1048576 )) GB)"
@@ -542,6 +542,23 @@ create_ram() {
   write_unit
   [ -n "${RD_NO_SERVICES:-}" ] || systemctl enable rd-rrfs.service >/dev/null 2>&1
   say "RAM volume: ${gb} GB tmpfs at $RAMDIR, image $RAM_IMG ($(( gb - 1 )) GB); live=$LIVE$([ "$LIVE" = 0 ] && echo " (rd-rrfs presync, then cutover)")"
+}
+
+# A volume in use made larger, jobs running: tmpfs, image, loop device, filesystem, each only ever grown, so a
+# grow that stopped half-way is finished by running it again. The mode file last: a reboot until then makes the old size.
+grow_ram() {
+  local gb=${1:-} dev
+  ram_live && rr_from "$RAM_IMG" || die "no RAM volume in use at $RR: nothing to grow"
+  check_ram_gb "$gb" "$RAM_MIN_GB"
+  gb=$((10#$gb))
+  [ "$gb" -gt "$RAM_GB" ] || die "--gb $gb must be larger than $RAM_GB, its size now"
+  dev=$(loops_of "$RAM_IMG" | head -1)
+  mount -o "remount,size=${gb}g" "$RAMDIR" || die "cannot grow the tmpfs at $RAMDIR"
+  truncate -s "$(( gb - 1 ))G" "$RAM_IMG" || die "cannot grow $RAM_IMG"
+  losetup -c "$dev" || die "$dev does not take the new size of $RAM_IMG"
+  xfs_growfs "$RR" >/dev/null || die "xfs_growfs $RR failed"
+  RAM_GB=$gb; write_mode || exit 1
+  say "grown: ${gb} GB tmpfs at $RAMDIR, image $(( gb - 1 )) GB"
 }
 
 # ------------------------------------------------------------------------------------------- mount
@@ -1047,6 +1064,7 @@ case "${1:-}" in
       --ram) [ -z "${3:-}" ] || [ "$3" = --gb ] || die "usage: rd-rrfs create --ram [--gb N|auto]"; take_lock; create_ram "${4:-auto}" ;;
       *) die "usage: rd-rrfs create --gb N | create --ram [--gb N|auto]" ;;
     esac ;;
+  grow) [ "${2:-}" = --gb ] || die "usage: rd-rrfs grow --gb N"; take_lock; grow_ram "${3:-}" ;;
   mode) if [ "$MODE" = ram ]; then echo "ram gb=$RAM_GB live=$LIVE"; else echo disk; fi ;;
   ram-auto) ram_auto ;;
   save) save ;;
@@ -1060,5 +1078,5 @@ case "${1:-}" in
   rollback) take_lock; rollback ;;
   drop-old) take_lock; drop_old ;;
   max-gb) max_gb ;;
-  *) die "usage: rd-rrfs status|mode|create --gb N|create --ram [--gb N|auto]|presync|cutover [--cold]|mount|save|rollback|drop-old|restore-nm|max-gb|ram-auto" ;;
+  *) die "usage: rd-rrfs status|mode|create --gb N|create --ram [--gb N|auto]|grow --gb N|presync|cutover [--cold]|mount|save|rollback|drop-old|restore-nm|max-gb|ram-auto" ;;
 esac

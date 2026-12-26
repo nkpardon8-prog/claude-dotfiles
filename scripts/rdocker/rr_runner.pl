@@ -159,7 +159,7 @@ my $caps;                             # share_caps of the level this run's slot 
 my $owner_stop = 0;                   # SIGUSR1: the worker's owner stopped the jobs here (rd-worker-mac)
 my $move_asked = 0;                   # the client sent MOVE (read_stdin); only the slot wait acts on it
 my $moved = 0;                        # the slot wait accepted that MOVE and said MOVED (runs.log "moved")
-my $setup_kind;                       # runs.log setup=: warm (packages there) / clone (from the store) / cold (npm install ran)
+my $setup_kind;                       # runs.log setup=: warm (packages there) / spare (a ready copy) / clone (from the store) / cold (npm install ran)
 my $store_work = 0;                   # this run left work for the store helper (tend_store)
 my $node_major;                       # runs.log node=: `node -v` major on this run's PATH (undef = not known)
 my $node_v;                           # node_version()'s cached raw `node -v` output
@@ -1922,7 +1922,10 @@ sub store_clone {    # -> 'clone' or 'ready' when $dir/node_modules is now a cop
 # Ready copies (commands/docker.md, "Ready copies"): $ROOT/deps/.ready-<key>/node_modules is a whole clone of
 # entry <key>, made by a background helper. $ROOT/deps/.junk-<32 hex> is garbage by its name alone: a copy still
 # being made (renamed to .ready-<key> once whole) or a node_modules a run replaced.
-use constant { READY_MAX => 6, READY_USED_S => 3600, JUNK_MAX => 8 };
+# Header spares: this worker keeps that many, of every entry used in two days (fleet.json ready_hosts).
+sub ready_max { ($h{spares} // '') =~ /^([1-9]\d?)$/ ? $1 : 6 }
+sub ready_used_s { $h{spares} ? 2 * 86400 : 3600 }
+use constant JUNK_MAX => 8;
 use constant DISK_LOW => { darwin => [25, 10], linux => [20, 25] };    # free %, GB: rd-tune's PRUNE_MIN_FREE_*
 
 sub junk_path { "$ROOT/deps/.junk-" . rand_hex() }
@@ -1974,7 +1977,7 @@ sub tend_store {
 sub tend_stop { share_level() eq 'off' || (slots_cap() // 1) == 0 || share_guard($OS, 0) ne '' }
 
 # Looks again after letting go of the lock: a run that found it held relies on us to see its work. At most
-# READY_MAX copies are tried, so runs that keep claiming never keep one helper from the junk.
+# ready_max copies are tried, so runs that keep claiming never keep one helper from the junk.
 sub tend_loop {
     my ($made, %failed) = (0);
     while (tend_next(\%failed, $made)) {
@@ -2001,11 +2004,11 @@ sub tend_next {    # -> (what to do, on which name), () when there is nothing (l
         if ($e =~ /^\.junk-[0-9a-f]{32}$/) { push @junk, [delete => $e]; next }
         my $mtime = (lstat "$dir/$e")[9];
         next unless -d _;
-        $used{$e} = $mtime if $e =~ /^[0-9a-f]{32}$/ && time - $mtime <= READY_USED_S;
+        $used{$e} = $mtime if $e =~ /^[0-9a-f]{32}$/ && time - $mtime <= ready_used_s();
         push @ready, $1 if $e =~ /^\.ready-([0-9a-f]{32})$/ && -e "$dir/$e/node_modules";
     }
     my @retire = map { [retire => $_] } grep { $low || !$used{$_} } @ready;
-    if (!$low && @ready < READY_MAX && $made < READY_MAX) {
+    if (!$low && @ready < ready_max() && $made < ready_max()) {
         delete @used{@ready};
         @todo = map { [make => $_] } sort { $used{$b} <=> $used{$a} } keys %used;
     }
@@ -2242,7 +2245,8 @@ sub deps {
         if ($how) {
             print STDERR "rrun: packages for ./$rel reused from the mini's shared store (no npm ci)"
                 . ($how eq 'ready' ? ", a ready copy\n" : "\n");
-            $setup_kind = 'clone' unless ($setup_kind // '') eq 'cold';
+            $setup_kind = $how eq 'ready' ? 'spare' : 'clone'
+                unless ($setup_kind // '') eq 'cold' || ($how eq 'ready' && defined $setup_kind);
         } elsif (slurp("$dir/node_modules/.rr-deps-stamp") ne $stamp) {
             $installed = 1;
             $setup_kind = 'cold';
@@ -3098,7 +3102,7 @@ sub finish {
 # so rd_pool's and the reporter's line parsers still match). Then (v2, 2026-11-11) a TAB and
 # "run=<id|-> owner=<id|-> cls=<class|-> wait_s=<s> exit_reason=pass|fail|cap|stalled|lost|busy|refused|
 # abandoned-setup|moved|warm", then (2026-11-11, same tab section, each field optional to readers)
-# "setup=warm|clone|cold|- pred_s=<s|-> client=<sha|-> pv=<pool_version|->", then (2026-11-12)
+# "setup=warm|spare|clone|cold|- pred_s=<s|-> client=<sha|-> pv=<pool_version|->", then (2026-11-12)
 # "node=<major|->": the node major on the run's PATH (`node -v`, the one the NODE status reports), `-`
 # when no slot was taken or node is missing. rd-steward compares it with fleet.json's pool_node_major.
 # Then (2026-11-13, Phase C0) "lock_s=<s|-> slot_s=<s>": the two waits inside wait_s, apart - lock_s = the

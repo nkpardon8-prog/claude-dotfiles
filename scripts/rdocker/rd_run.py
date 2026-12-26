@@ -3895,6 +3895,8 @@ def runner_frames(h, wt, argv, env, deps, tar, envs, deleted, job, pool, outputs
         header.update(rd_pool.heavy_fields(h))    # heavy_slots + mem_gb (rr_runner.pl ram_heavy_cap)
         if rd_pool.is_filler(h, job):
             header["filler"] = 1
+        if rd_pool._f(h.entry, "ready_only"):
+            header["spares"] = rd_pool.SPARES_KEPT
     if job.get("priority"):          # a dev push: the next freed slot is this job's (rr_runner.pl push_yield)
         header["priority"] = 1
     queued_s = round(float(cfg.get("rr_queued_s") or 0), 1)   # host_loop: since this run first asked the pool

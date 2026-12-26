@@ -193,7 +193,7 @@
       "classes": [
         "light"
       ],
-      "max_cost_s": 1
+      "max_cost_s": 120
     },
     {
       "name": "nick",
@@ -313,6 +313,7 @@
   "pool_node_major": 25,
   "browser_hosts": ["laptop"],
   "db_hosts": ["minim4"],
+  "ready_hosts": ["mini-a", "mini-b"],
   "push_hosts": [
     "trialvm"
   ]

@@ -168,7 +168,7 @@ class ReadyCopies(unittest.TestCase):
         self.assertIn(READY, r.err)
         self.assertEqual(ino(self.nm("b" * 12)), first)
         self.assertEqual(posts(), n + 1)
-        self.assertIn(" setup=clone ", self.runs_log()[-1])
+        self.assertIn(" setup=spare ", self.runs_log()[-1])
         self.until(lambda: self.ready() and self.helper_gone())
         os.rename(os.path.dirname(ready), os.path.join(self.d, "hidden"))
         r = self.run_in("c" * 12)
@@ -404,6 +404,24 @@ class ReadyCopies(unittest.TestCase):
         key = os.path.basename(os.path.dirname(entry))
         want = sorted(".ready-" + k for k in (key, *(c * 32 for c in "01234")))
         self.until(lambda: self.ready() == want and self.helper_gone())
+
+
+    def test_a_worker_told_to_keep_more_spares_keeps_older_ones_too(self):
+        entry, _ = self.stocked()
+        now = time.time()
+        for i, age in enumerate((10, 20, 30, 40, 50, 60, 4000, 3 * 86400)):
+            p = os.path.join(self.store, ("%x" % i) * 32)
+            os.makedirs(os.path.join(p, "node_modules"))
+            os.utime(p, (now - age, now - age))
+        self.run_in("b" * 12, spares=40)
+        key = os.path.basename(os.path.dirname(entry))
+        want = sorted(".ready-" + k for k in (key, *(c * 32 for c in "0123456")))
+        self.until(lambda: self.ready() == want and self.helper_gone())
+
+    def test_the_run_log_tells_a_spare_from_a_copy(self):
+        self.stocked()
+        self.run_in("b" * 12)
+        self.assertIn("setup=spare", self.runs_log()[-1])
 
 
 class ReadyCopiesLinux(ReadyCopies):

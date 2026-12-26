@@ -193,7 +193,8 @@ class Classify(unittest.TestCase):
                     "cd client && MOBILE_E2E_PORT=4711 npx playwright test -c playwright.mobile.config.ts; echo $?",
                     "cd client && npx playwright install webkit", "docker run --rm mcr.microsoft.com/playwright:v1 true",
                     "bash walk.sh phone owner 1", "node shot.mjs", "bash img.sh", "cd client && npm run e2e:mobile",
-                    "npm --prefix client run e2e:mobile", "npm run test:db; npx playwright test"):
+                    "npm --prefix client run e2e:mobile", "npm run test:db; npx playwright test",
+                    """node -e "require('playwright').chromium.launch()" """, 'node -e "require(\\"playwright\\")"'):
             with self.subTest(cmd=cmd):
                 self.assertEqual(rd_pool.classify(["bash", "-c", cmd], cwd=d)["cls"], "browser")
         self.assertEqual(rd_pool.classify(["bash", "walk.sh"], cwd=d)["cls"], "browser")
@@ -319,8 +320,13 @@ class PlanUnit(unittest.TestCase):
         self.fleet = os.path.join(self.d, "fleet.json")
         self.cfg = dict(rd_common.DEFAULTS, fleet_path=self.fleet)
 
-    def plan(self, machines, answers, job=None, **kw):
+    def plan(self, machines, answers, job=None, top=None, **kw):
         write_fleet(self.fleet, machines)
+        if top:                      # top-level fleet.json keys
+            with open(self.fleet) as f:
+                doc = dict(json.load(f), **top)
+            with open(self.fleet, "w") as f:
+                json.dump(doc, f)
 
         def fake(host, req, timeout):
             a = answers.get(host.cfg["host"])
@@ -1005,9 +1011,9 @@ class ProbeSnippet(unittest.TestCase):
         def plant(top, rel, text):
             test_run.wfile(os.path.join(self.root, top, rel, "node_modules", ".rr-deps-stamp"), text)
 
-        def store(rel, text):
+        def store(rel, text, spare=""):
             key = hashlib.sha256(("%s\0%s\0%s" % (slug, rel, full[rel])).encode()).hexdigest()[:32]
-            plant(os.path.join("deps", key), "", text)
+            plant(os.path.join("deps", spare + key), "", text)
 
         def got(r=req):
             o = self.run_probe(r)
@@ -1026,6 +1032,14 @@ class ProbeSnippet(unittest.TestCase):
         self.assertEqual(got(), (["cold", "cold"], "cold", 0, 0))
         store("", full[""])
         self.assertEqual(got(), (["clone", "clone"], "clone", 1, 0))
+        # a ready copy of each entry a mirror lacks: a rename, not a copy; one missing = still a clone
+        store("server", full["server"], ".ready-")
+        self.assertEqual(got(), (["clone", "clone"], "clone", 1, 0))
+        store("", full[""], ".ready-")
+        self.assertEqual(got(), (["spare", "spare"], "spare", 1, 0))
+        for e in os.listdir(os.path.join(self.root, "deps")):
+            if e.startswith(".ready-"):
+                shutil.rmtree(os.path.join(self.root, "deps", e))
         # this mirror holds ./ exactly: ./server is still a clone
         plant(os.path.join("w2", slug + "-" + ids[0]), "", full[""])
         self.assertEqual(got(), (["clone", "clone"], "clone", 1, 0))
@@ -1883,6 +1897,17 @@ class Eligibility(PlanUnit):
         self.assertIn("cold_ok: false", p.ineligible[0][1])
         p, _ = self.plan([mini, worker("hp", 1.5)], {"mini": probe(warm_deps=1), "hp": self.long_queue()})
         self.assertEqual(self.names(p)[0], "mini")
+
+    def test_a_ready_only_worker_takes_only_jobs_whose_packages_are_loaded(self):
+        """A copy from its store takes minutes on a 5400 rpm disk: such a job goes elsewhere."""
+        for lanes, takes in ((["ready"], True), (["spare"], True), (["clone"], False), (["cold"], False)):
+            with self.subTest(lanes=lanes):
+                p, _ = self.plan([worker("mini", 0.42), worker("hp", 1.5)],
+                                 {"mini": dict(probe(warm_deps=1), setup_lanes=lanes), "hp": self.long_queue()},
+                                 top={"ready_hosts": ["mini"]})
+                self.assertEqual("mini" in self.names(p), takes)
+                if not takes:
+                    self.assertIn("not loaded there", p.ineligible[0][1])
 
     def test_no_eligible_worker_at_all_says_why(self):
         tsc = rd_pool.classify(["npx", "tsc", "--noEmit"])

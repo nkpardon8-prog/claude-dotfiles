@@ -514,6 +514,12 @@ class WaitingClients(unittest.TestCase):
         self.assertNotIn("db", what_an_older_client_reads["minim4"])
         self.assertEqual(classes["minim4"], what_an_older_client_reads["minim4"] + ["db"])
 
+    def test_the_slow_disk_minis_take_small_jobs_only_when_loaded(self):
+        path = os.path.join(os.path.dirname(rd_fleet.__file__), "fleet.json")
+        ms = {m["name"]: m for m in rd_fleet.load_doc(path)["machines"]}
+        self.assertEqual({n for n, m in ms.items() if m.get("ready_only")}, {"mini-a", "mini-b"})
+        self.assertEqual(ms["mini-b"]["classes"], ["light", "normal"])
+
 
 if __name__ == "__main__":
     unittest.main()
