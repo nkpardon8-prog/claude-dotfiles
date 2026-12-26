@@ -878,7 +878,8 @@ fleet.json) is used once it answers.
   counts as that other worker: then the down optional one stays in the order.
 
 - **Memory per job (2026-11-21).** A job plans light 1 / normal 2 / db 2 / build 3 / heavy 6 GB; a db job that
-  also type-checks (any `run-guard-tier.mjs`, or tsc / typecheck in the same command) plans **8 GB**, and a
+  also type-checks (any `run-guard-tier.mjs`, or tsc / typecheck in the same command) plans **8 GB**, as does
+  dentall's server test type-check however it is called (npm script or `.mjs`; it peaks near 10.4 GB), and a
   worker whose total RAM minus 1 GB is under a job's need never takes it (`--where`: "needs about 8 GB; it
   has 8.5 GB"). The total is the probe's live reading (`mem_total_mb`, 2026-11-25), so a RAM upgrade counts at
   once; fleet `mem_gb` is only the fallback for a worker that did not answer and for an unprobed plan. A guard tier placed as a 2 GB db job swapped the 8.5 GB laptop to load 37 for 90 minutes.

@@ -159,6 +159,25 @@ class Classify(unittest.TestCase):
         self.assertEqual(rd_pool.classify(["npm", "run", "demo:all"], cwd=d)["need_gb"], 5)  # a big check inside it
         self.assertTrue(rd_pool.classify(["npm", "run", "check:x"])["local_ok"])           # no cwd: argv only
 
+    def test_the_server_test_typecheck_never_lands_on_an_8gb_worker_however_it_is_called(self):
+        small = rd_pool.Host("airm2", {"host": "airm2"}, {"mem_gb": 8, "classes": ["light", "normal", "heavy"]})
+        for cmd in ("node scripts/check-server-test-typecheck.mjs", "npm run check:server-test-typecheck",
+                    "npm run -s check:server-test-typecheck; echo $?",
+                    "(node ../scripts/check-server-test-typecheck.mjs)",
+                    "node scripts/check-server-test-typecheck.mjs>out.log"):
+            with self.subTest(cmd=cmd):
+                j = rd_pool.classify(["bash", "-c", cmd])
+                self.assertEqual((j["cls"], j["need_gb"], j["never_local"]), ("heavy", 8, True))
+                self.assertIsNotNone(rd_pool.eligibility(small, j))
+
+    def test_a_separator_right_after_the_name_does_not_hide_a_db_job_or_a_typecheck(self):
+        for cmd, cls in ((": test:db; bash x.sh", "db"), ("(npm run test:db)", "db"),
+                         ("npm run test:db:rls&& echo ok", "db"), ("node scripts/test-with-db.mjs|tail -3", "db"),
+                         ("npm run typecheck; echo $?", "heavy"), ("(cd server && npx tsc)", "heavy"),
+                         ("npm run test:dbx; true", "normal")):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(rd_pool.classify(["bash", "-c", cmd])["cls"], cls)
+
     def test_db_job_that_typechecks_needs_8gb_and_skips_small_workers(self):
         """A guard tier (or a db command with tsc in it) holds a DB and a full tsc at once: 8 GB, so the
         8-8.5 GB workers never get it (2026-11-21: one swapped the laptop for 90 min). Plain db / tsc keep theirs."""

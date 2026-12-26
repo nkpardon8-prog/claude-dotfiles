@@ -139,10 +139,14 @@ BENCH_REF_S = 4.0            # bench seconds that score speed 1.0 (rr_bench_ref_
 
 # test:db and every test:db:<x> variant (test:db:rls, test:db:migrated: 30 runs on 2026-11-11 were
 # classed "normal" - no DB placement, a 30-min cap instead of 90)
-_DB_RE = re.compile(r"(^|\s)(test:db(:[\w.-]+)*|release:rehearse:migrations|check:db-all)(\s|$)"
-                    r"|(^|[\s/])test-with-db\.mjs(\s|$)")   # guard tiers: no DB (heavy, see classify)
-_TYPECHECK_RE = re.compile(r"(^|[\s/])tsc(\s|$)|(^|\s)(typecheck|type-check)(:[\w:.-]*)?(\s|$)"
-                           r"|(^|\s)check:server-test-typecheck(\s|$)")
+_NAME_END = r"""($|[\s;&|)>"'])"""     # what may follow a script name in a shell line
+_DB_RE = re.compile(r"(^|\s)(test:db(:[\w.-]+)*|release:rehearse:migrations|check:db-all)" + _NAME_END
+                    + r"|(^|[\s/])test-with-db\.mjs" + _NAME_END)   # guard tiers: no DB (heavy, see classify)
+# dentall's server test type-check: 10.2-10.5 GB at its peak on five workers
+_TEST_TYPECHECK_RE = re.compile(r"(^|\s)check:server-test-typecheck" + _NAME_END
+                                + r"|(^|[\s/])check-server-test-typecheck\.mjs" + _NAME_END)
+_TYPECHECK_RE = re.compile(r"(^|[\s/(])tsc" + _NAME_END + r"|(^|\s)(typecheck|type-check)(:[\w:.-]*)?" + _NAME_END
+                           + "|" + _TEST_TYPECHECK_RE.pattern)
 _BIGHEAP_RE = re.compile(r"--max-old-space-size=[0-9]{4,}")
 # Measured whole-program checks: 4-5 GB each, whatever class their name gives them (docker.md "Memory per job")
 NEED_GB_BIG_CHECK = 5
@@ -193,7 +197,7 @@ def classify(argv, outputs=None, cwd=None, pg=None):
     retry_ok = not db and (cls == "build" or bool(_TYPECHECK_RE.search(s) or _LINT_RE.search(s)
                                                    or _SUITE_RE.search(s)))
     need = NEED_GB[cls]
-    if _GUARD_RE.search(s) or (db and _TYPECHECK_ANY_RE.search(s)):
+    if _GUARD_RE.search(s) or _TEST_TYPECHECK_RE.search(s) or (db and _TYPECHECK_ANY_RE.search(s)):
         need = NEED_GB_DB_TYPECHECK      # a full server tsc peaks near 7 GB: 8 GB, never the 8-8.5 GB workers
     big = bool(_BIG_CHECK_RE.search(s)) or script_big_heap(s, cwd)
     if big:
