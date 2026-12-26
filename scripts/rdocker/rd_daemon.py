@@ -336,21 +336,21 @@ def should_reload(old_mtimes, new_mtimes, import_ok):
     return new_mtimes != old_mtimes and bool(import_ok)
 
 
-def reload_step(st, before_exec=None):
-    """Re-exec the daemon when its code changed on disk - only if the new code imports cleanly;
+def reload_step(st, before_exec=None, command="daemon"):
+    """Re-exec this background process (`rdocker <command>`) when its code changed on disk - only if the new code imports cleanly;
     otherwise log once per changed mtime set and keep running the old code."""
     now = module_mtimes()
     if now == st["mtimes"] or now == st.get("reload_failed"):
         return False
     ok, err = import_check()
     if not should_reload(st["mtimes"], now, ok):
-        rd_common.log("code changed but does not import - keeping the running daemon: %s" % err)
+        rd_common.log("code changed but does not import - keeping the running %s: %s" % (command, err))
         st["reload_failed"] = now
         return False
-    rd_common.log("code changed -> reloading daemon")
+    rd_common.log("code changed -> reloading %s" % command)
     if before_exec:
         before_exec()
-    os.execv(sys.executable, [sys.executable, "-I", rd_common.ENTRY, "daemon"])
+    os.execv(sys.executable, [sys.executable, "-I", rd_common.ENTRY, command])
     return True
 
 

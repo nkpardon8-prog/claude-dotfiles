@@ -60,6 +60,7 @@ import threading
 import time
 
 import rd_common
+import rd_daemon
 import rd_logcache
 import rd_pool
 import rd_run
@@ -620,7 +621,10 @@ def loop(once=False, repo_path=None, sleep=time.sleep, clock=time.monotonic, max
     """`rdocker warm`: passes forever (or once); returns the exit code. Each loop turn also offers the
     log mirror (maybe_mirror: background, every 30 min at most); --once never does."""
     passes = 0
+    code = {"mtimes": rd_daemon.module_mtimes()}
     while True:
+        if passes:
+            rd_daemon.reload_step(code, command="warm")   # nothing of ours is running between passes
         cfg = rd_common.load_cfg()
         if mirror and not once:
             try:

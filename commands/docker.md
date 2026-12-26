@@ -407,8 +407,9 @@ that one worker, even while others sit idle.
   `--prefix` dir (not the repo root unless the command runs there; a command run AT the repo root also
   gets every first-level subproject that has a lockfile and is installed on the laptop - its scripts
   may load `server/` packages without naming them), and kept between runs: `npm ci` when
-  the lockfile / `package.json` / `.npmrc` / node version changes (a lockfile out of sync with
-  `package.json`, which `npm ci` refuses, gets `npm install` on the mirror instead); on a schema change (`*.prisma` in
+  the lockfile / `package.json` / `.npmrc` / node version changes (when `npm ci`
+  refuses, it is retried with `--legacy-peer-deps`; a lockfile really out of sync with `package.json` gets
+  `npm install`, and the committed lockfile is put back); on a schema change (`*.prisma` in
   `./prisma` or the dir its postinstall's `--schema` names) the package's own postinstall reruns if it
   runs `prisma generate`, else `npx prisma generate`; no schema found -> nothing to generate.
   Folders are set up from the root down (a folder before the folders inside it): a subfolder's

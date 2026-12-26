@@ -316,6 +316,25 @@ class Trigger(unittest.TestCase):
         self.assertIn("pass error: RuntimeError: boom", log.call_args[0][0])
         mirror.assert_not_called()                                   # --once never mirrors logs
 
+    def test_new_code_on_disk_is_loaded_between_passes(self):
+        class Reloaded(Exception):
+            pass
+        events, t = [], [0.0]
+        def execv(exe, argv):
+            events.append(argv[-1])
+            raise Reloaded
+        def wait(s):
+            t[0] += s
+            events.append("wait") if events[-1:] != ["wait"] else None
+        with mock.patch.object(rd_warm, "run_pass", lambda *a, **k: events.append("pass") or {}), \
+                mock.patch.object(rd_warm, "reachable", lambda hosts: {}), \
+                mock.patch.object(rd_warm.rd_daemon, "module_mtimes", lambda: {"x.py": 1 if t[0] == 0 else 2}), \
+                mock.patch.object(rd_warm.rd_daemon, "import_check", lambda: (True, "")), \
+                mock.patch.object(rd_warm.rd_daemon.os, "execv", execv):
+            with self.assertRaises(Reloaded):
+                rd_warm.loop(sleep=wait, clock=lambda: t[0], max_passes=2, mirror=False)
+        self.assertEqual(events, ["pass", "wait", "warm"])
+
 
 class Mirror(unittest.TestCase):
     """The runs.log mirror into rd_logcache: reachable workers only, whole first copy then tails,

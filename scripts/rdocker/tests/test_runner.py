@@ -43,12 +43,15 @@ case "$(basename "$0") $1" in
       echo "npm error \`npm ci\` can only install packages when your package.json and package-lock.json or npm-shrinkwrap.json are in sync." >&2
       exit 1
     fi
+    if [ -n "$FAKE_PEER_EUSAGE" ]; then
+      case " $* " in *" --legacy-peer-deps "*) ;; *) echo "npm error code EUSAGE" >&2; exit 1 ;; esac
+    fi
     if [ -n "$FAKE_ERESOLVE" ]; then
       case " $* " in *" --legacy-peer-deps "*) ;; *) echo "npm ERR! code ERESOLVE" >&2; exit 1 ;; esac
     fi
     rm -rf node_modules && mkdir node_modules
     [ -n "$FAKE_RUN_SCRIPTS" ] && { "$0" run postinstall || exit $?; } ;;
-  "npm install") rm -rf node_modules && mkdir node_modules ;;
+  "npm install") rm -rf node_modules && mkdir node_modules; echo '{"rewritten":1}' > package-lock.json ;;
   "npm run")
     # FAKE_RUN_SCRIPTS: really run package.json's scripts.<name> (absent script = no-op, like npm)
     if [ -n "$FAKE_RUN_SCRIPTS" ]; then
@@ -491,9 +494,25 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(r.rc, 0, r.err)
         self.assertIn("out of sync", r.err)
         npm = [c for c in self.calls() if c.startswith(("npm ci", "npm install"))]
-        self.assertEqual(npm, ["npm ci --no-audit --no-fund", "npm install --no-audit --no-fund"])
+        self.assertEqual(npm, ["npm ci --no-audit --no-fund", "npm ci --no-audit --no-fund --legacy-peer-deps",
+                               "npm install --no-audit --no-fund"])
         self.assertEqual(self.run_runner(["true"], env={"FAKE_EUSAGE": "1"}).rc, 0)
-        self.assertEqual(len([c for c in self.calls() if c.startswith("npm ")]), 2)   # warm: no reinstall
+        self.assertEqual(len([c for c in self.calls() if c.startswith("npm ")]), 3)   # warm: no reinstall
+
+    def test_the_command_sees_the_committed_lockfile_after_an_npm_install_fallback(self):
+        before = self.run_runner(["cat", "package-lock.json"])
+        r = self.run_runner(["cat", "package-lock.json"], env={"FAKE_EUSAGE": "1"},
+                            stamps={"dirs": [""], "npm_args": ["--omit=optional"]})
+        self.assertEqual((before.rc, r.rc), (0, 0), r.err)
+        self.assertIn("npm install --no-audit --no-fund --omit=optional", self.calls())
+        self.assertNotIn("rewritten", r.out)
+        self.assertEqual(r.out, before.out)
+
+    def test_a_peer_clash_reported_as_out_of_sync_installs_the_locked_packages(self):
+        r = self.run_runner(["true"], env={"FAKE_PEER_EUSAGE": "1"})
+        self.assertEqual(r.rc, 0, r.err)
+        npm = [c for c in self.calls() if c.startswith(("npm ci", "npm install"))]
+        self.assertEqual(npm, ["npm ci --no-audit --no-fund", "npm ci --no-audit --no-fund --legacy-peer-deps"])
 
     def test_eresolve_retries_with_legacy_peer_deps_and_remembers(self):
         r = self.run_runner(["true"], env={"FAKE_ERESOLVE": "1"})

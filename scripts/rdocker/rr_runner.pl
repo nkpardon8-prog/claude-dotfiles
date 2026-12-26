@@ -2233,16 +2233,26 @@ sub deps {
                 $rc = npm($env, $dir, @args);
             }
             my $what = "npm @args";
-            if ($rc && !$lost && !$intr && slurp("$tmp/npm.log") =~
-                    /can only install packages when your package\.json and package-lock\.json|code EUSAGE/) {
-                # an out-of-sync lockfile (dentall's repo root, 2026-10-15): the laptop got its
-                # node_modules from `npm install`, so do the same - it rewrites only the mirror's copy
-                # of the lockfile, which the next checkout resets (the stamp stays the committed one's)
+            my $refused = sub { $rc && !$lost && !$intr && slurp("$tmp/npm.log") =~
+                    /can only install packages when your package\.json and package-lock\.json|code EUSAGE/ };
+            if ($refused->() && !grep { $_ eq '--legacy-peer-deps' } @args) {
+                # npm 11 reports a peer clash as an out-of-sync lockfile too. Not remembered: the flag is
+                # part of the stamp, so remembering it would reinstall every mirror of the repo.
+                my @peer = (@args, '--legacy-peer-deps');
+                print STDERR "rrun: npm ci refuses ./$rel, retrying with --legacy-peer-deps\n";
+                $rc = npm($env, $dir, @peer);
+                $what = "npm @peer";
+            }
+            if ($refused->()) {
+                # really out of sync: the laptop got its node_modules from `npm install`, so do the same,
+                # then put the committed lockfile back (the command must not see a changed checkout)
+                my $committed = slurp($lock);
                 my @inst = ('install', grep { $_ ne 'ci' } @args);
                 print STDERR "rrun: package-lock.json is out of sync with package.json in ./$rel"
                            . " (npm ci refuses) - using npm @inst on the mirror\n";
                 $rc = npm($env, $dir, @inst);
                 $what = "npm @inst";
+                write_file($lock, $committed);
             }
             return if $lost || $intr;    # main() reports it
             deps_failed($what, $rel, $rc) if $rc;
