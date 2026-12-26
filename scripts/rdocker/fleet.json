@@ -147,12 +147,12 @@
         "worker"
       ],
       "speed": 3.6,
-      "max_slots": 4,
-      "heavy_slots": 0,
+      "max_slots": 6,
+      "heavy_slots": 1,
       "mem_gb": 16,
       "enabled": true,
       "optional": true,
-      "classes": ["light", "normal"]
+      "classes": ["light", "normal", "heavy", "build"]
     },
     {
       "name": "mini-a",
