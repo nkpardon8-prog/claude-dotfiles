@@ -1020,6 +1020,36 @@ class RunnerTest(unittest.TestCase):
         os.unlink(os.path.join(self.root, "slots.cap"))
         self.assertEqual(self.run_runner(["true"], slots=2, conc_max=1).rc, 0)
 
+    def test_a_filler_job_runs_only_while_the_browser_machine_is_unused(self):
+        """header filler: refused at once while a slot is held, a run waits or an agent's browser is open;
+        a browser job there is not held back by any of them."""
+        slots, wait, run = (os.path.join(self.root, "slots"), os.path.join(self.root, "wait"), os.path.join(self.d, "run"))
+        os.makedirs(slots), os.makedirs(wait), os.makedirs(run)
+        env = {"RR_TEST": "1", "RR_BROWSER_RUN": run}
+
+        def filler():
+            return self.run_runner(["true"], slots=2, filler=1, wait_min=1, env_extra=env)
+        self.assertEqual(filler().rc, 0)
+
+        def refused():
+            t0 = time.time()
+            r = filler()
+            self.assertEqual(r.rc, 73, r.err)
+            self.assertLess(time.time() - t0, 10)
+            self.assertIn("%s UNAVAIL browser" % self.nonce, r.err)
+        with open(os.path.join(slots, "1"), "a") as lk:
+            fcntl.flock(lk, fcntl.LOCK_EX)
+            refused()
+            self.assertEqual(self.run_runner(["true"], slots=2, env_extra=env).rc, 0)
+        wfile(os.path.join(wait, str(os.getpid())), "%d\n" % time.time())
+        refused()
+        os.unlink(os.path.join(wait, str(os.getpid())))
+        wfile(os.path.join(wait, "999999"), "1\n")          # its run is gone
+        self.assertEqual(filler().rc, 0)
+        os.makedirs(os.path.join(run, "chrome-devtools-mcp-abc"))
+        wfile(os.path.join(run, "chrome-devtools-mcp-abc", "server.sock"), "")
+        refused()
+
     def test_heavy_jobs_hold_a_heavy_slot_too(self):
         os.makedirs(os.path.join(self.root, "slots"))
         big = dict(RR_OS="linux", RR_TEST="1", RR_PROC=self.meminfo(64 << 20))   # a 64 GB worker: RAM never bites

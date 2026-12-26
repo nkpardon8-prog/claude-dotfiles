@@ -500,10 +500,10 @@ class WaitingClients(unittest.TestCase):
         used = {c for m in raw["machines"] for c in m.get("classes", ())}
         self.assertLessEqual(used, {"light", "normal", "heavy", "db", "build"})
 
-    def test_a_browser_host_takes_browser_jobs_and_nothing_else(self):
+    def test_a_browser_host_takes_browser_jobs_and_small_filler_jobs(self):
         path = os.path.join(os.path.dirname(rd_fleet.__file__), "fleet.json")
         classes = {m["name"]: m.get("classes") for m in rd_fleet.load_doc(path)["machines"]}
-        self.assertEqual(classes["laptop"], ["browser"])
+        self.assertEqual(classes["laptop"], ["browser", "light", "normal"])
         self.assertNotIn("browser", classes["minim4"])
 
     def test_a_db_host_takes_db_jobs_only_from_clients_that_know_the_key(self):

@@ -1070,6 +1070,25 @@ sub share_paused {
         : 'free memory would drop under the floor') . "); not taking new jobs", 73);
 }
 
+# How many browsers agents hold open here by hand (scripts/devtools/laptop-browser: one server.sock each).
+sub browsers_open {
+    my ($run) = @_;
+    my @s = glob(($run // "/run/user/$<") . "/chrome-devtools-mcp-*/server.sock");
+    scalar @s;
+}
+# Header filler: other work on the browser machine (rd_pool.is_filler). It never waits there: any run that holds
+# a slot or waits, or an agent's open browser, refuses it.
+sub filler_gate {
+    my ($dir) = @_;
+    return unless $h{filler};
+    my $used = browsers_open(test_env('RR_BROWSER_RUN'));
+    if (opendir(my $dh, $dir)) { $used += grep { /^\d+$/ && slot_held("$dir/$_") } readdir $dh }
+    if (opendir(my $dh, "$ROOT/wait")) { $used += grep { /^\d+$/ && $_ != $$ && kill(0, $_) } readdir $dh }
+    return unless $used;
+    status('UNAVAIL browser');
+    fail("this machine is being used for browser work; it takes other jobs only while it is not", 73);
+}
+
 # A heavy job (cls=heavy with heavy_slots in the header) also holds one heavy-<i> flock.
 sub take_heavy {
     my ($dir) = @_;
@@ -1454,8 +1473,9 @@ sub take_slot {
     my $deadline = time + 60 * ($h{wait_min} // 30);
     my $every = num_or($h{wait_every}, 60) || 60;
     my ($said, @held, $offered);
-    $waitf //= join_waiters() unless $h{priority};
+    $waitf //= join_waiters() unless $h{priority} || $h{filler};
     while (1) {
+        filler_gate($dir);
         $h{heavy_slots} = $heavy0;
         my ($n, $base, $capped) = share_gate();
         my $spare = $base < $n && spare_room();
@@ -1464,7 +1484,7 @@ sub take_slot {
         my $heavy_ok = !$behind && take_heavy($dir);
         my $gate = $heavy_ok && mem_ok();
         if (!$gate && $heavy_fh) { close $heavy_fh; undef $heavy_fh }
-        my @try = $gate ? (0 .. ($spare ? $n : $base) - 1) : ();
+        my @try = $gate ? (0 .. ($h{filler} ? 1 : $spare ? $n : $base) - 1) : ();    # one filler at most: slot 0
         @held = () if @try;
         @held = grep { slot_held("$dir/$_") } 0 .. $n - 1 if $behind;
         # seconds a free slot is left to the runs that came before this one, counted before any slot is locked

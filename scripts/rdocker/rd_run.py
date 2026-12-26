@@ -3893,6 +3893,8 @@ def runner_frames(h, wt, argv, env, deps, tar, envs, deleted, job, pool, outputs
     if pool or getattr(h, "entry", None):    # a fleet worker's gates, --host too (a bare host: the plain slot logic)
         header.update(cls=job["cls"], need_gb=job["need_gb"])
         header.update(rd_pool.heavy_fields(h))    # heavy_slots + mem_gb (rr_runner.pl ram_heavy_cap)
+        if rd_pool.is_filler(h, job):
+            header["filler"] = 1
     if job.get("priority"):          # a dev push: the next freed slot is this job's (rr_runner.pl push_yield)
         header["priority"] = 1
     queued_s = round(float(cfg.get("rr_queued_s") or 0), 1)   # host_loop: since this run first asked the pool
@@ -4021,6 +4023,7 @@ def attempt(h, wt, argv, env_pairs, timing, t0, job, pool, outputs=(), deps=None
                    "ram-cap": "its share level's RAM cap leaves no room for a heavy job",
                    "ram-total": "its RAM holds no heavy job",
                    "heavy-slots": "its fleet heavy_slots is 0",
+                   "browser": "it is in use for browser work",
                    "docker": "its Docker engine did not start"}.get(sess.unavail, sess.unavail)
             # a drain, the owner's memory need or a Docker start clears on its own: "for now" makes
             # host_loop re-plan within the job's wait; sharing off or a RAM rule does not clear by waiting

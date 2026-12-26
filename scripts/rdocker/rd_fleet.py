@@ -168,7 +168,7 @@ def load_doc(path=None):
         raise FleetError("%s invalid: %s" % (path, "; ".join(bad)))
     for m in doc["machines"]:
         if m["name"] in doc.get("browser_hosts", ()):
-            m["classes"] = ["browser"]
+            m["classes"], m["browser_first"] = ["browser", "light", "normal"], True
         elif m["name"] in doc.get("db_hosts", ()) and "db" not in m.get("classes", ("db",)):
             m["classes"] = m["classes"] + ["db"]
     return doc

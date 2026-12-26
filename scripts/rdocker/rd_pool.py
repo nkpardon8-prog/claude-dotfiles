@@ -702,6 +702,11 @@ def share_spec_pl():
     return _runner_pl(r"^# >>> share-spec.*?^# <<< share-spec\n")
 
 
+def browsers_open_pl():
+    """rr_runner.pl's browsers_open: the probe counts the open browsers as filler_gate does."""
+    return _runner_pl(r"^sub browsers_open \{.*?^\}\n") or "sub browsers_open { 0 }\n"
+
+
 def mac_load_pl():
     """rr_runner.pl's own `sub mac_load1` (a Mac's load as its busy cores), for the probe."""
     return _runner_pl(r"^my @mac_load;\nsub mac_load1 \{.*?^\}\n") or 'sub mac_load1 { (sysctl_n("vm.loadavg") =~ /([\\d.]+)/)[0] }\n'
@@ -734,7 +739,7 @@ my $q = eval { local $/; JSON::PP->new->decode(<STDIN> // "{}") } || {};
 # every file the probe reads (~/rr is writable by tested code; /proc, /sys): the share-spec small_read - never
 # a symlink, a FIFO or a device, at most 1 MB ("" otherwise), so no planted file can hang the probe
 sub slurp { (small_read($_[0], 1 << 20))[0] }
-''' + (share_spec_pl() or "@NO-SHARE-SPEC@") + mac_load_pl() + r'''
+''' + (share_spec_pl() or "@NO-SHARE-SPEC@") + mac_load_pl() + browsers_open_pl() + r'''
 my %o = (os => ($ENV{RR_OS} || $^O));
 if ($o{os} eq "linux") {
     my $p = test_env("RR_PROC") // "/proc";
@@ -842,6 +847,7 @@ if (!-l "$R/wait" && opendir(my $wd, "$R/wait")) {
     for (readdir $wd) { next unless /^(\d+)$/; $nw++ if kill(0, $1) || $!{EPERM} }
 }
 $o{waiting} = $nw;
+$o{browsers_open} = browsers_open();
 # heavy_cap: the heavy slots the runner hands out (share_caps: fleet heavy_slots lowered to what the live RAM
 # holds, ram_heavy_cap, then the share level); heavy_ram_cap: the RAM step alone (eligibility says which one bit)
 if (defined $hs) {
@@ -1697,6 +1703,15 @@ def gb_txt(gb):
     return "%d" % g if g == int(g) else "%s" % g
 
 
+FILLER_MAX_S = 600.0    # a filler job holds one of the browser machine's slots: nobody waits longer for it
+
+
+def is_filler(host, job):
+    """Other work on a fleet.json browser_hosts machine: one short light / normal job while nobody browses there
+    (header filler: rr_runner.pl filler_gate checks again when it takes the slot)."""
+    return bool(_f(host.entry, "browser_first")) and job["cls"] != "browser"
+
+
 def eligibility(host, job, cost_s=None, probed=False):
     """-> None when the worker may take this job, else why not. Hard rules from its fleet entry (a
     missing field = no limit):
@@ -1719,6 +1734,15 @@ def eligibility(host, job, cost_s=None, probed=False):
         return "takes no browser jobs"
     if isinstance(classes, list) and job["cls"] not in classes:
         return "takes only %s jobs (this is %s)" % ("/".join(classes), job["cls"])
+    if is_filler(host, job):
+        if job.get("priority"):
+            return "takes no push-gate jobs (its browser jobs go first)"
+        if probed and host.probe is not None and any(_num(host.probe.get(k), 0) > 0
+                                                     for k in ("slots_busy", "waiting", "browsers_open")):
+            return "takes other jobs only while no browser is used there"
+        if probed and (cost_s is None or cost_s > FILLER_MAX_S):
+            return "takes no long job besides its browser work (expected %s there, at most %s)" % (
+                fmt_s(cost_s) if cost_s is not None else "?", fmt_s(FILLER_MAX_S))
     mem_gb = mem_total_gb(host)
     if mem_gb and job["need_gb"] > mem_gb - 1:     # leave its OS ~1 GB: it would swap, not run
         return "needs about %s GB; it has %s GB" % (job["need_gb"], gb_txt(mem_gb))

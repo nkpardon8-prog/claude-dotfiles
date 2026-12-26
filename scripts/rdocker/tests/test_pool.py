@@ -214,6 +214,25 @@ class Classify(unittest.TestCase):
         self.assertIn("browser", rd_pool.eligibility(anything, job))
         self.assertIsNotNone(rd_pool.eligibility(laptop, rd_pool.classify(["npx", "vitest", "run"])))
 
+    def test_the_browser_machine_takes_one_short_small_job_only_while_nobody_browses(self):
+        entry = {"mem_gb": 8.5, "heavy_slots": 0, "classes": ["browser", "light", "normal"], "browser_first": True}
+        unit, page = rd_pool.classify(["npx", "vitest", "run"]), rd_pool.classify(["npx", "playwright", "test"])
+        quiet = {"slots_busy": 0, "waiting": 0, "browsers_open": 0, "warm_deps": 1}
+
+        def why(job, cost_s=60, **seen):
+            laptop = rd_pool.Host("laptop", {"host": "laptop"}, entry)
+            laptop.probe = dict(quiet, **seen)
+            return rd_pool.eligibility(laptop, job, cost_s, probed=True)
+        self.assertIsNone(why(unit))
+        for seen in ({"slots_busy": 1}, {"waiting": 1}, {"browsers_open": 1}):
+            with self.subTest(seen=seen):
+                self.assertIn("browser", why(unit, **seen))
+                self.assertIsNone(why(page, **seen))
+        self.assertIn("long", why(unit, cost_s=3600))
+        self.assertIsNone(why(page, cost_s=3600))
+        self.assertIsNotNone(why(dict(unit, priority=True)))
+        self.assertIsNotNone(why(rd_pool.classify(["npx", "tsc", "--noEmit"])))
+
     def test_db_job_that_typechecks_needs_8gb_and_skips_small_workers(self):
         """A guard tier (or a db command with tsc in it) holds a DB and a full tsc at once: 8 GB, so the
         8-8.5 GB workers never get it (2026-11-21: one swapped the laptop for 90 min). Plain db / tsc keep theirs."""

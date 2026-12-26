@@ -877,7 +877,9 @@ fleet.json) is used once it answers.
 
 - **Browser jobs.** Class `browser`: Playwright or Puppeteer in the command, in the npm script it runs, or in the
   shell / node script it names. It plans 3 GB and goes only to a machine in fleet.json `browser_hosts` (the
-  laptop, which takes nothing else); no other worker is a fallback. A command that also needs 8 GB or more (guard
+  laptop); no other worker is a fallback. While nobody browses there (no run holds a slot or waits, no `laptop-browser`
+  is open) the laptop also takes ONE light or normal job expected to last at most 10 minutes (`rd_pool.is_filler`); a
+  second slot stays free, so a browser job that arrives starts at once. A command that also needs 8 GB or more (guard
   tier, server test type-check) keeps its own class: split it. Interactive browsing: `scripts/devtools/laptop-browser`.
 - **`db_hosts` (fleet.json, top level).** Machines that take db jobs on top of their `classes` (minim4, whose
   Docker is the worker account's own, `share/mac-user-colima.sh`). A waiting rrun brings the runner it started with,
