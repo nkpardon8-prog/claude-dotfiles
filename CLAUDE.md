@@ -149,8 +149,8 @@ generating `.env.example`, use the catalog's names.
 ## Browser and desktop
 - All browser work runs on the browser laptop, which takes nothing else; never start a browser or devtools on
   an agent's Mac. Scripted (Playwright, WebKit, Firefox, phone layouts, screenshots): `rrun npx playwright test ...`,
-  or `rrun` any script that uses Playwright; the pool sends it there by itself. By hand (open, click, console,
-  network, phone view): `~/.claude-dotfiles/scripts/devtools/laptop-browser` (run it bare for the commands); it
+  or `rrun` any script that uses Playwright; the pool sends it there by itself. WebKit runs take `--workers=1` (four at once
+  time out there, one passes). By hand (open, click, console, network, phone view): `~/.claude-dotfiles/scripts/devtools/laptop-browser` (run it bare for the commands); it
   opens this Mac's own dev server too. Keep browser runs separate from type-checks and test suites.
 - Pages that need the owner's signed-in accounts go to the devtools agent on the owner's Mac (SendMessage it by
   its `/line` name).

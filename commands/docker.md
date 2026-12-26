@@ -737,6 +737,8 @@ that one worker, even while others sit idle.
 - `rrun npx playwright test ...` goes to the browser laptop by itself (fleet.json `browser_hosts`). Chromium, WebKit and
   Firefox are installed there with their system libraries; no other worker takes browser jobs. Do not pin a worker or set
   `RRUN_NOT` for them.
+- WebKit: `--workers=1`. Measured 2026-12-26 on the laptop: with 4 workers 4-5 phone tests hit the 60 s limit; the same
+  tests passed twice with one, in 12-34 s each.
 - Two browser runs on one worker clash on fixed ports: give each its own (dentall: `MOBILE_E2E_PORT`,
   `MOBILE_E2E_BUNDLED_PORT`).
 
