@@ -64,7 +64,7 @@
 # the run: KILLED once the keeper took the KILL or nothing runs under that id (a result or a NORUN is
 # there), else NOKILL <why> / GONE <why>. NORUN (never started) only
 # from the runner's own nonce-signed <id>.norun record; anything unproven (spool gone, no record) is
-# GONE <why>, which the client never re-runs. <id>.rc and <id>.norun are written with their mtime
+# GONE <why>, which the client never re-runs; so is a command the worker itself stopped. <id>.rc and <id>.norun are written with their mtime
 # already at max(now, last heartbeat + detach_grace_s) + 10 min: every sweeper keeps a run's files 10 min
 # past that mtime, so the result waits for a client that may still come back. Other spool files go
 # 1 h after their last change once no keeper holds <id>.lock (a live keeper touches its files every
@@ -2814,8 +2814,8 @@ sub keeper_alive {
 sub rc_mac { Digest::SHA::hmac_sha256_hex($_[0], $nonce) }
 sub write_rc {
     my ($rc) = @_;
-    my $body = sprintf 'rc=%d timeout=%d docker=%d base=%d', $rc, $timed_out ? num_or($h{timeout_s}, 0) : 0,
-        -e "$tmp/docker.used" ? 1 : 0, other_base();
+    my $body = sprintf 'rc=%d timeout=%d docker=%d base=%d lost=%d', $rc, $timed_out ? num_or($h{timeout_s}, 0) : 0,
+        -e "$tmp/docker.used" ? 1 : 0, other_base(), $lost && !$killed && !$intr && !$timed_out ? 1 : 0;
     my $t = sp('rc.tmp');
     unlink $t if -l $t || -e _;
     my $fh = spool_new('rc.tmp');
@@ -2829,13 +2829,13 @@ sub hold {
     my $t = (sort { $b <=> $a } time, $last_hb + detach_grace())[0] + 600;
     utime($t, $t, $_[0]);
 }
-# -> {rc, timeout, docker, base} once the keeper wrote a genuine result, else undef
+# -> {rc, timeout, docker, base, lost} once the keeper wrote a genuine result, else undef
 sub read_rc {
     my $f = sp('rc');
     return undef if -l $f;
-    return undef unless slurp($f) =~ /^(rc=(\d+) timeout=(\d+) docker=([01])(?: base=([01]))?) mac=([0-9a-f]{64})\n?\z/;    # base: absent from older keepers
-    my ($body, $rc, $to, $dk, $base, $mac) = ($1, $2, $3, $4, $5, $6);
-    return $mac eq rc_mac("$run_id $body") ? { rc => $rc, timeout => $to, docker => $dk, base => $base } : undef;
+    return undef unless slurp($f) =~ /^(rc=(\d+) timeout=(\d+) docker=([01])(?: base=([01]))?(?: lost=([01]))?) mac=([0-9a-f]{64})\n?\z/;    # base, lost: absent from older keepers
+    my ($body, $rc, $to, $dk, $base, $gone, $mac) = ($1, $2, $3, $4, $5, $6, $7);
+    return $mac eq rc_mac("$run_id $body") ? { rc => $rc, timeout => $to, docker => $dk, base => $base, lost => $gone } : undef;
 }
 
 # After GO (run_id): fork the keeper, which owns everything from here on; we follow its spool.
@@ -2993,6 +2993,7 @@ sub follow {
     status(sprintf 'TIMEOUT %d', $res->{timeout}) if $res->{timeout};
     status('DOCKER') if $res->{docker};
     status('BASE') if $res->{base};
+    return gone("the worker stopped it: a restart there, or its doctor") if $res->{lost};
     status("EXIT $res->{rc}");
     # the keeper still cleans up (env files, containers, the slot): the client's next run in this
     # worktree must not race it, so wait for it (<= 40 s; the client's backstop is 45 s)

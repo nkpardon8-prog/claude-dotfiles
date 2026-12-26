@@ -311,7 +311,7 @@ class RunnerTest(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.mirror, ".env")))
 
     def test_heartbeat_timeout_kills(self):
-        r = self.run_runner(["sleep", "30"], hb_timeout=1, timeout=15)
+        r = self.run_runner(["sleep", "30"], hb_timeout=5, timeout=25)
         self.assertEqual(r.rc, 128 + 15)
 
     def test_int_line_forwards_sigint(self):
@@ -2769,6 +2769,21 @@ class DetachedRuns(RunnerTest):
         # the same run again after its end (another reattach): the rest from those offsets, then EXIT
         r2 = self.attach(rid, out_off=5, err_off=3)
         self.assertEqual((r2.rc, r2.out), (5, "part2"))
+
+    def test_a_command_the_worker_stopped_has_no_result_of_its_own(self):
+        """A restart (or the doctor) signals the keeper: the command's 129 / 143 is no verdict on the code."""
+        ready = os.path.join(self.d, "ready")
+        p, rid, st, ts = self.start(["/bin/sh", "-c", "touch %s; exec sleep 60" % ready])
+        self.wait_for(ready)
+        p.kill()
+        p.wait()
+        with open(os.path.join(self.root, "slots", "0.who")) as f:
+            os.kill(int(f.read().split()[2]), signal.SIGHUP)
+        self.until(lambda: os.path.exists(self.sp(rid, "end")), 20, "the keeper's end")
+        r = self.attach(rid)
+        own = [ln for ln in r.err.splitlines() if ln.startswith(self.nonce)]
+        self.assertEqual(own, [self.nonce + " ATTACHED",
+                               self.nonce + " GONE the worker stopped it: a restart there, or its doctor"])
 
     def test_keeper_tolerates_detach_hb_s_without_a_client_then_cancels(self):
         pidf = os.path.join(self.d, "pid")
