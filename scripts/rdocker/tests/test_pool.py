@@ -245,6 +245,21 @@ class Classify(unittest.TestCase):
             with self.subTest(cmd=cmd):
                 self.assertIsNone(why(mac, cmd))
 
+    def test_a_browser_job_is_mixed_only_when_it_names_webkit_and_another_engine(self):
+        d = os.path.join(rdmods.TEST_HOME, "mixedjobs")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "phone.config.ts"), "w") as f:
+            f.write("projects: [{ name: 'phone', use: devices['iPhone 14'] }, { name: 'phone-chromium' }]")
+        with open(os.path.join(d, "safari.mjs"), "w") as f:
+            f.write("import { webkit } from 'playwright';\n")
+        for cmd, mixed in (("npx playwright test -c phone.config.ts", True),
+                           ("npx playwright test --project=webkit --project=chromium", True),
+                           ("npx playwright test -c phone.config.ts --project=phone", False),
+                           ("npx playwright test --project=webkit", False),
+                           ("npx playwright test --project=chromium", False), ("node safari.mjs", False)):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(rd_pool.classify(["bash", "-c", cmd], cwd=d)["webkit_mixed"], mixed)
+
     def test_the_browser_machine_takes_one_short_small_job_only_while_nobody_browses(self):
         entry = {"mem_gb": 8.5, "heavy_slots": 0, "classes": ["browser", "light", "normal"], "browser_first": True}
         unit, page = rd_pool.classify(["npx", "vitest", "run"]), rd_pool.classify(["npx", "playwright", "test"])

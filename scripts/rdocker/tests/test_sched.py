@@ -414,6 +414,16 @@ class Eta(unittest.TestCase):
                 sess.on_status("WAIT holder=? age=60 busy=4 slots=4 ahead=1")
             self.assertEqual(err.getvalue().count("full test suite"), int(full))
 
+    def test_a_waiting_job_that_mixes_safari_and_chrome_is_told_to_send_them_apart(self):
+        for mixed in (True, False):
+            sess = rd_run.Session({"rr_wait_min": 30}, [], "0" * 32, rd_run.Timing(False))
+            sess.host_name, sess.webkit_mixed = "laptop", mixed
+            err = io.StringIO()
+            with mock.patch.object(sys, "stderr", err):
+                sess.on_status("WAIT holder=? age=0 busy=2 slots=2 ahead=2")
+                sess.on_status("WAIT holder=? age=60 busy=2 slots=2 ahead=1")
+            self.assertEqual(err.getvalue().count("Safari project as its own rrun"), int(mixed))
+
     def test_a_short_job_queued_beside_another_of_its_worktree_is_told_to_combine_next_time(self):
         def said(short, lane):
             sess = rd_run.Session({"rr_wait_min": 30}, [], "0" * 32, rd_run.Timing(False))

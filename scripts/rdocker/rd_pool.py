@@ -209,8 +209,8 @@ def classify(argv, outputs=None, cwd=None, pg=None):
     job = {"cls": cls, "db": db, "need_gb": need, "retry_ok": retry_ok,
            "local_ok": cls == "light" and not big, "never_local": big or cls in ("db", "heavy", "browser"),
            "sig": run_sig(argv)}
-    if cls == "browser" and may_open_webkit(s, cwd):
-        job["webkit"] = True
+    if cls == "browser":
+        job["webkit"], job["webkit_mixed"] = webkit_use(s, cwd)
     if pg:
         job["pg"] = pg
     return job
@@ -255,18 +255,21 @@ def runs_browser(s, cwd):
         _BROWSER_CMD_RE.search(t) or _BROWSER_CODE_RE.search(t) for t in _code_in(dirs, _SCRIPT_FILE_RE.findall(s)))
 
 
-def may_open_webkit(s, cwd):
-    """May this browser job open WebKit? Playwright --project names decide when each names its engine; else
-    the command, its package.json scripts, script files and Playwright configs are searched for it."""
+def webkit_use(s, cwd):
+    """(may this browser job open WebKit, does it name another engine as well). Playwright --project names decide
+    when each names its engine; else the command, its package.json scripts, script files and Playwright configs
+    are searched."""
     dirs = _command_dirs(s, cwd) if cwd else []
     texts = [s] + package_script_bodies(s, dirs) + list(_code_in(dirs, _SCRIPT_FILE_RE.findall(s)))
     projects = [n for t in texts for n in _PW_PROJECT_RE.findall(t)]
     if projects and all(_OTHER_ENGINE_RE.search(n) for n in projects):
-        return False
+        return False, False
     configs = [n for t in texts for n in _PW_CONFIG_RE.findall(t)]
     if any(_PW_DEFAULT_CONFIG_RE.search(t) for t in texts):
         configs += ["playwright.config." + ext for ext in ("ts", "js", "mjs", "cjs", "mts", "cts")]
-    return any(_WEBKIT_RE.search(t) for t in texts + list(_code_in(dirs, configs)))
+    texts += _code_in(dirs, configs)
+    webkit = any(_WEBKIT_RE.search(t) for t in texts)
+    return webkit, webkit and any(_OTHER_ENGINE_RE.search(t) for t in projects or texts)
 
 
 _SHELLS = ("bash", "sh", "zsh")
@@ -1845,7 +1848,7 @@ def eligibility(host, job, cost_s=None, probed=False):
     """-> None when the worker may take this job, else why not. Hard rules from its fleet entry (a
     missing field = no limit):
       classes     the job classes it takes (light / normal / heavy / db / build / browser; browser must be listed)
-      no_webkit   true = no browser job that may open WebKit (may_open_webkit)
+      no_webkit   true = no browser job that may open WebKit (webkit_use)
       mem_gb      the job's need_gb must fit under its total RAM less 1 GB (the probe's live mem_total_mb when
                   it answered, else this fleet value)
       heavy_slots 0, or probe heavy_cap 0 (heavy_slots is a ceiling: the runner lowers it to what the live RAM

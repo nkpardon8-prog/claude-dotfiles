@@ -1428,6 +1428,7 @@ class Session:
     wait_eta_s = None    # the scheduler's expected slot wait on this worker (s) when it was planned
     short_job = False    # its command is expected to take under SHORT_JOB_S
     full_suite = False   # it runs every test of a project, not named files, and is no push gate's
+    webkit_mixed = False # its browser tests use WebKit and another engine
     qpred_s = None       # the placement's predicted slot wait (rd_pool queue_s): route.log qpred_s at SLOT
     timeout_s = 0.0      # the command's wall-clock cap (the runner enforces it; we back it up)
     silent_s = 0.0       # "no output for N min" after this many s of silence (0 = off)
@@ -1473,6 +1474,10 @@ class Session:
         if self.full_suite:
             note("tip: this is a full test suite. While you build, the tests of what you changed and of what depends on "
                  "it answer sooner; the full suite belongs on the finished work. This job goes on as it is")
+        if self.webkit_mixed:
+            note("tip: part of this runs in Safari (WebKit), which only one machine can open. Next time send the Safari "
+                 "project as its own rrun (--project=<name>) and the Chrome or Firefox ones in another: more machines "
+                 "can take those, so they often start sooner. This job goes on as it is")
 
     def request_move(self, host):
         """Mover: leave this slot wait for `host` ((Host, plan, note)) -> True when it will (no slot / READY /
@@ -3993,6 +3998,7 @@ def attempt(h, wt, argv, env_pairs, timing, t0, job, pool, outputs=(), deps=None
     sess.may_move = bool(getattr(lane, "may_move", False))
     sess.short_job = lane is None and isinstance(h.run_s, (int, float)) and h.run_s < SHORT_JOB_S
     sess.full_suite = lane is None and not job.get("priority") and rd_pool.full_suite(job.get("sig") or "")
+    sess.webkit_mixed = bool(job.get("webkit_mixed"))
     sess.ticket = getattr(h, "move_ticket", None)
     if h.queue_s is not None and h.state == "busy":
         sess.wait_eta_s = h.queue_s      # the scheduler's estimate of this worker's slot wait
