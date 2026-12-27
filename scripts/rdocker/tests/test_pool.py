@@ -798,6 +798,32 @@ class DownMemo(unittest.TestCase):
                 self.plan({"b": mode})
                 self.assertFalse(os.path.exists(rd_pool.down_path(h)))
 
+    def test_most_workers_silent_at_once_is_this_macs_link_so_they_are_asked_again_and_never_skipped(self):
+        """12-26 18:50: the Air's own connection stalled, 7 of 12 workers missed one probe and every job skipped
+        them for minutes. "blip" answers the second time."""
+        for names, silent, back, asked, marked in (
+                ("abcde", "abc", True, "abcdeabc", ""), ("abcde", "abc", False, "abcdeabc", ""),
+                ("abcde", "ab", False, "abcde", "ab"), ("abcdefg", "abc", False, "abcdefg", "abc")):
+            with self.subTest(names=names, silent=silent, back=back):
+                hosts, seen, lock = [self.host("own-" + n) for n in names], [], threading.Lock()
+
+                def probe_one(h, req, timeout):
+                    n = h.name[-1]
+                    with lock:
+                        again = n in seen
+                        seen.append(n)
+                    if n in silent and not (back and again):
+                        return None, rd_pool.NoAnswer("no answer in 6.0 s")
+                    return {"slots": 1}, 0.1
+                with mock.patch.object(rd_pool, "probe_one", probe_one), \
+                        mock.patch.object(rd_pool, "OWN_LINK_RETRY_S", 0):
+                    rd_pool.probe_all(hosts, lambda h: {}, 1)
+                self.assertEqual(sorted(seen), sorted(asked))
+                self.assertEqual([h.name[-1] for h in hosts if h.probe is None], [] if back else list(silent))
+                self.assertEqual("".join(h.name[-1] for h in hosts if rd_pool.down_memo(h)), marked)
+                for h in hosts:
+                    rd_pool.clear_down(h)
+
     def test_where_probes_every_host_and_updates_the_memos(self):
         a, b = self.host("a"), self.host("b")
         rd_pool.mark_down(a)                                                  # fresh memos for both

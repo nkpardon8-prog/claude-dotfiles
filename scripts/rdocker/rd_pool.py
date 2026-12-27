@@ -1178,6 +1178,7 @@ def ssh_base():
 # (timed out, refused, no route, unknown name) - never a closed / reset connection after the connect
 # (a busy sshd at MaxStartups does that) and never an answer that was an error.
 DOWN_TTL_S, DOWN_TTL_MAX_S = 60, 120
+OWN_LINK_MIN, OWN_LINK_RETRY_S = 3, 2      # own_link_down
 _SSH_UNREACHABLE_RE = re.compile(
     r"connect to host \S+ port \d+: (Operation timed out|Connection timed out|Connection refused|No route to host"
     r"|Network is unreachable|Host is down)\s*$|Could not resolve hostname", re.I)
@@ -1261,41 +1262,56 @@ def probe_one(host, req, timeout):
     return (out, rtt) if isinstance(out, dict) else (None, "unreadable probe output")
 
 
+def own_link_down(silent, probed):
+    """Did this many workers miss the same probe because this Mac's own connection stalled?"""
+    return silent >= OWN_LINK_MIN and 2 * silent >= probed
+
+
 def probe_all(hosts, req_for, timeout, fresh=False):
     """Probe every host in parallel; sets host.probe / host.rtt / host.why. A host with a fresh down
     memo (down_memo) is not probed at all: probe None, why says when it is checked again. fresh=True
-    (`rrun --where`): probe every host anyway; the memos are still updated from what it sees."""
+    (`rrun --where`): probe every host anyway; the memos are still updated from what it sees. When most
+    hosts miss the same probe (own_link_down) they are asked once more and get no memo."""
     now = time.time()
     todo = []
     for h in hosts:
         m = None if fresh else down_memo(h, now)
         if m is None:
+            h.down_memo = None
             todo.append(h)
             continue
         h.probe, h.rtt, h.down_memo = None, None, m
         h.why = "skipped, not answering since %s; next check in %ds" % (
             time.strftime("%H:%M", time.localtime(m["since"])), max(1, int(m["until"] - now + 0.5)))
+    silent = _probe_round(todo, req_for, timeout)
+    if own_link_down(len(silent), len(todo)):
+        time.sleep(OWN_LINK_RETRY_S)
+        for h in _probe_round(silent, req_for, timeout):
+            h.why = NoAnswer("%s (%d of %d workers at once: this Mac's own connection)" % (h.why, len(silent), len(todo)))
+        return
+    for h in silent:
+        m = mark_down(h)
+        if isinstance(m, dict) and isinstance(m.get("n"), int):
+            h.why = "%s; jobs skip it for %ds" % (h.why, down_ttl(m["n"]))
+
+
+def _probe_round(hosts, req_for, timeout):
+    """Probe hosts in parallel once -> those that never answered (NoAnswer)."""
+    answers = {}
 
     def run(h):
-        h.probe, x = probe_one(h, req_for(h), timeout)
-        h.rtt, h.why = (x, None) if h.probe is not None else (None, x)
-        if isinstance(x, NoAnswer):
-            m = mark_down(h)
-            if isinstance(m, dict) and isinstance(m.get("n"), int):
-                h.why = "%s; jobs skip it for %ds" % (x, down_ttl(m["n"]))
-        elif h.probe is not None:
-            clear_down(h)
-    for h in todo:
-        h.down_memo = None
-    hosts = todo
+        answers[h.name] = probe_one(h, req_for(h), timeout)
     ts = [threading.Thread(target=run, args=(h,), daemon=True) for h in hosts]
     for t in ts:
         t.start()
     for t in ts:
         t.join(timeout + 1)
     for h in hosts:
-        if not hasattr(h, "rtt"):
-            h.probe, h.rtt, h.why = None, None, "no answer"
+        h.probe, x = answers.get(h.name, (None, "no answer"))
+        h.rtt, h.why = (x, None) if h.probe is not None else (None, x)
+        if h.probe is not None:
+            clear_down(h)
+    return [h for h in hosts if isinstance(h.why, NoAnswer)]
 
 
 def _num(v, default=None):

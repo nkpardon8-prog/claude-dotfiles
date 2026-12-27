@@ -847,6 +847,8 @@ fleet.json) is used once it answers.
   "down". `rrun --where` always probes every host and updates the memos from what it sees (a silent
   one shows `(no answer in 6.0 s; jobs skip it for 60s)`); a job skipping a host shows it as `down
   (skipped, not answering since HH:MM; next check in Ns)`. No daemon: rrun reads and writes the memo.
+  When 3 or more workers, and at least half of those asked, miss the same probe, that is this Mac's own connection
+  stalling (measured on the Air 2026-12-26): they are asked again after 2 s and none is skipped (`own_link_down`).
 - **A dev push goes first (2026-12-13).** rrun looks up its own process tree (`ps`): an ancestor `node
   .../scripts/safe-push.mjs` marks every job of that run as a push job (`rrun: part of a dev push: this job
   goes before other waiting jobs`). Nothing in the repo or the environment switches it on. There is still no
