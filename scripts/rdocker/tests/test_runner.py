@@ -857,6 +857,35 @@ class RunnerTest(unittest.TestCase):
         with open(order) as f:
             self.assertEqual(f.read().split(), ["first", "second", "third"])
 
+    def browser_line(self, slots, holders):
+        """The order in which an earlier ordinary job and a later browser job start once slot 0 frees."""
+        order = os.path.join(self.d, "order")
+        held = self.holding(*map(str, range(slots)))
+        for i in holders:
+            wfile(os.path.join(self.root, "slots", "%d.own" % i), "id=x\tlabel=ab\tkind=browser\tcmd=true\n")
+        mark = lambda who: ["sh", "-c", "echo %s >> %s; sleep 0.5" % (who, order)]
+        runs = []
+        for i, cls in enumerate(("normal", "browser")):
+            runs.append(self.background(mark(cls), cls=cls, slots=slots, wait_every=0.1))
+            self.wait_until(lambda: len(self.waiters()) == i + 1)
+        time.sleep(0.5)
+        held[0].close()
+        for t, _ in runs:
+            t.join(40)
+        for h in held[1:]:
+            h.close()
+        self.assertEqual([o[0].rc for _, o in runs], [0, 0], [o[0].err for _, o in runs])
+        with open(order) as f:
+            return f.read().split()
+
+    def test_a_browser_job_gets_the_freed_slot_before_earlier_ordinary_jobs(self):
+        self.assertEqual(self.browser_line(1, ()), ["browser", "normal"])
+
+    def test_browser_jobs_go_first_only_while_they_hold_less_than_half_of_the_slots(self):
+        self.assertEqual(self.browser_line(4, (1,)), ["browser", "normal"])
+        os.unlink(os.path.join(self.d, "order"))
+        self.assertEqual(self.browser_line(4, (1, 2)), ["normal", "browser"])
+
     def test_a_new_run_leaves_a_free_slot_to_a_waiter_only_for_a_moment(self):
         os.makedirs(os.path.join(self.root, "wait"))
         wfile(os.path.join(self.root, "wait", str(os.getpid())), "%.3f\n" % (time.time() - 60))   # never takes it

@@ -1081,6 +1081,15 @@ sub browsers_open {
         : "/run/user/$</chrome-devtools-mcp-*/server.sock /tmp/chrome-devtools-mcp-*-$</server.sock");    # Linux, Mac
     scalar grep { -e } @s;
 }
+# Few machines run browser jobs, every other job has the whole pool: a waiting browser job takes the next free slot
+# before the others (waiters_ahead), as long as browser jobs hold less than half of this machine's $n slots.
+sub browser_first {
+    my ($root, $n, $held) = @_;
+    my $k = grep { m{/(\d+)\.own$} && $held->("$root/slots/$1") && (small_read($_, 65536))[0] =~ /\tkind=browser\t/ }
+        glob("$root/slots/*.own");
+    2 * $k < $n;
+}
+sub browser_waits { (small_read($_[0], 64))[0] =~ /^\S+ browser\b/ ? 1 : 0 }
 # While one is open it has the memory of one heavy job; the last heavy slot stays.
 sub heavy_beside_browsers {
     my ($heavy, $browsers) = @_;
@@ -1137,13 +1146,14 @@ sub set_owner {
 # A dev push's job (header priority) also holds its file locked while it waits and adds what others must not
 # take meanwhile: "all", "heavy" (only the heavy slot is in its way) or "-".
 my ($pushfh, $joined);
+sub is_browser { ($h{cls} // '') eq 'browser' }
 sub join_waiters {
     my $d = "$ROOT/wait";
     return '' if -l $d;
     mkdir $d, 0700 unless -d $d;
     my $f = "$d/$$";
     $joined = sprintf '%.3f', time - ($h{queued_s} // 0);
-    if (!eval { write_file($f, "$joined\n"); 1 }) {
+    if (!eval { write_file($f, $joined . (is_browser() ? " browser\n" : "\n")); 1 }) {
         my $why = $@;
         unlink $f;
         die $why if $lost || $owner_stop;    # a signal to the runner, not a failed write
@@ -1180,11 +1190,13 @@ sub waiters_ahead {
     return 0 if !$waitf || $h{priority};    # a push job goes before every other waiter
     my ($mine) = (small_read($waitf, 64))[0] =~ /^(\d+(?:\.\d+)?)/ or return 0;
     opendir(my $dh, "$ROOT/wait") or return 0;
+    my $first = browser_first($ROOT, header_slots(), \&slot_held);
     my $n = 0;
     for my $f (readdir $dh) {
         next unless $f =~ /^(\d+)$/ && $1 != $$;
         my $pid = $1;
         if (!kill(0, $pid)) { unlink "$ROOT/wait/$f"; next }    # its run is gone
+        if ($first && (my $b = browser_waits("$ROOT/wait/$f")) != is_browser()) { $n += $b; next }
         my ($t) = (small_read("$ROOT/wait/$f", 64))[0] =~ /^(\d+(?:\.\d+)?)/;
         $n++ if defined $t && ($t < $mine || ($t == $mine && $pid < $$));
     }
@@ -1225,7 +1237,7 @@ sub write_slot_files {
         # label: rd-doctor's orphan-container rule keeps this run's containers while the slot is held
         # (before 2026-11-13 it was missing and the doctor's shim fallback never matched: live run DBs
         # were removed at ~2 min)
-        "label=$label",
+        "label=$label", (is_browser() ? 'kind=browser' : ()),    # browser_first counts these
         # timeout_s: the command's hard cap (whole seconds, rounded up; 0 = none), only when the client
         # sent one: rd-doctor reads 0 as "no limit", so an old client's missing cap must stay missing
         # (the doctor then uses its class limit, the dashboard its 95 min fallback).

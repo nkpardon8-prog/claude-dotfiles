@@ -731,9 +731,9 @@ def share_spec_pl():
 
 
 def browsers_open_pl():
-    """rr_runner.pl's browsers_open and heavy_beside_browsers: the probe counts open browsers as the runner does."""
+    """rr_runner.pl's browsers_open to heavy_beside_browsers: the probe judges browser work as the runner does."""
     return _runner_pl(r"^sub browsers_open \{.*?^sub heavy_beside_browsers \{.*?^\}\n") \
-        or "sub browsers_open { 0 }\nsub heavy_beside_browsers { $_[0] }\n"
+        or "sub browsers_open { 0 }\nsub browser_first { 0 }\nsub browser_waits { 0 }\nsub heavy_beside_browsers { $_[0] }\n"
 
 
 def mac_load_pl():
@@ -871,11 +871,12 @@ for my $f (glob("$R/slots/*.own")) {
 }
 $o{jobs} = \@jobs;
 # runs waiting for a slot here (the runner's wait/<pid>, a live pid only): the queue a new job joins
-my $nw = 0;
+my ($nw, $nb) = (0, 0);
 if (!-l "$R/wait" && opendir(my $wd, "$R/wait")) {
-    for (readdir $wd) { next unless /^(\d+)$/; $nw++ if kill(0, $1) || $!{EPERM} }
+    for (readdir $wd) { next unless /^(\d+)$/ && (kill(0, $1) || $!{EPERM}); $nw++; $nb += browser_waits("$R/wait/$_") }
 }
 $o{waiting} = $nw;
+$o{browser_ahead} = browser_first($R, ($q->{slots} // 1) =~ /^(\d+)$/ ? $1 : 1, \&busy) ? $nb : $nw;    # those a new browser job waits for
 $o{browsers_open} = browsers_open(test_env('RR_BROWSER_RUN'));
 # heavy_cap: the heavy slots the runner hands out (share_caps: fleet heavy_slots lowered to what the live RAM
 # holds, ram_heavy_cap, then the share level, then one less beside an open browser); heavy_ram_cap: the RAM step alone (eligibility says which one bit)
@@ -2066,6 +2067,14 @@ def slot_releases(host, job, now=None):
     return max(0, free), rel
 
 
+def runs_before(host, job):
+    """The runs waiting there that get a slot before this job would (rr_runner.pl waiters_ahead)."""
+    p = host.probe or {}
+    if job.get("priority"):
+        return 0
+    return p.get("browser_ahead" if job["cls"] == "browser" and "browser_ahead" in p else "waiting")
+
+
 def queue_wait(host, job, ahead=None, now=None):
     """Seconds until this job gets a slot here, with `ahead` runs (default: the probe's waiters) served
     first, each holding its slot for this worker's typical hold (x QUEUE_OVERRUN_X): the free open slots
@@ -2073,7 +2082,7 @@ def queue_wait(host, job, ahead=None, now=None):
     import heapq
     free, rel = slot_releases(host, job, now)
     if ahead is None:
-        ahead = 0 if job.get("priority") else (host.probe or {}).get("waiting")
+        ahead = runs_before(host, job)
     ahead = max(0, int(_num(ahead, 0)))
     heap = [0.0] * free + list(rel)
     _, lim, grow = slot_rule(host)
@@ -2129,7 +2138,7 @@ def score(host, job, cfg=None, model=None):
     # the runs already waiting there take the open slots first (2026-11-23: ethanair, share medium = 3 slots,
     # read as free with 18 runs waiting, so every client kept sending it more)
     free, _ = slot_releases(host, job)
-    waiting = 0 if job.get("priority") else max(0, int(_num(p.get("waiting"), 0)))
+    waiting = max(0, int(_num(runs_before(host, job), 0)))
     free = max(0, free - waiting)
     host.free = free
     mem = _num(p.get("mem_avail_mb"))

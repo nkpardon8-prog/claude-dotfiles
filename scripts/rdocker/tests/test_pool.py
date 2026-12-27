@@ -14,6 +14,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 from unittest import mock
 
@@ -932,6 +933,23 @@ class ProbeSnippet(unittest.TestCase):
         self.assertEqual(int(self.run_probe(req)["heavy_cap"]), 5)
         test_run.wfile(os.path.join(run, "chrome-devtools-mcp-abc", "server.sock"), "")
         self.assertEqual(int(self.run_probe(req)["heavy_cap"]), 4)
+
+    def test_a_browser_job_waits_only_for_browser_jobs_until_they_hold_half_of_the_slots(self):
+        me = str(os.getpid())
+        test_run.wfile(os.path.join(self.root, "wait", me), "1.0\n")
+        job = {"cls": "browser"}
+
+        def before(job):
+            return rd_pool.runs_before(types.SimpleNamespace(probe=self.run_probe({"slots": 2})), job)
+        self.assertEqual((before(job), before({"cls": "normal"}), before({"cls": "normal", "priority": 1})), (0, 1, 0))
+        test_run.wfile(os.path.join(self.root, "wait", me), "1.0 browser\n")
+        self.assertEqual(before(job), 1)
+        test_run.wfile(os.path.join(self.root, "wait", me), "1.0\n")
+        test_run.wfile(os.path.join(self.root, "slots", "0.own"), "label=ab\tkind=browser\tcmd=true\n")
+        with open(os.path.join(self.root, "slots", "0"), "a") as lk:
+            fcntl.flock(lk, fcntl.LOCK_EX)
+            self.assertEqual(before(job), 1)
+        self.assertEqual(rd_pool.runs_before(types.SimpleNamespace(probe={"waiting": 3}), job), 3)   # an older runner there
 
     def test_spare_growth_stamp(self):
         """slots/.spare_last (rr_runner.pl spare_gate): its age and busy count, read by the runner's own
