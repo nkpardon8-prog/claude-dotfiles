@@ -138,7 +138,7 @@ listed below; for any other heavy command, prefix `rrun` yourself (`rrun <cmd>`)
 another way to get compute. `rrun --where <cmd>` shows which worker it would pick and why.
 
 **Do not pick the worker.** Unpinned, the pool places each job where it should finish soonest, re-plans while
-it waits and moves it when another worker frees up. A pin throws all of that away: the job can only wait for
+it waits and moves it when another worker frees up or its line is over twice as fast (the job keeps its place by age). A pin throws all of that away: the job can only wait for
 that one worker, even while others sit idle.
 - **Keep off a worker:** `rrun --not NAME[,NAME]` or `RRUN_NOT=NAME[,NAME]` (name or ssh alias; works as a
   prefix on a hook-rewritten command too: `RRUN_NOT=hp npm test`). It affects only the command that carries

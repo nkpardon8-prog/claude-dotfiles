@@ -1984,6 +1984,17 @@ class CodexSandbox(RunBase):
         self.assertNotIn("Traceback", r.stderr)
         self.assertEqual(os.listdir(st), [])                       # the probe file is gone too
 
+    def test_a_build_without_known_outputs_runs_here_except_in_strict_mode(self):
+        marker = os.path.join(self.d, "ran")
+        cmd = ("/bin/sh", "-c", "touch %s; : npm run build" % marker)
+        r = self.rrun(*cmd, RRUN_STRICT="1")
+        self.assertEqual(r.returncode, 75, r.stderr)
+        self.assertIn("RRUN_STRICT=1: not running it on this machine", r.stderr)
+        self.assertIn("--outputs", r.stderr)
+        self.assertFalse(os.path.exists(marker))
+        self.assertEqual(self.rrun(*cmd).returncode, 0)
+        self.assertTrue(os.path.exists(marker))
+
     def test_strict_and_db_jobs_never_run_here(self):
         marker = os.path.join(self.d, "ran")
         r = self.rrun("/bin/sh", "-c", "touch %s" % marker, RRUN_STRICT="1", **self.NO_NET)

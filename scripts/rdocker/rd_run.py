@@ -2502,6 +2502,9 @@ def _rrun(argv, env_args, environ0):
     if not opts.where and rd_pool.is_build(argv) and not outputs:
         # builds go to the pool only with known outputs (rr_outputs): any other build (the npm
         # shim sends every top-level `npm run build` here) runs on this machine, silently
+        if os.environ.get("RRUN_STRICT") == "1":
+            return infra(EXIT_NEVER_RAN, "this command builds and the pool does not know which files to bring back; "
+                         "RRUN_STRICT=1: not running it on this machine", "name them: rrun --outputs <dir> <command>")
         return run_local(argv, env_pairs)
     job, wt = classify_job(cfg, wt, argv, outputs, os.getcwd())
     if under_safe_push():
@@ -3245,10 +3248,12 @@ MOVE_FAR_X = 4           # ...a job re-plans this many times less often (2026-12
 MOVE_TICK_S = 0.5        # how often the Mover looks for that first WAIT
 MOVE_GAIN_RATIO = 0.25   # rr_move_gain_ratio: another worker must finish this much sooner (of the finish here)...
 MOVE_MIN_GAIN_S = 30.0   # rr_move_min_gain_s: ...plus this, so a rough estimate never moves a job for nothing
+MOVE_LINE_X = 2.0        # a full worker's line is joined only when the job finishes there this many times sooner...
+MOVE_LINE_TICKETS = 2    # ...and by this many runs of this Mac at once: the next one's probe sees them in that line
 
 
 class MoveTicket:
-    """One open slot of a worker, claimed by a run of this Mac on its way there (a flock on
+    """One open slot (or place in the line) of a worker, claimed by a run of this Mac on its way there (a flock on
     STATE_DIR/move-<host>.<k>.lock, freed with its process), until that worker's runner answers. The worker's
     own books show the run only then, minutes after the move when uploads queue at push_lock."""
 
@@ -3286,10 +3291,11 @@ def release_ticket(h):
 class Mover:
     """Watches one attempt's slot wait (after the runner's first WAIT, before READY). It re-plans
     rr_move_first_s after that first WAIT, then every rr_move_poll_s (x MOVE_FAR_X far back in line); when another worker's predicted
-    finish (its eta: setup + run, a slow worker on its pessimistic run; only a worker with a slot open now) beats the finish here -
+    finish (its eta: queue + setup + run, a slow worker on its pessimistic run) beats the finish here -
     the queue from this job's own place in line (the runner's `ahead`), then setup + run - by
     MOVE_GAIN_RATIO of it + MOVE_MIN_GAIN_S, it asks the session to leave for the earliest such worker
-    (MOVE: runs.log `moved`; the runner refuses it once it holds a slot) and host_loop starts there.
+    (MOVE: runs.log `moved`; the runner refuses it once it holds a slot) and host_loop starts there. A full worker must
+    beat it MOVE_LINE_X times over; the job keeps its place by age in that line (header queued_s).
     host_loop allows rr_move_max (2) per job; each move must clear the gain rule, so no ping-pong."""
 
     def __init__(self, ctx, h, lane, n=0):
@@ -3337,18 +3343,18 @@ class Mover:
             return None, here, p     # a push job gives its push machine that long before it looks elsewhere
         better = []                  # every finish that clears the gain rule (rank() is not purely
         for c in p.hosts:            # by finish: this Mac's own worker goes first while free, so look at all)
-            # only where a slot is open now (a free worker, or an overloaded one with a slot open): a full
-            # worker would put the job at the back of its line. A push job never waits behind a line (the
-            # runner gives it the next freed slot), so a full worker stays a target for it.
+            # a slot is open now (a free worker, or an overloaded one with a slot open), or a push job, which never
+            # waits behind a line (the runner gives it the next freed slot)
             open_now = c.state == "free" or (c.state == "busy" and (c.overloaded is True or bool(ctx.job.get("priority"))))
-            if c.name == self.h.name or c.name in getattr(ctx, "left", ()) or c.eta is None or not open_now:
+            if c.name == self.h.name or c.name in getattr(ctx, "left", ()) or c.eta is None \
+                    or not (open_now or c.state == "busy"):
                 continue
-            if c.eta <= here * (1.0 - self.ratio) - self.gain:
-                better.append(c)
-        for c in sorted(better, key=lambda c: c.eta):
+            if c.eta <= here * (1.0 - self.ratio) - self.gain and (open_now or c.eta * MOVE_LINE_X <= here):
+                better.append((c, c.free if open_now else MOVE_LINE_TICKETS))
+        for c, tickets in sorted(better, key=lambda b: b[0].eta):
             if ctx.job.get("priority"):
                 return c, here, p
-            c.move_ticket = MoveTicket.take(c.cfg["host"], c.free)
+            c.move_ticket = MoveTicket.take(c.cfg["host"], tickets)
             if c.move_ticket is not None:
                 return c, here, p
         return None, here, p
