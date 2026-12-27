@@ -126,7 +126,8 @@ re-runs. It guards against ordinary jobs, not against someone attacking macOS's 
 
 **Dashboard and sharing from the same line.** `--reporter <fleet name>` (with `--disk-cap`) runs the dashboard reporter as
 `rd` (`com.rdocker.reporter-rd`, inside the lock on a locked Mac): Homebrew's node, else `rd`'s own from mise, else it
-tries again every minute. `--share low|medium|high` sets the share switch as the owner, as the last step, and never when
+tries again every minute. A Mac whose reporter was only started by hand gets the service with
+`sudo sh share/rd-reporter-service-mac.sh`. `--share low|medium|high` sets the share switch as the owner, as the last step, and never when
 the lock check failed.
 
 **Taking the pool off a Mac:** `sudo sh /usr/local/libexec/rdocker-uninstall` (`--dry-run` prints it all first)

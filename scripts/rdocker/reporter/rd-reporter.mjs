@@ -2361,12 +2361,15 @@ export async function waitStarted({ list, before, now, sleep, startMs = START_MS
   return { ok: false, why: seen ? `the new reporter did not stay up ${stableMs / 1000} s` : `no new reporter process within ${startMs / 1000} s` };
 }
 
+// the full process list of a busy agents' Mac is about 1 MB, node's default limit
+const PS_MAX_BYTES = 16 << 20;
+
 function defaultOps(platform) {
-  const sh = (cmd, args, timeout = 30_000) => spawnSync(cmd, args, { encoding: 'utf8', timeout });
+  const sh = (cmd, args, timeout = 30_000) => spawnSync(cmd, args, { encoding: 'utf8', timeout, maxBuffer: PS_MAX_BYTES });
   return {
     ps: () => {
       const r = sh('ps', ['-A', '-o', 'pid=', '-o', 'uid=', '-o', 'user=', '-o', 'args='], 5_000);
-      if (r.status !== 0) throw new Error(`ps failed (rc ${r.status}): ${(r.stderr ?? r.error?.message ?? '').trim().slice(0, 200)}`);
+      if (r.status !== 0) throw new Error(`ps failed (rc ${r.status}): ${(r.stderr || r.error?.message || '').trim().slice(0, 200)}`);
       return r.stdout;
     },
     check: (file) => {

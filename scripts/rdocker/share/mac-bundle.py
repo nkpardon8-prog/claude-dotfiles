@@ -31,7 +31,7 @@ share/uninstall-mac-worker.sh share/install-worker-mac.sh share/install-doctor-m
 share/rd-worker-mac.sh share/rd-power-mac.sh share/rd-runs-public.py share/rdocker-share.sh share/rdocker-share.1m.sh
 share/rd-service-plist.sh share/com.rdocker.worker.plist share/com.rdocker.doctor.plist share/com.rdocker.power.plist
 share/com.rdocker.runs-public.plist server/rd-doctor.sh server/rd-tune.sh""".split()
-REPORTER_FILES = ["reporter/rd-reporter.mjs", "share/rd-reporter-start.sh"]
+REPORTER_FILES = ["reporter/rd-reporter.mjs", "share/rd-reporter-start.sh", "share/rd-reporter-service-mac.sh"]
 PUBLIC_KEY = re.compile(r"(ssh-(?:ed25519|rsa) [A-Za-z0-9+/]+={0,2})(?: .*)?")
 SECRET = re.compile(rb"PRIVATE KEY|tskey-[a-z]|gh[pousr]_[A-Za-z0-9]{20}|sk-[A-Za-z0-9_-]{20}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{20}"
                     rb"|[A-Za-z0-9._%+-]+@(?:gmail|icloud|me|outlook|hotmail|yahoo)\.com")

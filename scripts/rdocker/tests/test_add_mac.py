@@ -290,7 +290,7 @@ class Planted(Confined):
     def test_services_start_inside_the_lock(self):
         reporter = os.path.join(self.d, "reporter.plist")
         with open(reporter, "w") as f:
-            f.write(re.search(r'cat > "\$PL.in" <<PLIST\n(.*?)\nPLIST\n', read(CAP), re.S).group(1).replace("$LOG", "/dev/null"))
+            f.write(re.search(r'cat > "\$PL.in" <<PLIST\n(.*?)\nPLIST\n', read(os.path.join(SHARE, "rd-reporter-service-mac.sh")), re.S).group(1).replace("$LOG", "/dev/null"))
         program = os.path.join(self.d, "program")
         with open(program, "w") as f:
             f.write("cat '%s' > '%s'\n" % (self.BLOCKED, self.leak))
@@ -351,13 +351,13 @@ class Planted(Confined):
                 f.write("#!/bin/sh\n%s\n" % body)
             os.chmod(p, 0o755)
         self.assertRegex(self.start(run).stdout, "^brew ")
-        block = read(CAP)
+        block = read(os.path.join(SHARE, "rd-reporter-service-mac.sh"))
         self.assertIn("<string>/bin/sh</string><string>/usr/local/libexec/rd-reporter-start</string></array>", block)
         self.assertIn("<key>KeepAlive</key><true/><key>ThrottleInterval</key><integer>60</integer>", block)
 
     def test_the_reporter_key_is_minted_once_and_never_printed(self):
         t = read(CAP)
-        step = t[t.index("  as_rd /usr/bin/perl"):t.index("  install -o root -g wheel -m 755 \"$HERE/share/rd-reporter-start.sh")]
+        step = t[t.index("  as_rd /usr/bin/perl"):t.index('  sh "$HERE/share/rd-reporter-service-mac.sh"')]
         prog = "as_rd() { /bin/sh '%s' --service \"$@\"; }\nRNAME=minim4\n%s" % (self.script, step)
         conf = os.path.join(self.home, ".config/rdocker/reporter.json")
         os.makedirs(os.path.dirname(conf))

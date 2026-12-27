@@ -1,0 +1,4 @@
+2026-11-09T10:00:00-0800 repo=dentall wt=abc123def456 sha=0123456789ab outcome=rc=0 prepare_s=3.2 cmd_s=41.0 argv=npm run test:db -- referrals
+2026-11-09T10:01:30-0800 repo=dentall wt=abc123def456 sha=0123456789ab outcome=rc=2 prepare_s=1.0 cmd_s=51.5 argv=npx tsc --noEmit -p tsconfig.json
+garbage line
+2026-11-09T10:02:00+0000 repo=dentall wt=abc123def456 sha=? outcome=busy prepare_s=- cmd_s=- argv=npx vitest run src/a b c

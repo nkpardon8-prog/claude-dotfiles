@@ -102,28 +102,7 @@ if [ -n "$RNAME" ]; then
     print $o encode_json({ name => $ARGV[0], url => "wss://spine-fleet.zomid777.workers.dev/ingest", key => $key,
       role => "worker", rrRoot => "$ENV{HOME}/rr" });
     close $o or die; rename "$p.tmp", $p or die' "$RNAME"
-  install -o root -g wheel -m 755 "$HERE/share/rd-reporter-start.sh" /usr/local/libexec/rd-reporter-start
-  PL=/Library/LaunchDaemons/com.rdocker.reporter-rd.plist
-  LOG=$RR/log/rd-reporter.log; [ ! -f "$LOCK" ] || LOG=/dev/null   # launchd must not follow a job's link
-  cat > "$PL.in" <<PLIST
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-  <key>Label</key><string>com.rdocker.reporter-rd</string>
-  <key>UserName</key><string>rd</string>
-  <key>ProgramArguments</key><array>__LOCK__<string>/bin/sh</string><string>/usr/local/libexec/rd-reporter-start</string></array>
-  <key>EnvironmentVariables</key><dict><key>HOME</key><string>$RD</string></dict>
-  <key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ThrottleInterval</key><integer>60</integer>
-  <key>ProcessType</key><string>Background</string><key>LowPriorityIO</key><true/><key>Nice</key><integer>10</integer>
-  <key>StandardOutPath</key><string>$LOG</string><key>StandardErrorPath</key><string>$LOG</string>
-</dict></plist>
-PLIST
-  sh "$HERE/share/rd-service-plist.sh" "$PL.in" rd "$RD" > "$PL"; rm -f "$PL.in"
-  chown root:wheel "$PL"; chmod 644 "$PL"
-  launchctl bootout system/com.rdocker.reporter-rd 2>/dev/null || true
-  pkill -u rd -f rd-reporter.mjs 2>/dev/null || true   # a hand-started one: never two for one name
-  if launchctl bootstrap system "$PL"; then say "dashboard reporter loaded as $RNAME (as rd; it waits for node when there is none)"
-  else say "WARNING: the dashboard reporter did not load; re-run this setup"; fi
+  sh "$HERE/share/rd-reporter-service-mac.sh" || say "WARNING: the dashboard reporter did not load; re-run this setup"
 fi
 
 if [ "$LIVE" = 0 ]; then say "RD-DISK-CAP-OK cap=$CAP"; exit 0; fi
