@@ -245,6 +245,15 @@ class Classify(unittest.TestCase):
             with self.subTest(cmd=cmd):
                 self.assertIsNone(why(mac, cmd))
 
+    def test_the_browser_tests_own_type_check_adds_no_memory_to_a_browser_job(self):
+        pw = "npx playwright test -c desktop.config.ts"
+        for cmd, need in (("npm run typecheck:e2e; " + pw, 3), ("cd client; npm run typecheck:e2e; t=$?; " + pw, 3),
+                          ("npm run typecheck; " + pw, 6), ("npm run typecheck:e2e && npx tsc --noEmit; " + pw, 6),
+                          ("NODE_OPTIONS=--max-old-space-size=8192 npm run typecheck:e2e; " + pw, 6)):
+            with self.subTest(cmd=cmd):
+                job = rd_pool.classify(["bash", "-c", cmd])
+                self.assertEqual((job["cls"], job["need_gb"]), ("browser", need))
+
     def test_a_browser_job_is_mixed_only_when_it_names_webkit_and_another_engine(self):
         d = os.path.join(rdmods.TEST_HOME, "mixedjobs")
         os.makedirs(d, exist_ok=True)

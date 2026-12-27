@@ -906,7 +906,9 @@ fleet.json) is used once it answers.
   also type-checks (any `run-guard-tier.mjs`, or tsc / typecheck in the same command) plans **8 GB**, as does
   dentall's server test type-check however it is called (npm script or `.mjs`; it peaks near 10.4 GB), and a
   worker whose total RAM minus 1 GB is under a job's need never takes it (`--where`: "needs about 8 GB; it
-  has 8.5 GB"). The total is the probe's live reading (`mem_total_mb`, 2026-11-25), so a RAM upgrade counts at
+  has 8.5 GB"). A job
+  that needs over 60 % of a worker's RAM is priced there behind the whole line (`rd_pool.tight`): it starts only when
+  nearly nothing else runs. A browser job with `typecheck:e2e` (0.65 GB) keeps its 3 GB. The total is the probe's live reading (`mem_total_mb`, 2026-11-25), so a RAM upgrade counts at
   once; fleet `mem_gb` is only the fallback for a worker that did not answer and for an unprobed plan. A guard tier placed as a 2 GB db job swapped the 8.5 GB laptop to load 37 for 90 minutes.
   Since 2026-11-24 a guard tier (`run-guard-tier.mjs`) is a **heavy** job, not db: dentall verified its
   needs-install members use no database, Docker or outside network, so a worker without Docker may take it.

@@ -149,6 +149,8 @@ _TEST_TYPECHECK_RE = re.compile(r"(^|\s)check:server-test-typecheck" + _NAME_END
                                 + r"|(^|[\s/])check-server-test-typecheck\.mjs" + _NAME_END)
 _TYPECHECK_RE = re.compile(r"(^|[\s/(])tsc" + _NAME_END + r"|(^|\s)(typecheck|type-check)(:[\w:.-]*)?" + _NAME_END
                            + "|" + _TEST_TYPECHECK_RE.pattern)
+# the type-check of the browser tests alone: peaks at 0.65 GB on two workers, so it fits in a browser job's own memory
+_E2E_TYPECHECK_RE = re.compile(r"(?<!\S)(typecheck|type-check):e2e(?=$|[\s;&|)>\"'])")
 _BIGHEAP_RE = re.compile(r"--max-old-space-size=[0-9]{4,}")
 # Measured whole-program checks: 4-5 GB each, whatever class their name gives them (docker.md "Memory per job")
 NEED_GB_BIG_CHECK = 5
@@ -205,6 +207,9 @@ def classify(argv, outputs=None, cwd=None, pg=None):
     if big:
         need = max(need, NEED_GB_BIG_CHECK)
     if need < NEED_GB_DB_TYPECHECK and runs_browser(s, cwd):    # a bigger job would swap the browser worker
+        rest = _E2E_TYPECHECK_RE.sub(" ", s)
+        if not (big or _TYPECHECK_RE.search(rest) or _BIGHEAP_RE.search(rest)):
+            need = NEED_GB["browser"]
         cls, need, retry_ok = "browser", max(need, NEED_GB["browser"]), False
     job = {"cls": cls, "db": db, "need_gb": need, "retry_ok": retry_ok,
            "local_ok": cls == "light" and not big, "never_local": big or cls in ("db", "heavy", "browser"),
@@ -2152,10 +2157,20 @@ def runs_before(host, job):
     return p.get("waiting")
 
 
+TIGHT_MEM_X = 0.6    # a job that needs more than this share of a worker's RAM starts only once the others there end
+
+
+def tight(host, job):
+    mem_gb = mem_total_gb(host)
+    return bool(mem_gb) and job["need_gb"] > TIGHT_MEM_X * mem_gb
+
+
 def queue_wait(host, job, ahead=None, now=None):
     """Seconds until this job gets a slot here, with `ahead` runs (default: the probe's waiters) served
     first, each holding its slot for this worker's typical hold (x QUEUE_OVERRUN_X): the free open slots
-    now, then the open slots' holders' releases (slot_releases). None: no slot of its kind exists."""
+    now, then the open slots' holders' releases (slot_releases). None: no slot of its kind exists.
+    A job that is tight there waits for every holder, and smaller waiters behind it pass it meanwhile: the whole
+    line counts, one after another."""
     import heapq
     free, rel = slot_releases(host, job, now)
     if ahead is None:
@@ -2173,6 +2188,8 @@ def queue_wait(host, job, ahead=None, now=None):
         return None
     heapq.heapify(heap)
     typ = holder_typ(host) * _num((host.cfg or {}).get("rr_queue_overrun_x"), QUEUE_OVERRUN_X)
+    if rel and tight(host, job):
+        return max(rel) + typ * max(ahead, int(_num((host.probe or {}).get("waiting"), 0)))
     for _ in range(ahead):
         heapq.heappush(heap, heapq.heappop(heap) + typ)
     return heap[0]

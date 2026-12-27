@@ -520,6 +520,23 @@ class QueueEstimate(unittest.TestCase):
         self.assertEqual(p.hosts[1].state, "busy")
         self.assertGreater(p.hosts[1].queue_s, 1000)
 
+    def test_a_job_that_needs_most_of_the_ram_waits_for_the_whole_line(self):
+        """12-27: 8 GB jobs sat over 2 h on win1 (11 GB) while smaller ones passed them, priced as one slot's wait."""
+        now = time.time()
+        busy = dict(probe(slots_cap=4, slots_busy=4, ncpu=8, mem_mb=9000), ages=[60] * 4, waiting=6, mem_total_mb=10956,
+                    ev=ev(sig=[20] * 5, all=[50, 200.0]),
+                    jobs=[{"cmd": "x", "start": now - 60, "med": m} for m in (100, 100, 100, 900)])
+        host = rd_pool.Host("win1", {"host": "win1"}, worker("win1", 1.0, max_slots=4))
+        host.probe = busy
+        small, big = (dict(VITEST, need_gb=n) for n in (2, 8))
+        x = rd_pool.QUEUE_OVERRUN_X
+        self.assertLess(rd_pool.queue_wait(host, small, ahead=0), 200)
+        one = rd_pool.queue_wait(host, big, ahead=0)
+        self.assertGreaterEqual(one, 6 * 200 * x)
+        self.assertAlmostEqual(rd_pool.queue_wait(host, big, ahead=3), one, delta=2)
+        busy["mem_total_mb"] = 64000
+        self.assertLess(rd_pool.queue_wait(host, big, ahead=0), 200)
+
     def test_an_idle_worker_still_wins_normally(self):
         mini = dict(probe(slots_cap=2, ncpu=4), ev=ev(sig=[60] * 5))
         p, _ = self.plan(self.machines(), {"ethanair": self.ethanair(0, 0), "mini-a": mini}, job=VITEST)
