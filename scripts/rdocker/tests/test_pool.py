@@ -292,6 +292,16 @@ class Classify(unittest.TestCase):
             with self.subTest(cmd=cmd):
                 self.assertEqual(rd_pool.classify(["bash", "-c", "npx playwright test " + cmd], cwd=d)["webkit"], webkit)
 
+    def test_a_mac_never_gets_a_job_its_memory_floor_would_always_refuse(self):
+        """12-27: an 11 GB check that could only go to a 16 GB Mac was refused there every 30 s for 12 h."""
+        job = rd_pool.classify(["npm", "run", "check:server-test-typecheck"])
+        for os_, gb, fits in (("darwin", 16, False), ("darwin", 64, True), ("linux", 16, True)):
+            host = rd_pool.Host("w", {"host": "w"}, {"classes": ["heavy", "normal"]})
+            host.probe = {"os": os_, "mem_total_mb": gb * 1024}
+            with self.subTest(os=os_, gb=gb):
+                self.assertEqual(rd_pool.eligibility(host, job) is None, fits)
+                self.assertIsNone(rd_pool.eligibility(host, dict(job, need_gb=8)))
+
     def test_a_browser_job_is_mixed_only_when_it_names_webkit_and_another_engine(self):
         d = os.path.join(rdmods.TEST_HOME, "mixedjobs")
         os.makedirs(d, exist_ok=True)

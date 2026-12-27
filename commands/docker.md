@@ -907,7 +907,7 @@ fleet.json) is used once it answers.
 - **Memory per job (2026-11-21).** A job plans light 1 / normal 2 / db 2 / build 3 / heavy 6 GB; a db job that
   also type-checks (any `run-guard-tier.mjs`, or tsc / typecheck in the same command) plans **8 GB**, and
   dentall's server test type-check however it is called (npm script or `.mjs`; it peaks near 10.4 GB) **11 GB**. A
-  worker whose total RAM minus 1 GB is under a job's need never takes it (`--where`: "needs about 8 GB; it
+  worker whose total RAM minus 1 GB (a Mac: minus 2 GB and its free-memory floor) is under a job's need never takes it (`--where`: "needs about 8 GB; it
   has 8.5 GB"). A job
   that needs over 60 % of a worker's RAM is priced there behind the whole line (`rd_pool.tight`): it starts only when
   nearly nothing else runs. A browser job with `typecheck:e2e` (0.65 GB) keeps its 3 GB. The total is the probe's live reading (`mem_total_mb`, 2026-11-25), so a RAM upgrade counts at

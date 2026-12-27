@@ -1949,7 +1949,10 @@ def eligibility(host, job, cost_s=None, probed=False):
             return "takes no long job besides its browser work (expected %s there, at most %s)" % (
                 fmt_s(cost_s) if cost_s is not None else "?", fmt_s(FILLER_MAX_S))
     mem_gb = mem_total_gb(host)
-    if mem_gb and job["need_gb"] > mem_gb - 1:     # leave its OS ~1 GB: it would swap, not run
+    # leave its OS ~1 GB: it would swap, not run. A Mac's runner also keeps a floor free (rr_runner.pl share_floor_mb)
+    # and macOS itself holds about 2 GB: over that it would refuse the job forever
+    kept = 2 + min(4.0, mem_gb / 5) if mem_gb and (host.probe or {}).get("os") == "darwin" else 1
+    if mem_gb and job["need_gb"] > mem_gb - kept:
         return "needs about %s GB; it has %s GB" % (job["need_gb"], gb_txt(mem_gb))
     if job["cls"] == "heavy" and (_f(host.entry, "heavy_slots") == 0 or
                                   (host.probe is not None and _num(host.probe.get("heavy_cap")) == 0)):
