@@ -736,6 +736,8 @@ that one worker, even while others sit idle.
 
 - `rrun npx playwright test ...` goes to a browser machine by itself: the laptop (fleet.json `browser_hosts`: all engines) or
   Nick's MacBook Pro (`browser_also_hosts`: Chromium and Firefox). Do not pin a worker or set `RRUN_NOT` for them.
+- The MacBook works as a full worker. While an agent has a `laptop-browser` open there it runs one heavy job less
+  (`heavy_beside_browsers`); the place comes back when the browser closes (`stop`, or 20 idle minutes).
 - WebKit runs only on the laptop. On the MacBook it hangs at launch (measured 2026-12-26: Chromium and Firefox opened a page in
   under 3 s, WebKit timed out), because the worker account is never signed in at the screen. The pool reads the command, its
   scripts and its Playwright config for WebKit, Safari, iPhone or iPad; `--project=<a Chromium project>` lets a phone run use both machines.
@@ -848,7 +850,7 @@ fleet.json) is used once it answers.
   one shows `(no answer in 6.0 s; jobs skip it for 60s)`); a job skipping a host shows it as `down
   (skipped, not answering since HH:MM; next check in Ns)`. No daemon: rrun reads and writes the memo.
   When 3 or more workers, and at least half of those asked, miss the same probe, that is this Mac's own connection
-  stalling (measured on the Air 2026-12-26): they are asked again after 2 s and none is skipped (`own_link_down`).
+  stalling (measured on the Air 2026-12-26): they are asked again after 2 s and none is skipped (`own_link_down`). Memos most workers got within 10 s are ignored too.
 - **A dev push goes first (2026-12-13).** rrun looks up its own process tree (`ps`): an ancestor `node
   .../scripts/safe-push.mjs` marks every job of that run as a push job (`rrun: part of a dev push: this job
   goes before other waiting jobs`). Nothing in the repo or the environment switches it on. There is still no

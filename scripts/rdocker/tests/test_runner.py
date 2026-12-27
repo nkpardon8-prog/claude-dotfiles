@@ -1050,6 +1050,25 @@ class RunnerTest(unittest.TestCase):
         wfile(os.path.join(run, "chrome-devtools-mcp-abc", "server.sock"), "")
         refused()
 
+    def test_an_open_agent_browser_takes_the_place_of_one_heavy_job_and_gives_it_back(self):
+        slots, run = os.path.join(self.root, "slots"), os.path.join(self.d, "run")
+        sock = os.path.join(run, "chrome-devtools-mcp-abc", "server.sock")
+        os.makedirs(slots), os.makedirs(os.path.dirname(sock))
+        env = dict(RR_OS="linux", RR_TEST="1", RR_PROC=self.meminfo(64 << 20), RR_BROWSER_RUN=run)
+
+        def heavy(n):
+            return self.run_runner(["true"], slots=4, heavy_slots=n, cls="heavy", wait_min=0.02, env_extra=env).rc
+        with open(os.path.join(slots, "heavy-0"), "a") as lk:
+            fcntl.flock(lk, fcntl.LOCK_EX)
+            self.assertEqual(heavy(2), 0)
+            wfile(sock, "")
+            self.assertEqual(heavy(2), 73)
+            self.assertEqual(heavy(3), 0)
+            os.unlink(sock)
+            self.assertEqual(heavy(2), 0)
+        wfile(sock, "")
+        self.assertEqual(heavy(1), 0)                       # never the last one
+
     def test_heavy_jobs_hold_a_heavy_slot_too(self):
         os.makedirs(os.path.join(self.root, "slots"))
         big = dict(RR_OS="linux", RR_TEST="1", RR_PROC=self.meminfo(64 << 20))   # a 64 GB worker: RAM never bites

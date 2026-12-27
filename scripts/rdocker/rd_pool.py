@@ -731,8 +731,9 @@ def share_spec_pl():
 
 
 def browsers_open_pl():
-    """rr_runner.pl's browsers_open: the probe counts the open browsers as filler_gate does."""
-    return _runner_pl(r"^sub browsers_open \{.*?^\}\n") or "sub browsers_open { 0 }\n"
+    """rr_runner.pl's browsers_open and heavy_beside_browsers: the probe counts open browsers as the runner does."""
+    return _runner_pl(r"^sub browsers_open \{.*?^sub heavy_beside_browsers \{.*?^\}\n") \
+        or "sub browsers_open { 0 }\nsub heavy_beside_browsers { $_[0] }\n"
 
 
 def mac_load_pl():
@@ -875,11 +876,11 @@ if (!-l "$R/wait" && opendir(my $wd, "$R/wait")) {
     for (readdir $wd) { next unless /^(\d+)$/; $nw++ if kill(0, $1) || $!{EPERM} }
 }
 $o{waiting} = $nw;
-$o{browsers_open} = browsers_open();
+$o{browsers_open} = browsers_open(test_env('RR_BROWSER_RUN'));
 # heavy_cap: the heavy slots the runner hands out (share_caps: fleet heavy_slots lowered to what the live RAM
-# holds, ram_heavy_cap, then the share level); heavy_ram_cap: the RAM step alone (eligibility says which one bit)
+# holds, ram_heavy_cap, then the share level, then one less beside an open browser); heavy_ram_cap: the RAM step alone (eligibility says which one bit)
 if (defined $hs) {
-    my $hc = $caps->{heavy};
+    my $hc = heavy_beside_browsers($caps->{heavy}, $o{browsers_open});
     $o{heavy_ram_cap} = ram_heavy_cap($hs, $tot_mb, $qneed, $qmem);
     $o{heavy_cap} = $hc; $o{heavy_busy} = 0; $o{heavy_busy} += busy("$R/slots/heavy-$_") for 0 .. $hc - 1 }
 # Mac worker, share off, no slot held at all: stop its Colima in the background (rr_runner.pl's
@@ -1178,7 +1179,7 @@ def ssh_base():
 # (timed out, refused, no route, unknown name) - never a closed / reset connection after the connect
 # (a busy sshd at MaxStartups does that) and never an answer that was an error.
 DOWN_TTL_S, DOWN_TTL_MAX_S = 60, 120
-OWN_LINK_MIN, OWN_LINK_RETRY_S = 3, 2      # own_link_down
+OWN_LINK_MIN, OWN_LINK_RETRY_S, OWN_LINK_SPAN_S = 3, 2, 10      # own_link_down
 _SSH_UNREACHABLE_RE = re.compile(
     r"connect to host \S+ port \d+: (Operation timed out|Connection timed out|Connection refused|No route to host"
     r"|Network is unreachable|Host is down)\s*$|Could not resolve hostname", re.I)
@@ -1271,11 +1272,16 @@ def probe_all(hosts, req_for, timeout, fresh=False):
     """Probe every host in parallel; sets host.probe / host.rtt / host.why. A host with a fresh down
     memo (down_memo) is not probed at all: probe None, why says when it is checked again. fresh=True
     (`rrun --where`): probe every host anyway; the memos are still updated from what it sees. When most
-    hosts miss the same probe (own_link_down) they are asked once more and get no memo."""
+    hosts miss the same probe (own_link_down) they are asked once more and get no memo; memos that most hosts
+    got within OWN_LINK_SPAN_S (an rrun from before that rule writes them) are not believed."""
     now = time.time()
     todo = []
+    memos = {} if fresh else {h.name: down_memo(h, now) for h in hosts}
+    last = sorted(m["last"] for m in memos.values() if m)
+    if any(own_link_down(sum(0 <= t - t0 <= OWN_LINK_SPAN_S for t in last), len(hosts)) for t0 in last):
+        memos = {}
     for h in hosts:
-        m = None if fresh else down_memo(h, now)
+        m = memos.get(h.name)
         if m is None:
             h.down_memo = None
             todo.append(h)

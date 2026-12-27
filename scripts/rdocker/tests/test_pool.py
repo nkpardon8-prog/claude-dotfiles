@@ -824,6 +824,19 @@ class DownMemo(unittest.TestCase):
                 for h in hosts:
                     rd_pool.clear_down(h)
 
+    def test_memos_of_most_workers_from_one_moment_are_not_believed(self):
+        """An rrun that started before own_link_down still writes one per worker when this Mac's link stalls."""
+        for n, ages, believed in ((3, (5, 5, 6), False), (3, (5, 30, 55), True), (2, (5, 5), True)):
+            with self.subTest(n=n, ages=ages):
+                hosts, now = [self.host("memo-%d" % i) for i in range(5)], time.time()
+                for h, age in zip(hosts, ages):
+                    rd_pool.mark_down(h, now=now - age)
+                with mock.patch.object(rd_pool, "probe_one", lambda h, req, timeout: ({"slots": 1}, 0.1)):
+                    rd_pool.probe_all(hosts, lambda h: {}, 1)
+                self.assertEqual(sum(h.probe is None for h in hosts), n if believed else 0)
+                for h in hosts:
+                    rd_pool.clear_down(h)
+
     def test_where_probes_every_host_and_updates_the_memos(self):
         a, b = self.host("a"), self.host("b")
         rd_pool.mark_down(a)                                                  # fresh memos for both
@@ -910,6 +923,15 @@ class ProbeSnippet(unittest.TestCase):
                            capture_output=True, text=True, timeout=30)
         self.assertEqual(p.returncode, 0, p.stderr)
         return json.loads(p.stdout)
+
+    def test_the_probe_offers_one_heavy_slot_less_while_an_agent_browser_is_open(self):
+        run = os.path.join(self.d, "run")
+        self.env.update(RR_BROWSER_RUN=run)
+        test_run.wfile(os.path.join(self.d, "proc", "meminfo"), "MemTotal: 67108864 kB\nMemAvailable: 60000000 kB\n")
+        req = {"slots": 10, "heavy_slots": 5}
+        self.assertEqual(int(self.run_probe(req)["heavy_cap"]), 5)
+        test_run.wfile(os.path.join(run, "chrome-devtools-mcp-abc", "server.sock"), "")
+        self.assertEqual(int(self.run_probe(req)["heavy_cap"]), 4)
 
     def test_spare_growth_stamp(self):
         """slots/.spare_last (rr_runner.pl spare_gate): its age and busy count, read by the runner's own

@@ -1051,7 +1051,11 @@ sub share_file { $ENV{RR_SHARE_FILE} || ($OS eq 'darwin' ? '/Users/Shared/rdocke
 sub share_now { share_spec(share_read(share_file())) }
 sub share_level { share_now()->{level} }
 sub header_slots { $h{slots} && $h{slots} =~ /^\d+$/ ? $h{slots} : 1 }
-sub caps_of { share_caps($_[0], header_slots(), $h{heavy_slots}, logical_cpus(), mem_total_mb(), $h{need_gb}, $h{mem_gb}) }
+sub caps_of {
+    my $c = share_caps($_[0], header_slots(), $h{heavy_slots}, logical_cpus(), mem_total_mb(), $h{need_gb}, $h{mem_gb});
+    $c->{heavy} = heavy_beside_browsers($c->{heavy}, browsers_open(test_env('RR_BROWSER_RUN')));
+    $c;
+}
 sub share_off {
     status('UNAVAIL share=off');
     fail("this worker's owner has turned sharing off; not taking new jobs", 73);
@@ -1073,8 +1077,14 @@ sub share_paused {
 # How many browsers agents hold open here by hand (scripts/devtools/laptop-browser: one server.sock each).
 sub browsers_open {
     my ($run) = @_;
-    my @s = glob(($run // "/run/user/$<") . "/chrome-devtools-mcp-*/server.sock");
-    scalar @s;
+    my @s = glob(defined $run ? "$run/chrome-devtools-mcp-*/server.sock"
+        : "/run/user/$</chrome-devtools-mcp-*/server.sock /tmp/chrome-devtools-mcp-*-$</server.sock");    # Linux, Mac
+    scalar grep { -e } @s;
+}
+# While one is open it has the memory of one heavy job; the last heavy slot stays.
+sub heavy_beside_browsers {
+    my ($heavy, $browsers) = @_;
+    defined $heavy && $heavy > 1 && $browsers ? $heavy - 1 : $heavy;
 }
 # Header filler: other work on the browser machine (rd_pool.is_filler). It never waits there: any run that holds
 # a slot or waits, or an agent's open browser, refuses it.
