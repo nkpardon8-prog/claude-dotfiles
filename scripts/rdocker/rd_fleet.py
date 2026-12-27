@@ -47,6 +47,7 @@ JOB_CLASSES = ("light", "normal", "heavy", "db", "build", "browser")    # rd_poo
 # fleet.json with the code it started with, and an unknown class there makes it drop the whole fleet. Its own
 # entry says heavy with heavy_slots 0, which older code reads as "takes nothing".
 # "browser_also_hosts" (top level) names machines that take browser jobs besides their "classes", without putting them first.
+# They are Macs: WebKit there needs its user signed in at the screen, which a worker account never is, so it hangs at launch.
 # "db_hosts" (top level) names machines that take db jobs besides their "classes": a waiting rrun also brings the
 # runner it started with, and one from before the key cannot find the Docker of a Mac without Homebrew.
 # "ready_hosts" (top level) names slow-disk machines that take a job only when its packages are loaded there: in the
@@ -175,7 +176,7 @@ def load_doc(path=None):
         elif m["name"] in doc.get("db_hosts", ()) and "db" not in m.get("classes", ("db",)):
             m["classes"] = m["classes"] + ["db"]
         if m["name"] in doc.get("browser_also_hosts", ()):
-            m["classes"] = m["classes"] + ["browser"]
+            m["classes"], m["no_webkit"] = m["classes"] + ["browser"], True
         if m["name"] in doc.get("ready_hosts", ()):
             m["ready_only"] = True
             m["classes"] = list(dict.fromkeys(m.get("classes", []) + ["light", "normal"]))

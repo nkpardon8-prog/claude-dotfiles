@@ -208,6 +208,8 @@ def classify(argv, outputs=None, cwd=None, pg=None):
     job = {"cls": cls, "db": db, "need_gb": need, "retry_ok": retry_ok,
            "local_ok": cls == "light" and not big, "never_local": big or cls in ("db", "heavy", "browser"),
            "sig": run_sig(argv)}
+    if cls == "browser" and may_open_webkit(s, cwd):
+        job["webkit"] = True
     if pg:
         job["pg"] = pg
     return job
@@ -219,25 +221,51 @@ _BROWSER_CODE_RE = re.compile(r"""(from|import|import\(|require\()\s*\\?['"](@pl
 _SCRIPT_FILE_RE = re.compile(r"(?:^|[\s;&|(\"'/])(?:bash|sh|zsh|node|tsx)\s+(?:-\S+\s+)*([\w./-]+\.(?:sh|[cm]?[jt]s))(?=$|[\s;&|)\"'])")
 
 
+_WEBKIT_RE = re.compile(r"webkit|safari|iphone|ipad", re.I)
+_OTHER_ENGINE_RE = re.compile(r"chrom|edge|firefox", re.I)
+_PW_PROJECT_RE = re.compile(r"\s--project(?:=|\s+)[\"']?([\w.-]+)")
+_PW_CONFIG_RE = re.compile(r"\s(?:-c|--config)(?:=|\s+)[\"']?([\w./-]+\.[cm]?[jt]s)")
+_PW_DEFAULT_CONFIG_RE = re.compile(r"playwright(@[\w.-]+)?\s+test\b(?![^;&|\n]*\s(-c|--config)[=\s])")
+
+
+def _command_dirs(s, cwd):
+    return [cwd] + [os.path.join(cwd, d) for d in _CD_RE.findall(s) + _PREFIX_RE.findall(s)]
+
+
+def _code_in(dirs, names):
+    """The text (first 256 KB, comment lines dropped) of each named file that exists under one of dirs."""
+    for path in {os.path.join(d, n) for d in dirs for n in names}:
+        try:
+            with open(path, errors="replace") as f:
+                text = f.read(262144)
+        except OSError:
+            continue
+        yield "\n".join(line for line in text.splitlines() if not line.lstrip().startswith(("#", "//")))
+
+
 def runs_browser(s, cwd):
     """Does the command, a package.json script it runs, or a script file it names start a real browser?"""
     if _BROWSER_CMD_RE.search(s) or _BROWSER_CODE_RE.search(s):
         return True
     if cwd is None:
         return False
-    dirs = [cwd] + [os.path.join(cwd, d) for d in _CD_RE.findall(s) + _PREFIX_RE.findall(s)]
-    if any(_BROWSER_CMD_RE.search(b) for b in package_script_bodies(s, dirs)):
-        return True
-    for path in {os.path.join(d, f) for d in dirs for f in _SCRIPT_FILE_RE.findall(s)}:
-        try:
-            with open(path, errors="replace") as f:
-                text = f.read(262144)
-        except OSError:
-            continue
-        if any(not line.lstrip().startswith(("#", "//")) and (_BROWSER_CMD_RE.search(line) or _BROWSER_CODE_RE.search(line))
-               for line in text.splitlines()):
-            return True
-    return False
+    dirs = _command_dirs(s, cwd)
+    return any(_BROWSER_CMD_RE.search(b) for b in package_script_bodies(s, dirs)) or any(
+        _BROWSER_CMD_RE.search(t) or _BROWSER_CODE_RE.search(t) for t in _code_in(dirs, _SCRIPT_FILE_RE.findall(s)))
+
+
+def may_open_webkit(s, cwd):
+    """May this browser job open WebKit? Playwright --project names decide when each names its engine; else
+    the command, its package.json scripts, script files and Playwright configs are searched for it."""
+    dirs = _command_dirs(s, cwd) if cwd else []
+    texts = [s] + package_script_bodies(s, dirs) + list(_code_in(dirs, _SCRIPT_FILE_RE.findall(s)))
+    projects = [n for t in texts for n in _PW_PROJECT_RE.findall(t)]
+    if projects and all(_OTHER_ENGINE_RE.search(n) for n in projects):
+        return False
+    configs = [n for t in texts for n in _PW_CONFIG_RE.findall(t)]
+    if any(_PW_DEFAULT_CONFIG_RE.search(t) for t in texts):
+        configs += ["playwright.config." + ext for ext in ("ts", "js", "mjs", "cjs", "mts", "cts")]
+    return any(_WEBKIT_RE.search(t) for t in texts + list(_code_in(dirs, configs)))
 
 
 _SHELLS = ("bash", "sh", "zsh")
@@ -1724,6 +1752,7 @@ def eligibility(host, job, cost_s=None, probed=False):
     """-> None when the worker may take this job, else why not. Hard rules from its fleet entry (a
     missing field = no limit):
       classes     the job classes it takes (light / normal / heavy / db / build / browser; browser must be listed)
+      no_webkit   true = no browser job that may open WebKit (may_open_webkit)
       mem_gb      the job's need_gb must fit under its total RAM less 1 GB (the probe's live mem_total_mb when
                   it answered, else this fleet value)
       heavy_slots 0, or probe heavy_cap 0 (heavy_slots is a ceiling: the runner lowers it to what the live RAM
@@ -1740,6 +1769,8 @@ def eligibility(host, job, cost_s=None, probed=False):
     classes = _f(host.entry, "classes")
     if job["cls"] == "browser" and "browser" not in (classes or ()):
         return "takes no browser jobs"
+    if job.get("webkit") and _f(host.entry, "no_webkit"):
+        return "its WebKit cannot start (choose a Chromium --project to use it)"
     if isinstance(classes, list) and job["cls"] not in classes:
         return "takes only %s jobs (this is %s)" % ("/".join(classes), job["cls"])
     if is_filler(host, job):

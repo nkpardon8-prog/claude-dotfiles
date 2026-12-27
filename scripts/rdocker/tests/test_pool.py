@@ -215,6 +215,35 @@ class Classify(unittest.TestCase):
         self.assertIn("browser", rd_pool.eligibility(anything, job))
         self.assertIsNotNone(rd_pool.eligibility(laptop, rd_pool.classify(["npx", "vitest", "run"])))
 
+    def test_a_job_that_may_open_webkit_stays_off_a_machine_whose_webkit_cannot_start(self):
+        d = os.path.join(rdmods.TEST_HOME, "webkitjobs")
+        os.makedirs(d, exist_ok=True)
+        files = {"package.json": json.dumps({"scripts": {"e2e:phone": "playwright test -c phone.config.ts"}}),
+                 "playwright.config.ts": "projects: [{ name: 'chromium', use: devices['Desktop Chrome'] }]",
+                 "phone.config.ts": "// phones\nprojects: [{ name: 'phone', use: devices['iPhone 14'] }, { name: 'phone-chromium' }]",
+                 "walk.sh": "npx playwright test -c phone.config.ts\n",
+                 "shot.mjs": "import { chromium } from 'playwright';\n",
+                 "safari.mjs": "import { webkit } from 'playwright';\n"}
+        for name, text in files.items():
+            with open(os.path.join(d, name), "w") as f:
+                f.write(text)
+        mac = rd_pool.Host("mac", {"host": "mac"}, {"mem_gb": 64, "classes": ["browser"], "no_webkit": True})
+        laptop = rd_pool.Host("laptop", {"host": "laptop"}, {"mem_gb": 8.5, "classes": ["browser"]})
+
+        def why(host, cmd):
+            return rd_pool.eligibility(host, rd_pool.classify(["bash", "-c", cmd], cwd=d))
+        for cmd in ("npx playwright test -c phone.config.ts", "npx playwright test --config=phone.config.ts",
+                    "npm run e2e:phone", "bash walk.sh", "node safari.mjs", "npx playwright test --project=webkit",
+                    "npx playwright test -c phone.config.ts --project=phone",
+                    "npx playwright test && npx playwright test -c phone.config.ts"):
+            with self.subTest(cmd=cmd):
+                self.assertIn("WebKit", why(mac, cmd) or "")
+                self.assertIsNone(why(laptop, cmd))
+        for cmd in ("npx playwright test", "node shot.mjs", "npx playwright test -c phone.config.ts --project=phone-chromium",
+                    "npm run e2e:phone -- --project phone-chromium"):
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(why(mac, cmd))
+
     def test_the_browser_machine_takes_one_short_small_job_only_while_nobody_browses(self):
         entry = {"mem_gb": 8.5, "heavy_slots": 0, "classes": ["browser", "light", "normal"], "browser_first": True}
         unit, page = rd_pool.classify(["npx", "vitest", "run"]), rd_pool.classify(["npx", "playwright", "test"])

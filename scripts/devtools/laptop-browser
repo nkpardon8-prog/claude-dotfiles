@@ -12,7 +12,7 @@
 #                                                        MacBook when the laptop is full or not answering
 #   laptop-browser stop                                  close my browser and tunnels
 #   laptop-browser --help                                every command (console, network, lighthouse, ...)
-# WebKit, Firefox and scripted tests: rrun npx playwright test ... (goes to either machine).
+# WebKit, Firefox and scripted tests: rrun npx playwright test ... (picks the machine; WebKit runs only on the laptop).
 set -euo pipefail
 
 LAPTOP=odwin-docker MACBOOK=rd-nickmbp
