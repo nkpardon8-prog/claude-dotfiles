@@ -746,6 +746,8 @@ that one worker, even while others sit idle.
 - WebKit runs only on the laptop. On the MacBook it hangs at launch (measured 2026-12-26: Chromium and Firefox opened a page in
   under 3 s, WebKit timed out), because the worker account is never signed in at the screen. The pool reads the command, its
   scripts and its Playwright config for WebKit, Safari, iPhone or iPad; `--project=<a Chromium project>` lets a phone run use both machines.
+  Scripts are read too: files the command names, what they import by relative path, and scripts packed as base64. A
+  database job that also opens a browser goes to a worker with both (the MacBook) while it is up.
   Send Safari and Chrome tests as separate rruns: a mixed one waits for the laptop as a whole (a waiting one gets a tip saying so).
 - WebKit: `--workers=1`. Measured 2026-12-26 on the laptop: with 4 workers 4-5 phone tests hit the 60 s limit; the same
   tests passed twice with one, in 12-34 s each.
@@ -903,8 +905,8 @@ fleet.json) is used once it answers.
   and one from before this key cannot find that Docker; it does not know the key either, so it never goes there.
   A failed run's containers are removed there at once, not kept: rd-doctor does not cover that engine.
 - **Memory per job (2026-11-21).** A job plans light 1 / normal 2 / db 2 / build 3 / heavy 6 GB; a db job that
-  also type-checks (any `run-guard-tier.mjs`, or tsc / typecheck in the same command) plans **8 GB**, as does
-  dentall's server test type-check however it is called (npm script or `.mjs`; it peaks near 10.4 GB), and a
+  also type-checks (any `run-guard-tier.mjs`, or tsc / typecheck in the same command) plans **8 GB**, and
+  dentall's server test type-check however it is called (npm script or `.mjs`; it peaks near 10.4 GB) **11 GB**. A
   worker whose total RAM minus 1 GB is under a job's need never takes it (`--where`: "needs about 8 GB; it
   has 8.5 GB"). A job
   that needs over 60 % of a worker's RAM is priced there behind the whole line (`rd_pool.tight`): it starts only when

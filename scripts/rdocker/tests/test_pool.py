@@ -6,6 +6,8 @@ HOME (FAKE_SSH_HOMES), so each has its own ~/rr, slots and mirrors.
 """
 import fcntl
 import io
+import base64
+import gzip
 import json
 import os
 import shutil
@@ -95,6 +97,27 @@ class Classify(unittest.TestCase):
             with self.subTest(cmd=cmd):
                 self.assertFalse(rd_pool.classify(["bash", "-c", cmd])["db"])
 
+    def test_scripts_a_command_names_or_carries_are_read_for_docker_and_browsers(self):
+        """12-27: `node 04-health.mjs` (docker two imports down) went to airm2, a base64 browser script to trialvm."""
+        d = tempfile.mkdtemp(); self.addCleanup(shutil.rmtree, d)
+        os.mkdir(os.path.join(d, "a"))
+        for name, text in (("a/health.mjs", "import { startPg } from './_pg.mjs';\n"),
+                           ("a/_pg.mjs", "import { probe } from '../smoke.mjs';\nimport './health.mjs';\n"),
+                           ("smoke.mjs", "execFileSync('docker', args);\n"),
+                           ("talks.mjs", "// execFileSync('docker', args)\nconsole.log('docker, please');\n")):
+            with open(os.path.join(d, name), "w") as f:
+                f.write(text)
+        self.assertEqual(rd_pool.classify(["bash", "-c", "OK=1 node a/health.mjs"], cwd=d)["cls"], "db")
+        self.assertFalse(rd_pool.classify(["node", "talks.mjs"], cwd=d)["db"])
+        walk = ("import { chromium } from 'playwright';\n" + "await page.click('x');\n" * 9).encode()
+        for raw in (walk, gzip.compress(walk + os.urandom(150).hex().encode())):
+            blob = base64.b64encode(raw).decode()
+            job = rd_pool.classify(["bash", "-c", "W=%s; echo $W | base64 -d > w.mjs; node w.mjs" % blob], cwd=d)
+            self.assertEqual(job["cls"], "browser")
+            job = rd_pool.classify(["bash", "-c", "W=%s; npm run test:db && npx tsc --noEmit; node w.mjs" % blob], cwd=d)
+            self.assertEqual((job["cls"], job["need_gb"], job.get("opens_browser")), ("db", 8, True))
+        self.assertEqual(rd_pool.classify(["bash", "-c", "echo " + base64.b64encode(os.urandom(300)).decode()])["cls"], "normal")
+
     def test_job_classes(self):
         table = [
             (["npm", "run", "test:db"], "db", False, False, True),
@@ -168,7 +191,7 @@ class Classify(unittest.TestCase):
                     "node scripts/check-server-test-typecheck.mjs>out.log"):
             with self.subTest(cmd=cmd):
                 j = rd_pool.classify(["bash", "-c", cmd])
-                self.assertEqual((j["cls"], j["need_gb"], j["never_local"]), ("heavy", 8, True))
+                self.assertEqual((j["cls"], j["need_gb"], j["never_local"]), ("heavy", 11, True))
                 self.assertIsNotNone(rd_pool.eligibility(small, j))
 
     def test_a_separator_right_after_the_name_does_not_hide_a_db_job_or_a_typecheck(self):
@@ -253,6 +276,21 @@ class Classify(unittest.TestCase):
             with self.subTest(cmd=cmd):
                 job = rd_pool.classify(["bash", "-c", cmd])
                 self.assertEqual((job["cls"], job["need_gb"]), ("browser", need))
+
+    def test_a_project_whose_name_hides_its_engine_is_read_from_the_config(self):
+        """12-27: mobile-narrow is a Pixel; its runs waited hours for the one machine with WebKit."""
+        d = tempfile.mkdtemp(); self.addCleanup(shutil.rmtree, d)
+        with open(os.path.join(d, "m.config.ts"), "w") as f:
+            f.write("projects: [\n { name: 'mobile-webkit', use: { ...devices['iPhone 14'] } },\n"
+                    " {\n  name: 'narrow',\n  use: { ...devices['Pixel 7'] } },\n { name: 'tablet', use: { ...devices['iPad Mini'] } }]")
+        with open(os.path.join(d, "odd.config.ts"), "w") as f:
+            f.write("projects: [{ use: { ...devices['iPhone 14'] }, name: 'narrow' }]")
+        for cmd, webkit in (("-c m.config.ts --project=mobile-chromium --project=narrow", False),
+                            ("-c m.config.ts --project narrow", False), ("-c m.config.ts --project=tablet", True),
+                            ("-c m.config.ts --project=narrow --project=mobile-webkit", True),
+                            ("-c m.config.ts --project=unknown", True), ("-c odd.config.ts --project=narrow", True)):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(rd_pool.classify(["bash", "-c", "npx playwright test " + cmd], cwd=d)["webkit"], webkit)
 
     def test_a_browser_job_is_mixed_only_when_it_names_webkit_and_another_engine(self):
         d = os.path.join(rdmods.TEST_HOME, "mixedjobs")
@@ -391,6 +429,16 @@ class PlanUnit(unittest.TestCase):
 
     def names(self, p):
         return [h.name for h in p.hosts]
+
+    def test_a_db_job_that_opens_a_browser_prefers_a_worker_that_has_one(self):
+        ms = [dict(worker("vm", 2.0), classes=["db"]), dict(worker("mac", 1.0), classes=["db", "browser"])]
+        job = dict(rd_pool.classify(["npm", "run", "test:db"]), opens_browser=True)
+        p, _ = self.plan(ms, {"vm": probe(), "mac": probe()}, job=job)
+        self.assertEqual(self.names(p), ["mac"])
+        p, _ = self.plan(ms, {"vm": probe()}, job=job)
+        self.assertEqual(self.names(p)[0], "vm")
+        p, _ = self.plan(ms, {"vm": probe(), "mac": probe()}, job=dict(job, opens_browser=False))
+        self.assertEqual(self.names(p)[0], "vm")
 
     def test_fastest_free_first_ties(self):
         p, _ = self.plan([worker("fast", 1.0), worker("slow", 0.5)],

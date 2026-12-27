@@ -71,6 +71,8 @@ browser (Playwright / Puppeteer, in the command or in the script it runs: only a
 list it takes one, and never after GO twice), normal (vitest / jest / test scripts), light (lint, check / verify scripts: may run on the laptop
 when every worker is busy for rr_local_after_s and the laptop has > 4 GB free; a big check never does).
 """
+import base64
+import binascii
 import json
 import math
 import os
@@ -81,6 +83,7 @@ import subprocess
 import sys
 import threading
 import time
+import zlib
 
 import rd_cache
 import rd_common
@@ -95,6 +98,7 @@ NEED_GB = {"heavy": 6, "build": 3, "normal": 2, "light": 1, "db": 2, "browser": 
 # a full tsc at once: dentall's server tsc alone peaks near 7 GB (2026-11-21: a guard tier placed as a 2 GB
 # db job swapped the 8.5 GB laptop to load 37 for 90 min). It needs this much, so 8 GB workers never get it.
 NEED_GB_DB_TYPECHECK = 8
+NEED_GB_TEST_TYPECHECK = 11    # _TEST_TYPECHECK_RE: 10.2-10.5 GB at its peak on five workers
 # loose on purpose (quotes, ; && | around the words): a missed match swaps a small worker for an hour
 _GUARD_RE = re.compile(r"run-guard-tier\.mjs")
 _TYPECHECK_ANY_RE = re.compile(r"""(^|[\s/;&|("'])(tsc|typecheck|type-check)($|[\s;&|)"':])""")
@@ -144,7 +148,7 @@ BENCH_REF_S = 4.0            # bench seconds that score speed 1.0 (rr_bench_ref_
 _NAME_END = r"""($|[\s;&|)>"'])"""     # what may follow a script name in a shell line
 _DB_RE = re.compile(r"(^|\s)(test:db(:[\w.-]+)*|release:rehearse:migrations|check:db-all)" + _NAME_END
                     + r"|(^|[\s/])test-with-db\.mjs" + _NAME_END)   # guard tiers: no DB (heavy, see classify)
-# dentall's server test type-check: 10.2-10.5 GB at its peak on five workers
+# dentall's server test type-check
 _TEST_TYPECHECK_RE = re.compile(r"(^|\s)check:server-test-typecheck" + _NAME_END
                                 + r"|(^|[\s/])check-server-test-typecheck\.mjs" + _NAME_END)
 _TYPECHECK_RE = re.compile(r"(^|[\s/(])tsc" + _NAME_END + r"|(^|\s)(typecheck|type-check)(:[\w:.-]*)?" + _NAME_END
@@ -185,7 +189,7 @@ def classify(argv, outputs=None, cwd=None, pg=None):
     pg: its rr_pg_lanes spec (rd_pnpm.pg_lane) - a db job that gets a run-local Postgres (job["pg"])."""
     s = " ".join(argv)
     db = bool(pg) or bool(_DB_RE.search(s)) or bool(_DOCKER_CALL_RE.search(s)) or needs_db(argv, cwd) \
-        or wrapper_needs_db(argv, cwd)
+        or wrapper_needs_db(argv, cwd) or any(_DOCKER_SPAWN_RE.search(t) for t in script_code(s, cwd))
     if db:
         cls = "db"
     elif outputs:
@@ -201,12 +205,15 @@ def classify(argv, outputs=None, cwd=None, pg=None):
     retry_ok = not db and (cls == "build" or bool(_TYPECHECK_RE.search(s) or _LINT_RE.search(s)
                                                    or _SUITE_RE.search(s)))
     need = NEED_GB[cls]
-    if _GUARD_RE.search(s) or _TEST_TYPECHECK_RE.search(s) or (db and _TYPECHECK_ANY_RE.search(s)):
+    if _TEST_TYPECHECK_RE.search(s):
+        need = NEED_GB_TEST_TYPECHECK
+    elif _GUARD_RE.search(s) or (db and _TYPECHECK_ANY_RE.search(s)):
         need = NEED_GB_DB_TYPECHECK      # a full server tsc peaks near 7 GB: 8 GB, never the 8-8.5 GB workers
     big = bool(_BIG_CHECK_RE.search(s)) or script_big_heap(s, cwd)
     if big:
         need = max(need, NEED_GB_BIG_CHECK)
-    if need < NEED_GB_DB_TYPECHECK and runs_browser(s, cwd):    # a bigger job would swap the browser worker
+    browser = runs_browser(s, cwd)
+    if need < NEED_GB_DB_TYPECHECK and browser:    # a bigger job would swap the browser worker
         rest = _E2E_TYPECHECK_RE.sub(" ", s)
         if not (big or _TYPECHECK_RE.search(rest) or _BIGHEAP_RE.search(rest)):
             need = NEED_GB["browser"]
@@ -216,6 +223,8 @@ def classify(argv, outputs=None, cwd=None, pg=None):
            "sig": run_sig(argv)}
     if cls == "browser":
         job["webkit"], job["webkit_mixed"] = webkit_use(s, cwd)
+    elif browser:
+        job["opens_browser"] = True
     if pg:
         job["pg"] = pg
     return job
@@ -249,30 +258,74 @@ def _code_in(dirs, names):
         yield "\n".join(line for line in text.splitlines() if not line.lstrip().startswith(("#", "//")))
 
 
+_BASE64_RE = re.compile(r"[A-Za-z0-9+/]{120,}={0,2}")
+_IMPORT_RE = re.compile(r"""(?:from|import|import\(|require\()\s*['"](\.\.?/[\w./-]+)['"]""")
+_DOCKER_SPAWN_RE = re.compile(r"""\w\(\s*['"]docker['"]\s*,""")
+SCRIPT_FILES_MAX = 40
+
+
+def packed_code(s):
+    """The text of each script a command carries as base64 (plain or gzip); a blob that is no text is left out."""
+    for blob in _BASE64_RE.findall(s):
+        try:
+            raw = base64.b64decode(blob[:len(blob) // 4 * 4])
+            if raw[:2] == b"\x1f\x8b":
+                raw = zlib.decompressobj(31).decompress(raw, 262144)
+            yield raw[:262144].decode()
+        except (binascii.Error, zlib.error, UnicodeDecodeError):
+            continue
+
+
+def script_code(s, cwd):
+    """The text of each script the command carries (packed_code) or names, and of the files those import by a
+    relative path, at most SCRIPT_FILES_MAX files."""
+    out = list(packed_code(s))
+    todo = [os.path.join(d, n) for d in _command_dirs(s, cwd) for n in _SCRIPT_FILE_RE.findall(s)] if cwd else []
+    seen = set()
+    while todo and len(seen) < SCRIPT_FILES_MAX:
+        path = os.path.normpath(todo.pop(0))
+        if path in seen or not os.path.isfile(path):
+            continue
+        seen.add(path)
+        for text in _code_in([""], [path]):
+            out.append(text)
+            todo += [os.path.join(os.path.dirname(path), n) for n in _IMPORT_RE.findall(text)]
+    return out
+
+
 def runs_browser(s, cwd):
-    """Does the command, a package.json script it runs, or a script file it names start a real browser?"""
+    """Does the command, a package.json script it runs, or a script it carries or names start a real browser?"""
     if _BROWSER_CMD_RE.search(s) or _BROWSER_CODE_RE.search(s):
         return True
-    if cwd is None:
-        return False
-    dirs = _command_dirs(s, cwd)
-    return any(_BROWSER_CMD_RE.search(b) for b in package_script_bodies(s, dirs)) or any(
-        _BROWSER_CMD_RE.search(t) or _BROWSER_CODE_RE.search(t) for t in _code_in(dirs, _SCRIPT_FILE_RE.findall(s)))
+    return (cwd is not None and any(_BROWSER_CMD_RE.search(b) for b in package_script_bodies(s, _command_dirs(s, cwd)))
+            ) or any(_BROWSER_CMD_RE.search(t) or _BROWSER_CODE_RE.search(t) for t in script_code(s, cwd))
+
+
+def project_block(name, configs):
+    """The text of Playwright project `name` in one of these config texts ("{ name: 'x', ..." up to the next
+    project), or None."""
+    for text in configs:
+        parts = re.split(r"\{\s*name:\s*['\"]([\w.-]+)['\"]", text)
+        if name in parts[1::2]:
+            return parts[parts.index(name, 1) + 1]
+    return None
 
 
 def webkit_use(s, cwd):
     """(may this browser job open WebKit, does it name another engine as well). Playwright --project names decide
-    when each names its engine; else the command, its package.json scripts, script files and Playwright configs
+    when each names its engine or its config shows it; else the command, its package.json scripts, script files and Playwright configs
     are searched."""
     dirs = _command_dirs(s, cwd) if cwd else []
-    texts = [s] + package_script_bodies(s, dirs) + list(_code_in(dirs, _SCRIPT_FILE_RE.findall(s)))
+    texts = [s] + package_script_bodies(s, dirs) + script_code(s, cwd)
     projects = [n for t in texts for n in _PW_PROJECT_RE.findall(t)]
-    if projects and all(_OTHER_ENGINE_RE.search(n) for n in projects):
-        return False, False
     configs = [n for t in texts for n in _PW_CONFIG_RE.findall(t)]
     if any(_PW_DEFAULT_CONFIG_RE.search(t) for t in texts):
         configs += ["playwright.config." + ext for ext in ("ts", "js", "mjs", "cjs", "mts", "cts")]
-    texts += _code_in(dirs, configs)
+    configs = list(_code_in(dirs, configs))
+    blocks = [n if _OTHER_ENGINE_RE.search(n) or _WEBKIT_RE.search(n) else project_block(n, configs) for n in projects]
+    if projects and not any(b is None or _WEBKIT_RE.search(b) for b in blocks):
+        return False, False
+    texts += configs
     webkit = any(_WEBKIT_RE.search(t) for t in texts)
     return webkit, webkit and any(_OTHER_ENGINE_RE.search(t) for t in projects or texts)
 
@@ -1586,6 +1639,18 @@ def isa_skips(hosts, cfg, bad=()):
     return [(h, why) for h, why in out.items() if h not in skip]
 
 
+def browser_skips(hosts, job, bad=()):
+    """-> [(h, why)]: for a job of another class that also opens a browser, the workers without one, while a
+    worker that has one could take it."""
+    if not job.get("opens_browser"):
+        return []
+    left = [h for h in hosts if h not in dict(bad)]
+    without = [h for h in left if "browser" not in (_f(h.entry, "classes") or ())]
+    if not any(h.state in ("free", "busy", "low-mem") for h in left if h not in without):
+        return []
+    return [(h, "it has no browser, which this job also opens") for h in without]
+
+
 def p_infra(host):
     """Share of this worker's recent fairly-started runs that failed for an infrastructure reason
     (lost mid-command, cap, OOM, deps install, runner error), with the PRIOR_P prior."""
@@ -2575,6 +2640,7 @@ def plan(cfg, job, slug="", deps=(), force=None, probe=None, rcache=None, fresh=
         if why:
             bad.append((h, why))
     bad += isa_skips(hosts, cfg, bad)
+    bad += browser_skips(hosts, job, bad)
     add_risk([h for h in hosts if h not in dict(bad)])
     hosts = [h for h in hosts if h not in dict(bad)]   # never a candidate: not ranked, not a wait host
     order = rank(hosts, cfg, pool)
