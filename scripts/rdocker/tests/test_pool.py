@@ -1723,6 +1723,7 @@ class PoolE2E(test_run.RunBase):
         self.assertEqual(self.target(), "w2")
         runs = self.read(os.path.join(self.whome["w1"], "rr", "log", "runs.log"))
         self.assertIn("outcome=moved", runs)
+        self.assertRegex(runs, r"(?m) guess=[\d.]+/[\d.]+$")        # the second estimate, from this plan's probe
         # one route.log line; push_s is the push alone, the wait on w1 is retry_s
         (ln,), = [self.route_lines()]
         st = dict(kv.split("=", 1) for kv in ln.split("\t")[1].split())

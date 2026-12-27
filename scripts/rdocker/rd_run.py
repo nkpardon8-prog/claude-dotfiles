@@ -3967,6 +3967,7 @@ def attempt(h, wt, argv, env_pairs, timing, t0, job, pool, outputs=(), deps=None
                                   spred_s=spred,
                                   lock_s=STAGES.get("lock_s", 0.0),
                                   **({"node_id": 1} if cache is not None else {}),
+                                  **({"guess": "%.1f/%.1f" % h.guess} if getattr(h, "guess", None) else {}),
                                   **({"placed": placed} if placed else {}))
     cap = job_cap_s(cfg, job["cls"], pred)
     if cap > timeout_s(cfg, job["cls"]):

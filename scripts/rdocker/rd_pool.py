@@ -72,6 +72,7 @@ list it takes one, and never after GO twice), normal (vitest / jest / test scrip
 when every worker is busy for rr_local_after_s and the laptop has > 4 GB free; a big check never does).
 """
 import json
+import math
 import os
 import re
 import shlex
@@ -647,6 +648,7 @@ class Host:
         self.ahead = 0                         # runs already waiting for a slot there (probe "waiting")
         self.free = None                       # score(): open slots of the job's kind not held or waited for
         self.slow = None                       # slow_why(): over its max_cost_s (a ranking penalty)
+        self.guess = None                     # history_guess: (seconds here, base seconds)
         self.pred_s = self.src = None          # Model.predict: evidence run seconds + where they came from
         self.risk_s, self.p_infra = 0.0, None  # add_risk
         self.overloaded = False                                                  # set by score()
@@ -1028,6 +1030,10 @@ $o{rcache} = rcache($R, $q->{rcache}) if ref $q->{rcache} eq "HASH";
 #   all   [n, median] of every completed command
 #   hold  [n, median] of every completed run's slot hold (prepare_s + cmd_s): a slot holder's typical hold
 #         (queue estimate; the prepare holds the slot too)
+#   hist  (q.cls) the history guess's evidence (rd_pool.history_guess), ln seconds of commands of the job's class that
+#         ended rc 0-2 after over 1 s, any repo: {cls: [n, mean] of the newest 200, tok / norm / exact: the newest
+#         values of the same tools / the same command but for numbers, hashes and paths / the same command,
+#         f: [n, median ln(cmd_s / base)] of the newest 300 rows that logged guess=<s>/<base>, any class}
 #   isa   [n, last epoch] of this repo's (q.slug) rc=132 runs (SIGILL) in the last q.isa_days days
 #   scold this repo's (q.slug) cold prepare seconds here (an install ran), newest last (<= 10)
 #   sover cold prepares that logged the setup estimate (spred_s, 2026-11-21): actual / estimate, newest
@@ -1057,11 +1063,16 @@ if (ref $q->{kinds} eq "ARRAY" && defined $q->{kind}) {
         my @l = do { local $/ = "\n"; <$lf> }; shift @l if $sz > $max;
         unshift @text, @l;
     }
+    my $js = $q->{sig} // "";
+    my $jcls = ($q->{cls} // "") =~ /^([a-z]+)$/ ? $1 : undef;
+    my $norm = sub { my $s = $_[0]; $s =~ s/[0-9a-f]{7,40}/#/g; $s =~ s{/tmp/\S+|/Users/\S+|/private/\S+}{P}g; $s =~ s/\d+/N/g; $s };
+    my $tok = sub { my %t; $t{$1} = 1 while $_[0] =~ /(tsc|vitest|playwright|test:db(?::\w+)?|lint|build|typecheck(?::\w+)?|npm ci|smoke|self-test|--shard|\S+\.test\.\w+)/g;
+        my @t = sort keys %t; join "\t", @t > 6 ? @t[0 .. 5] : @t };
+    my ($jnorm, $jtok, %hist, @hf) = defined $jcls ? ($norm->($js), $tok->($js)) : ();
     my (@rows, %by, %byh, @kc, @ka, @isa, @miss, @scold, @sover, @busy, @cq);
     my ($cmin, $ckey, $crows) = map { ($_ // "") =~ /^\d+(\.\d+)?$/ ? $_ : undef } @{ ref $q->{cont} eq "ARRAY" ? $q->{cont} : [] }[0 .. 2];
     undef $crows unless defined $cmin && defined $ckey;
     my $slug = $q->{slug} // "";
-    my $js = $q->{sig} // "";
     my $mx = ($q->{miss_x} // "") =~ /^\d+(\.\d+)?$/ ? $q->{miss_x} : 5;
     my $isa_lo = $now - 86400 * (($q->{isa_days} // "") =~ /^\d+$/ ? $q->{isa_days} : 7);
     my $med = sub { my @v = sort { $a <=> $b } @_; my $n = @v; $n ? ($n % 2 ? $v[$n >> 1] : ($v[$n / 2 - 1] + $v[$n / 2]) / 2) : undef };
@@ -1097,6 +1108,16 @@ if (ref $q->{kinds} eq "ARRAY" && defined $q->{kind}) {
             push @{ $by{"$repo\t$argv"} }, $cs + 0;
             push @{ $byh{"$repo\t$argv"} }, $cs + ($ps =~ /^\d+(\.\d+)?$/ ? $ps : 0);    # its slot hold
         }
+        if (defined $jcls && $out =~ /^rc=[012]$/ && $cs =~ /^\d+(\.\d+)?$/ && $cs > 1) {
+            my $y = log $cs;
+            push @hf, $y - log $1 if ($kv{guess} // "") =~ m{^[\d.]+/(\d+(?:\.\d+)?)$} && $1 > 0;
+            if (($kv{cls} // "") eq $jcls) {
+                push @{ $hist{cls} }, $y;
+                push @{ $hist{tok} }, $y if $tok->($argv) eq $jtok;
+                push @{ $hist{norm} }, $y if $norm->($argv) eq $jnorm;
+                push @{ $hist{exact} }, $y if $argv eq $js;
+            }
+        }
         if ($repo eq $slug && $argv eq $js && $out =~ /^(?:(?:timeout|lost) )?rc=\d+$/ && $cs =~ /^\d+(\.\d+)?$/
                 && ($kv{pred_s} // "") =~ /^\d+(\.\d+)?$/ && $kv{pred_s} > 0
                 && $cs > $mx * $kv{pred_s} && $cs - $kv{pred_s} >= 30) {
@@ -1117,6 +1138,16 @@ if (ref $q->{kinds} eq "ARRAY" && defined $q->{kind}) {
     }
     $ev{kind} = [scalar @kc, $med->(@kc)];
     $ev{kany} = [scalar @ka, $med->(@ka)];
+    if (defined $jcls) {
+        my $newest = sub { my ($n, @v) = @_; map { sprintf("%.3f", $_) + 0 } @v > $n ? @v[-$n .. -1] : @v };
+        my %h = map { ($_->[0] => [$newest->($_->[1], @{ $hist{$_->[0]} || [] })]) } ["tok", 9], ["norm", 5], ["exact", 5];
+        my @c = $newest->(200, @{ $hist{cls} || [] });
+        my $sum = 0; $sum += $_ for @c;
+        $h{cls} = [scalar @c, @c ? $sum / @c : undef];
+        @hf = $newest->(300, @hf);
+        $h{f} = [scalar @hf, $med->(@hf)];
+        $ev{hist} = \%h;
+    }
     $ev{miss} = [scalar @miss, (sort { $b <=> $a } @miss)[0]] if @miss;
     $ev{isa} = \@isa if @isa;
     $ev{scold} = [@scold > 10 ? @scold[-10 .. -1] : @scold] if @scold;
@@ -1725,6 +1756,34 @@ class Model:
         if refs:
             return max(MIN_RUN_S, dflt, _median(refs)), "kind-any"
         return dflt, "default"   # (config: no clamp)
+
+
+# levels of the history guess, widest first: how many runs the wider level counts for at each
+HIST_LEVELS = (("tok", 4.0), ("norm", 1.5), ("exact", 1.0))
+HIST_FACTOR_MIN = 20    # runs that logged their guess before a worker's own speed is read from them
+
+
+def history_guess(hosts, job, cfg=None):
+    """Sets host.guess = (seconds there, base seconds) or None: a second estimate of the command, logged in
+    runs.log (guess=<s>/<base>) beside pred_s and used for nothing yet. Partial pooling in ln seconds: the class
+    mean, then the same tools, the same command but for its numbers, the same command - each level's median over
+    the whole pool pulled toward the wider level (n runs weigh n / (n + k)). base is that; a worker's factor is
+    its own median actual / base, so every value is divided by its worker's factor first."""
+    hist = {h.name: ev(h).get("hist") or {} for h in hosts if h.probe is not None}
+
+    def pair(name, key):
+        v = hist[name].get(key)
+        n, x = v if isinstance(v, list) and len(v) == 2 else (0, None)
+        return (int(_num(n, 0)), _num(x)) if _num(x) is not None else (0, 0.0)
+    factor = {name: x if n >= HIST_FACTOR_MIN else 0.0 for name in hist for n, x in [pair(name, "f")]}
+    cls = [(n, x - factor[name]) for name in hist for n, x in [pair(name, "cls")] if n]
+    mu = sum(n * x for n, x in cls) / sum(n for n, _ in cls) if cls else math.log(default_cost(cfg or {}, job["cls"]))
+    for key, k in HIST_LEVELS:
+        xs = [_num(x) - factor[name] for name in hist for x in hist[name].get(key) or [] if _num(x) is not None]
+        if xs:
+            mu = (_median(xs) * len(xs) + k * mu) / (len(xs) + k)
+    for h in hosts:
+        h.guess = (math.exp(mu + factor[h.name]), math.exp(mu)) if h.name in factor else None
 
 
 def default_cost(cfg, cls):
@@ -2441,7 +2500,7 @@ def plan(cfg, job, slug="", deps=(), force=None, probe=None, rcache=None, fresh=
         return p
     home = home_of(hosts) if rcache else None
     req = {"slug": slug, "wt": list(mirrors), "deps": [list(d) for d in deps], "env": header_node_env(cfg),
-           "sig": job.get("sig") or "",
+           "sig": job.get("sig") or "", "cls": job["cls"],
            "kind": kind_of(job.get("sig") or ""), "fam": family_of(kind_of(job.get("sig") or "")),
            "kinds": [list(k) for k in KINDS],
            "days": int(_num(cfg.get("rr_history_days"), EV_DAYS)), "rows": int(_num(cfg.get("rr_history_rows"), EV_ROWS)),
@@ -2461,6 +2520,7 @@ def plan(cfg, job, slug="", deps=(), force=None, probe=None, rcache=None, fresh=
     probe_all(hosts, req_for, float(cfg.get("rr_probe_timeout_s", PROBE_TIMEOUT_S)), fresh=fresh)
     rc_answer = (home.probe or {}).get("rcache") if home is not None else None
     model = Model(hosts, job, cfg)
+    history_guess(hosts, job, cfg)
     bad = []
     for h in hosts:
         h.lane = int((lanes or {}).get(h.cfg.get("host"), 0))

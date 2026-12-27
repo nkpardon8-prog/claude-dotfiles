@@ -4,6 +4,7 @@ dynamic membership; plus rd_run's shard / hedge runners end to end against a two
 import fcntl
 import io
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -1248,6 +1249,41 @@ class ProbeExtras(unittest.TestCase):
     def evreq(self, **kw):
         return dict({"slots": 2, "slug": "a", "sig": "npx tsc --noEmit", "kind": "tsc",
                      "kinds": [list(k) for k in rd_pool.KINDS], "now": NOW}, **kw)
+
+    def test_history_guess(self):
+        """rd_pool.history_guess from two workers' own runs.log: each level's median is pulled toward the wider level,
+        a worker's median actual / base is its speed; a worker without enough logged guesses counts as speed 1."""
+        def line(cmd, argv, cls="normal", out="rc=0", guess="-"):
+            return ("2026-11-11T11:00:00+0000 repo=a wt=b sha=c outcome=%s prepare_s=1 cmd_s=%s argv=%s\trun=x owner=- "
+                    "cls=%s pred_s=1 guess=%s\n" % (out, cmd, argv, cls, guess))
+        sig = "npx vitest run src/f12.test.ts"
+        job = {"cls": "normal", "sig": sig}
+
+        def hist(log):
+            test_run.wfile(os.path.join(self.root, "log", "runs.log"), "".join(log))
+            return self.run_probe(self.evreq(sig=sig, cls="normal", kind="vitest"))
+        slow = hist([line(200, "node x.mjs", cls="light", guess="9/100")] * 20       # twice its base, any class
+                    + [line(80, "node y.mjs")] * 2
+                    + [line(80, "npx vitest run src/f7.test.ts"), line(80, sig, out="rc=2"),
+                       line(9999, sig, out="timeout rc=124"), line(9999, sig, cls="db"), line("0.4", sig)])
+        h = slow["ev"]["hist"]
+        self.assertEqual((h["f"], h["cls"][0]), ([20, 0.693], 4))
+        self.assertEqual([len(h[k]) for k in ("tok", "norm", "exact")], [1, 2, 1])   # f7.test.ts: another file
+        new = hist([line(40, "node y.mjs", guess="40/80")] * 4)
+        a, b, down = (rd_pool.Host(n, {}, {}) for n in ("a", "b", "down"))
+        a.probe, b.probe = slow, new
+        rd_pool.history_guess([a, b, down], job)
+        self.assertAlmostEqual(a.guess[1], 40, delta=0.1)            # 80 s at half speed is 40 s of work
+        self.assertAlmostEqual(a.guess[0], 80, delta=0.2)
+        self.assertEqual((b.guess[0], down.guess), (b.guess[1], None))
+        b.probe["ev"]["hist"]["exact"] = [math.log(160)]             # one run far off: pulled, not followed
+        rd_pool.history_guess([a, b], job)
+        self.assertTrue(40 < b.guess[1] < 80, b.guess)
+        for w in (a, b):
+            w.probe = {"ev": {}}
+        rd_pool.history_guess([a, b], job)
+        self.assertAlmostEqual(a.guess[0], rd_pool.default_cost({}, "normal"))
+        self.assertNotIn("hist", self.run_probe(self.evreq())["ev"])  # a client that sends no class
 
     def test_runs_log_evidence(self):
         """The worker parses its own runs.log: offsets honoured, truthful labels, windows, kinds."""

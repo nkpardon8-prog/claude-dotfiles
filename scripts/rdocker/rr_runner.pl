@@ -429,6 +429,7 @@ sub read_header {
     delete $h{pool_version} if defined $h{pool_version} && $h{pool_version} !~ /^\d{1,6}$/;
     delete $h{lock_s} if defined $h{lock_s} && $h{lock_s} !~ /^\d{1,7}(\.\d+)?$/;    # runs.log lock_s (C0)
     delete $h{spred_s} if defined $h{spred_s} && $h{spred_s} !~ /^\d{1,7}(\.\d+)?$/;  # runs.log spred_s
+    delete $h{guess} if defined $h{guess} && (ref $h{guess} || $h{guess} !~ m{^\d{1,7}(\.\d+)?/\d{1,7}(\.\d+)?\z});  # runs.log guess
     fail("bad placed", 65) if exists $h{placed} && (ref $h{placed} || ($h{placed} // '') !~ /^(forced|routed)\z/);
     check_policy($h{repo_policy}) if defined $h{repo_policy};
     fail("bad pg_lane", 65) if $h{pg_lane} && !defined $h{repo_policy};
@@ -3139,7 +3140,8 @@ sub finish {
 # no spare room (load / free memory), the spare growth gap, no heavy slot, need_gb not free, slots.cap /
 # conc_max; `-` when it never waited. Then "placed=forced|routed|-": header placed - forced = the
 # user pinned the worker (rrun --host / RRUN_HOST: rd-measure --worker-value leaves it out of its verdict),
-# routed = the pool chose it, `-` from a client that sends none.
+# routed = the pool chose it, `-` from a client that sends none. Then "guess=<s>/<base>|-": the client's second
+# estimate of the command here, and before this worker's speed factor (rd_pool.history_guess); nothing uses it yet.
 # Truthful labels (2026-11-11; every reader - rd_pool's PROBE, rd-doctor, rd-steward, the reporter -
 # accepts them): before GO, a client that left is `abandoned-setup` (it gave up or was killed during
 # the prepare or the slot wait), or `moved` when it said MOVE first (a deliberate re-plan elsewhere);
@@ -3188,12 +3190,13 @@ sub log_fields {
     (my $owner = $owner_id // '-') =~ tr/ \t/__/;
     my $setup = $setup_kind // (defined $t_ready ? 'warm' : '-');
     my $lock_s = defined $h{lock_s} ? sprintf('%.1f', $h{lock_s}) : '-';
-    sprintf "\trun=%s owner=%s cls=%s wait_s=%.1f exit_reason=%s setup=%s pred_s=%s client=%s pv=%s node=%s lock_s=%s slot_s=%.1f spred_s=%s cpu_s=%s away_s=%s peak_mb=%s wgate=%s placed=%s",
+    sprintf "\trun=%s owner=%s cls=%s wait_s=%.1f exit_reason=%s setup=%s pred_s=%s client=%s pv=%s node=%s lock_s=%s slot_s=%.1f spred_s=%s cpu_s=%s away_s=%s peak_mb=%s wgate=%s placed=%s guess=%s",
         $run_id // '-', $owner, defined $h{job_cls} ? logv('job_cls', qr/^[a-z]+\z/) : logv('cls', qr/^[a-z]+\z/),
         num_or($h{waited_s}, 0) + $slot_wait, exit_reason($rc), $setup, logv('pred_s', qr/^\d{1,7}(\.\d+)?\z/),
         logv('client', qr/^[0-9a-f]{7,40}\z/), logv('pool_version', qr/^\d{1,6}\z/), $node_major // '-',
         $lock_s, $slot_wait, logv('spred_s', qr/^\d{1,7}(\.\d+)?\z/), defined $cpu_s ? sprintf('%.1f', $cpu_s) : '-',
-        defined $away ? sprintf('%.1f', $away) : '-', $peak_mb // '-', $wgate // '-', logv('placed', qr/^(forced|routed)\z/);
+        defined $away ? sprintf('%.1f', $away) : '-', $peak_mb // '-', $wgate // '-', logv('placed', qr/^(forced|routed)\z/),
+        logv('guess', qr{^[\d.]+/[\d.]+\z});
 }
 
 # Version guarantee (layer 2): $ROOT/pool_version holds the highest pool_version any client that ran
