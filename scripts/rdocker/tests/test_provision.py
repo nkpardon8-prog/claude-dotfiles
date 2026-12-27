@@ -1054,6 +1054,14 @@ class Tune(unittest.TestCase):
         self.assertEqual([ln.split()[3] for ln in lines], ["mirror", "store", "store", "store"])
         self.assertEqual(lines[1].split()[5], "4" * 32)
 
+    def test_a_disk_below_half_its_minimum_gives_up_young_finished_mirrors_never_one_in_use(self):
+        # Every mirror is younger than the recent guard; only the finished ones older than a minute may go.
+        active, finished, just_used = self.mirror(0, 300), self.mirror(1, 300), self.mirror(2, 5)
+        self.who(0, self.sleeper(), self.WT[0])
+        store = self.dep(1, 300)
+        r = self.prune(base_gb=57)
+        self.assertEqual(self.exists(active, finished, just_used, store), (True, False, True, True), r.stdout)
+
     def test_disk_fine_leaves_young_entries_alone(self):
         ms = [self.mirror(i, 3600) for i in range(2)]
         self.prune(base_gb=0)

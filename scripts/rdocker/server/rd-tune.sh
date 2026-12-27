@@ -49,6 +49,7 @@ fi
 PRUNE_MIN_FREE_PCT=${PRUNE_MIN_FREE_PCT:-20} PRUNE_TARGET_FREE_PCT=${PRUNE_TARGET_FREE_PCT:-25}
 PRUNE_MIN_FREE_GB=${PRUNE_MIN_FREE_GB:-25} PRUNE_TARGET_FREE_GB=${PRUNE_TARGET_FREE_GB:-30}
 PRUNE_RECENT_S=${PRUNE_RECENT_S:-1800}
+PRUNE_URGENT_RECENT_S=60   # the guard for mirrors once the disk is below half its minimum
 # image repositories (any tag; space-separated) the docker prune never removes: see pin_keep_images
 KEEP_IMAGE_REPOS=${KEEP_IMAGE_REPOS:-postgres}
 # shellcheck disable=SC1090
@@ -157,7 +158,8 @@ tmo() {   # $1 = seconds, then the command; over that its process group gets TER
 #  * disk-pressure rule (every tick; just one df unless low): below PRUNE_MIN_FREE_PCT % or
 #    PRUNE_MIN_FREE_GB free on the ~/rr filesystem, least-recently-used mirrors go first, then store
 #    entries, one at a time, until PRUNE_TARGET_FREE_PCT % and PRUNE_TARGET_FREE_GB are free or nothing
-#    more is eligible. The runner's ready copies and junk (~/rr/deps/.ready-*, .junk-*: rr_runner.pl tend_store) go
+#    more is eligible. Still below HALF the minimum then: mirrors unused for PRUNE_URGENT_RECENT_S, until
+#    the minimum is reached (ten 3 GB mirrors in ten minutes filled a 42 GB volume, each inside the recent guard). The runner's ready copies and junk (~/rr/deps/.ready-*, .junk-*: rr_runner.pl tend_store) go
 #    before all of them, and after 1 h in any case.
 # Never evicted: a mirror a run uses, and anything used in the last PRUNE_RECENT_S (a run may be preparing
 # it). "Uses": the runner flocks slots/<i> for the run's whole life, BEFORE it touches its mirror or the
@@ -264,6 +266,13 @@ disk_low() {   # $1 = a path (~/rr, or the image file): true below the minimum f
   # shellcheck disable=SC2086
   set -- $f
   [ "$1" -lt "$PRUNE_MIN_FREE_PCT" ] || [ "$2" -lt "$PRUNE_MIN_FREE_GB" ]
+}
+
+disk_very_low() {   # $1 = rr: true below half of either minimum; unknown = no
+  local f; f=$(disk_free "$1"); [ -n "$f" ] || return 1
+  # shellcheck disable=SC2086
+  set -- $f
+  [ $(( $1 * 2 )) -lt "$PRUNE_MIN_FREE_PCT" ] || [ $(( $2 * 2 )) -lt "$PRUNE_MIN_FREE_GB" ]
 }
 
 disk_ok() {    # $1 = rr: true once the target free (% and GB) is reached; unknown = done
@@ -489,6 +498,9 @@ prune() {
     for kind in w w2 deps; do
       while ! disk_ok "$rr" && evict "$rr" "$kind" 0 1 "disk low: $(disk_free "$rr" | awk '{ print $1 "% / " $2 " GB free" }')"; do :; done
     done
+    if disk_very_low "$rr"; then for kind in w w2; do   # finished mirrors, however recent
+      while disk_low "$rr" && PRUNE_RECENT_S=$PRUNE_URGENT_RECENT_S evict "$rr" "$kind" 0 1 "disk still low: $(disk_free "$rr" | awk '{ print $1 "% / " $2 " GB free" }')"; do :; done
+    done; fi
   fi
   if [ "$low" = 1 ] && is_mac; then idle_run pressure; fi
   trim_rr "$rr"
