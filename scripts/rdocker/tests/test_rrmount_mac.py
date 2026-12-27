@@ -36,6 +36,9 @@ class RrMountJob(unittest.TestCase):
     def test_volume_already_at_rr_is_left_alone(self):
         self.assertEqual(self.run_job(f"/dev/disk3s7 on {self.rr} (apfs, local, journaled)"), [])
 
+    def test_a_volume_in_use_behind_the_noindex_link_is_never_unmounted(self):
+        self.assertEqual(self.run_job(f"/dev/disk3s7 on {self.rr}.noindex (apfs, local, journaled)"), [])
+
     def test_job_retries_after_boot(self):
         pl = rrmount_plist(self.rr)
         self.assertTrue(pl["RunAtLoad"]); self.assertEqual(pl["StartInterval"], 60)

@@ -64,7 +64,7 @@ cat > "$MP" <<PLIST
 <plist version="1.0"><dict>
   <key>Label</key><string>com.rdocker.rrmount</string>
   <key>ProgramArguments</key><array><string>/bin/sh</string><string>-c</string>
-    <string>mount | grep -q " on $RR (apfs" || { /usr/sbin/diskutil unmount rdocker-rr >/dev/null 2>&amp;1; /usr/sbin/diskutil mount -mountPoint $RR rdocker-rr; }</string></array>
+    <string>mount | grep -qE " on $RR(\.noindex)? [(]apfs" || { /usr/sbin/diskutil unmount rdocker-rr >/dev/null 2>&amp;1; /usr/sbin/diskutil mount -mountPoint $RR rdocker-rr; }</string></array>
   <key>RunAtLoad</key><true/>
   <key>StartInterval</key><integer>60</integer>
 </dict></plist>
