@@ -1938,6 +1938,17 @@ class Eligibility(PlanUnit):
                 if not takes:
                     self.assertIn("not loaded there", p.ineligible[0][1])
 
+    def test_a_ready_only_worker_refuses_a_job_it_would_be_slow_at_even_when_it_is_the_only_free_one(self):
+        """12-26: a whole client suite, expected 334 s there, was killed after 30 min on mini-b (limit 120 s)."""
+        for limit, takes in ((1, False), (100000, True)):
+            with self.subTest(limit=limit):
+                p, _ = self.plan([dict(worker("mini", 0.42), max_cost_s=limit), worker("hp", 1.5)],
+                                 {"mini": dict(probe(warm_deps=1), setup_lanes=["ready"]), "hp": self.long_queue()},
+                                 top={"ready_hosts": ["mini"]})
+                self.assertEqual("mini" in self.names(p), takes)
+                if not takes:
+                    self.assertIn("max_cost_s", p.ineligible[0][1])
+
     def test_no_eligible_worker_at_all_says_why(self):
         tsc = rd_pool.classify(["npx", "tsc", "--noEmit"])
         ms = [dict(worker("a", 1.0), classes=["light"]), dict(worker("b", 0.5), classes=["db", "normal"])]

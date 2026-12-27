@@ -46,7 +46,7 @@ its install + run still finishes first. A cold estimate that proved wrong cannot
 setup_s lifts a cold worker's estimate by its measured overrun (actual prepare / the logged spred_s)
 and never prices it below this repo's slowest recent cold prepare there.
 Nothing eligible at all: plan.hosts is empty and plan.ineligible says why (rd_run: exit 77, config).
-`max_cost_s` is soft (2026-11-13; before, a hard exclusion that left the minis idle while jobs queued):
+`max_cost_s` is firm on a `ready_hosts` (slow-disk) worker, where every run killed at 30 min had been expected over it, and soft elsewhere:
 a worker whose predicted command is over it is "slow" (slow_why) and goes first only when its
 pessimistic finish beats the best other worker's by SLOW_GAIN_RATIO (25 %) of it + SLOW_GAIN_S (15 s).
 Order (rank()): every worker that can take the job now, free or queued, by eta (the predicted finish);
@@ -1760,7 +1760,7 @@ def eligibility(host, job, cost_s=None, probed=False):
       cold_ok     false = never a job whose packages it lacks (probe warm_deps = 0): a manual
                   warm-only override. Missing / true = a cold worker competes on its eta, which
                   carries the cold setup (setup_s; 2026-11-21: no measured cold budget any more)
-    max_cost_s is not a rule here but a ranking penalty (slow_why). cold needs a probe (probed=True); an
+    max_cost_s is a rule only on a ready_only (slow-disk) worker, elsewhere a ranking penalty (slow_why). cold needs a probe (probed=True); an
     unprobed plan (one worker, --host) checks the class and fleet.json heavy_slots only.
     SIGILL skips are judged across the pool, not per worker: plan() adds isa_skips.
     A worker that did not answer the probe is judged on its class and cost (cold unknown)."""
@@ -1798,6 +1798,8 @@ def eligibility(host, job, cost_s=None, probed=False):
         return "its packages for this lockfile are not prepared yet (cold_ok: false)"
     if host.probe is not None and _f(host.entry, "ready_only") and setup_state(host) not in ("ready", "spare"):
         return "its packages are not loaded there (a copy takes minutes on its disk)"
+    if _f(host.entry, "ready_only") and slow_why(host, cost_s):
+        return slow_why(host, cost_s)
     return None
 
 

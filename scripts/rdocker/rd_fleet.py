@@ -51,7 +51,8 @@ JOB_CLASSES = ("light", "normal", "heavy", "db", "build", "browser")    # rd_poo
 # "db_hosts" (top level) names machines that take db jobs besides their "classes": a waiting rrun also brings the
 # runner it started with, and one from before the key cannot find the Docker of a Mac without Homebrew.
 # "ready_hosts" (top level) names slow-disk machines that take a job only when its packages are loaded there: in the
-# project's own copy, or as a spare copy (rr_runner.pl tend_store keeps many more of them on these).
+# project's own copy, or as a spare copy (rr_runner.pl tend_store keeps many more of them on these), and only
+# when it is expected to finish there within max_cost_s.
 REQUIRED = ("name", "roles", "enabled")
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,30}$")
 USER_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")

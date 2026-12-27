@@ -765,7 +765,7 @@ and runs a scenario that emits each one):
 | 73   | infra       | every worker stayed busy past `rr_wait_min` (it queued on the best one all that time); never ran |
 | 75   | infra       | never ran: no worker reachable and the job may not run on this machine (`RRUN_STRICT=1`, a heavy / DB job), lost before the start |
 | 76   | infra       | may have run: the link (every reconnect) or the worker's record of the result was lost after the start, the runner ended after the start without the command's exit status, the worker restarted or its doctor stopped the command (never its 129 / 143 as a `fail`), a build's outputs could not be copied back, or the command's output could not be written on this Mac (`local output write failed`: a full disk under `rrun ... > log`, a closed pipe; the relay keeps draining and the job ends on the worker as it would have; never re-run and never run on this Mac instead - free space and rerun; 75 when it had not started) |
-| 77   | needs-human | no worker may take this job (fleet.json `classes` / `heavy_slots` 0 / `cold_ok`, or this repo crashed with SIGILL on every candidate; `max_cost_s` never causes it) |
+| 77   | needs-human | no worker may take this job (fleet.json `classes` / `heavy_slots` 0 / `cold_ok`, or this repo crashed with SIGILL on every candidate; `max_cost_s` causes it only on a slow-disk machine) |
 | 124  | infra       | hit its wall-clock cap (`RRUN_TIMEOUT`) and was killed |
 | 132  | infra       | SIGILL on a worker: its CPU lacks an instruction this repo's code uses (a native package built for a newer x86 level, e.g. x86-64-v3 code on the AVX-only minis). A job safe to repeat (tests, typecheck, lint, build, a DB job's throwaway DB) has already re-run once on a worker whose CPU is not known to be as old; this code means no such rerun was possible. That CPU tier is skipped for this repo for `rr_isa_days` (7) while the pool has a newer one - see the scheduler's eligibility. A SIGILL on the rerun too is `fail` (exit 132, `crashed with SIGILL on every CPU tier tried`): a trap or an explicit exit 132 in the code |
 | 65   | needs-human | the worker refused the request (bad input or an unsafe path, e.g. a symlinked mirror) |
@@ -877,7 +877,7 @@ fleet.json) is used once it answers.
   A worker that cannot take the job now (short of memory, no slot of its kind, paused, share off) never
   counts as that other worker: then the down optional one stays in the order.
 
-- **Slow-disk machines take only loaded jobs.** fleet.json `ready_hosts` (mini-a, mini-b: 5400 rpm disks, where copying
+- **Slow-disk machines take only loaded, short jobs** (expected to finish there within `max_cost_s`)**.** fleet.json `ready_hosts` (mini-a, mini-b: 5400 rpm disks, where copying
   a project's packages takes minutes): a job goes there only when its packages are in the project's own copy there or a
   ready copy of every package set it needs is waiting. They keep up to 40 ready copies, of every package set used
   there in the last two days (other machines: 6, one hour). runs.log says `setup=spare` for a job that took ready copies.
@@ -1043,8 +1043,8 @@ fleet.json) is used once it answers.
     median c it has max(c - a, `rr_queue_age_k` x a) left, so the age floor takes over from a = c / 2.
   - **risk**: p_infra (infra outcomes / fairly started runs, a 3 % prior over 30 runs) x (setup + half
     the run lost + a rerun on the best other worker). An unreliable worker loses only when that costs.
-  - **slow workers (`max_cost_s`, soft):** a worker whose prediction for the job is over its
-    `max_cost_s` (the minis, 120 s) is still a candidate, but ranks on its pessimistic run (p90 of its
+  - **slow workers (`max_cost_s`, soft; firm on `ready_hosts`):** a worker whose prediction for the job is over its
+    `max_cost_s` is still a candidate, but ranks on its pessimistic run (p90 of its
     own runs) and goes first only when that finish beats the best other worker's by `rr_slow_gain_ratio`
     (25 %) of it + `rr_slow_gain_s` (15 s); otherwise it is tried after the others. Owner: "if they're
     just waiting it wouldn't hurt to use the Mac Mini ... I don't want to be constraining this in a way
