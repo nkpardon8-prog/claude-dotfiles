@@ -399,6 +399,17 @@ class Eta(unittest.TestCase):
                                          "(next in line); 1 of 1 slots busy; waits here up to 12 min, moving "
                                          "if another worker becomes clearly faster\n")
 
+    def test_a_short_job_queued_beside_another_of_its_worktree_is_told_to_combine_next_time(self):
+        def said(short, lane):
+            sess = rd_run.Session({"rr_wait_min": 30}, [], "0" * 32, rd_run.Timing(False))
+            sess.host_name, sess.short_job = "hp", short
+            err = io.StringIO()
+            with mock.patch.object(sys, "stderr", err), mock.patch.object(rd_run, "wt_lane", return_value=lane):
+                sess.on_status("WAIT holder=? age=0 busy=4 slots=4 ahead=2")
+                sess.on_status("WAIT holder=? age=60 busy=4 slots=4 ahead=1")
+            return err.getvalue().count("one rrun command")
+        self.assertEqual((said(True, 1), said(True, 0), said(False, 1)), (1, 0, 0))
+
     def test_an_overloaded_worker_is_held_off_not_piled_on(self):
         """2026-11-10: the WSL laptop (8 threads, 4 slots) reached load1 19 while still taking jobs.
         load1 / ncpu >= 1.5 => busy (after every free worker), its run estimate x load/ncpu (with or

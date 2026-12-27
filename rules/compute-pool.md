@@ -14,9 +14,11 @@ safe-push gets the next freed slot); never fake a priority. Push gates stay off 
 leave mid-run (Ethan's Air, Nick's MacBook) and off overloaded ones.
 
 ## Do not waste it
-- Many small checks on one checkout: combine related ones into one rrun command (one test run over
-  several files, `tsc && vitest ...`) when they would finish about as soon; each run pays its own push and
-  setup. Never hold work back to batch it.
+- Before you send a job, look at what else you are about to run on the same code. Put small, related checks (each
+  under about 2 minutes) into ONE rrun command (one test run over several files, `lint; tsc; vitest a b`, each with its
+  own result line): one wait and one setup instead of several. Keep a long test run or full suite in its own
+  command, and let it run to the end: its failures are why we run it. Never hold work back to batch it. rrun prints a
+  tip when a short job of yours queues beside another one.
 - After a suite fails, rerun only the failing files until they pass, then the full suite once (failing
   runs over 10 min were a third of all pool time on 2026-12-13).
 - Run a command once and wait for its result. Never launch the same run twice or abandon a run mid-setup to

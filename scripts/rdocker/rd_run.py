@@ -138,6 +138,7 @@ EXIT_MAY_HAVE_RUN = 76         # infra: it started, then its result was lost (li
 EXIT_CONFIG = 77               # needs-human: no worker may take it (fleet.json)
 EXIT_BUSY = 73                 # infra: every worker stayed busy (never ran)
 PUSH_TIMEOUT_S = 300            # rr_push_timeout_s: a git push that hangs longer = that worker is out
+SHORT_JOB_S = 120              # a job this short gets the "combine small checks" tip (Session.wait_note)
 EXIT_WT_BUSY = 72              # this worktree stayed busy (lanes / its gate) past our wait
 EXIT_TIMEOUT = 124             # like timeout(1): the command ran past its wall-clock cap and was killed
 EXIT_SIGILL = rd_pool.ISA_RC   # 132: SIGILL on a worker - its CPU cannot run this repo's code (rd_pool "isa")
@@ -1425,6 +1426,7 @@ class Session:
     host_name = None     # the worker's name, for messages
     tag = ""             # shards: "[shard i/n host] "
     wait_eta_s = None    # the scheduler's expected slot wait on this worker (s) when it was planned
+    short_job = False    # its command is expected to take under SHORT_JOB_S
     qpred_s = None       # the placement's predicted slot wait (rd_pool queue_s): route.log qpred_s at SLOT
     timeout_s = 0.0      # the command's wall-clock cap (the runner enforces it; we back it up)
     silent_s = 0.0       # "no output for N min" after this many s of silence (0 = off)
@@ -1464,6 +1466,9 @@ class Session:
                                                  ", moving if another worker becomes clearly faster"
                                                  if self.may_move else ""))
         note("%s%s; %s" % (self.tag, head, "; ".join(parts)))
+        if self.short_job and wt_lane() > 0:
+            note("tip: another rrun of this worktree is active too. Next time put small related checks into one rrun "
+                 "command (a && b): one wait, one setup. Keep long test runs separate. This job goes on as it is")
 
     def request_move(self, host):
         """Mover: leave this slot wait for `host` ((Host, plan, note)) -> True when it will (no slot / READY /
@@ -3973,6 +3978,7 @@ def attempt(h, wt, argv, env_pairs, timing, t0, job, pool, outputs=(), deps=None
     sess.run_id = run_id
     sess.tag = lane.tag if lane is not None else ""
     sess.may_move = bool(getattr(lane, "may_move", False))
+    sess.short_job = lane is None and isinstance(h.run_s, (int, float)) and h.run_s < SHORT_JOB_S
     sess.ticket = getattr(h, "move_ticket", None)
     if h.queue_s is not None and h.state == "busy":
         sess.wait_eta_s = h.queue_s      # the scheduler's estimate of this worker's slot wait
