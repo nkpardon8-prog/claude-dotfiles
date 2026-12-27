@@ -315,6 +315,7 @@
   "browser_also_hosts": ["nickmbp"],
   "db_hosts": ["minim4"],
   "ready_hosts": ["mini-a", "mini-b"],
+  "short_first_hosts": ["hp", "trialvm"],
   "push_hosts": [
     "trialvm"
   ]

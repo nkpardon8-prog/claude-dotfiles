@@ -1427,6 +1427,7 @@ class Session:
     tag = ""             # shards: "[shard i/n host] "
     wait_eta_s = None    # the scheduler's expected slot wait on this worker (s) when it was planned
     short_job = False    # its command is expected to take under SHORT_JOB_S
+    full_suite = False   # it runs every test of a project, not named files, and is no push gate's
     qpred_s = None       # the placement's predicted slot wait (rd_pool queue_s): route.log qpred_s at SLOT
     timeout_s = 0.0      # the command's wall-clock cap (the runner enforces it; we back it up)
     silent_s = 0.0       # "no output for N min" after this many s of silence (0 = off)
@@ -1469,6 +1470,9 @@ class Session:
         if self.short_job and wt_lane() > 0:
             note("tip: another rrun of this worktree is active too. Next time put small related checks into one rrun "
                  "command (a && b): one wait, one setup. Keep long test runs separate. This job goes on as it is")
+        if self.full_suite:
+            note("tip: this is a full test suite. While you build, the tests of what you changed and of what depends on "
+                 "it answer sooner; the full suite belongs on the finished work. This job goes on as it is")
 
     def request_move(self, host):
         """Mover: leave this slot wait for `host` ((Host, plan, note)) -> True when it will (no slot / READY /
@@ -3902,6 +3906,8 @@ def runner_frames(h, wt, argv, env, deps, tar, envs, deleted, job, pool, outputs
             header["filler"] = 1
         if rd_pool._f(h.entry, "ready_only"):
             header["spares"] = rd_pool.SPARES_KEPT
+        if rd_pool._f(h.entry, "short_first"):
+            header["short_first"] = 1
     if job.get("priority"):          # a dev push: the next freed slot is this job's (rr_runner.pl push_yield)
         header["priority"] = 1
     queued_s = round(float(cfg.get("rr_queued_s") or 0), 1)   # host_loop: since this run first asked the pool
@@ -3980,6 +3986,7 @@ def attempt(h, wt, argv, env_pairs, timing, t0, job, pool, outputs=(), deps=None
     sess.tag = lane.tag if lane is not None else ""
     sess.may_move = bool(getattr(lane, "may_move", False))
     sess.short_job = lane is None and isinstance(h.run_s, (int, float)) and h.run_s < SHORT_JOB_S
+    sess.full_suite = lane is None and not job.get("priority") and rd_pool.full_suite(job.get("sig") or "")
     sess.ticket = getattr(h, "move_ticket", None)
     if h.queue_s is not None and h.state == "busy":
         sess.wait_eta_s = h.queue_s      # the scheduler's estimate of this worker's slot wait

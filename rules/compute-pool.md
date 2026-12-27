@@ -19,6 +19,8 @@ leave mid-run (Ethan's Air, Nick's MacBook) and off overloaded ones.
   own result line): one wait and one setup instead of several. Keep a long test run or full suite in its own
   command, and let it run to the end: its failures are why we run it. Never hold work back to batch it. rrun prints a
   tip when a short job of yours queues beside another one.
+- While you build, run the tests of what you changed and of what depends on it; the full suite belongs on the finished
+  work (once for several branches when your push lane joins them first). Nothing blocks a full run.
 - After a suite fails, rerun only the failing files until they pass, then the full suite once (failing
   runs over 10 min were a third of all pool time on 2026-12-13).
 - Run a command once and wait for its result. Never launch the same run twice or abandon a run mid-setup to

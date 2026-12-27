@@ -886,6 +886,36 @@ class RunnerTest(unittest.TestCase):
         os.unlink(os.path.join(self.d, "order"))
         self.assertEqual(self.browser_line(4, (1, 2)), ["normal", "browser"])
 
+    def line_order(self, short_first, jobs):
+        """Runs started one after the other as (name, guess, seconds already waited) -> the names in the order they ran."""
+        order = os.path.join(self.d, "order")
+        held, = self.holding("0")
+        runs = []
+        for i, (who, guess, waited) in enumerate(jobs):
+            runs.append(self.background(["sh", "-c", "echo %s >> %s; sleep 0.5" % (who, order)], wait_every=0.1, cls="normal",
+                                        queued_s=waited, **dict({"guess": guess} if guess else {},
+                                                                **({"short_first": 1} if short_first else {}))))
+            self.wait_until(lambda: len(self.waiters()) == i + 1)
+        time.sleep(0.5)
+        held.close()
+        for t, _ in runs:
+            t.join(60)
+        self.assertEqual([o[0].rc for _, o in runs], [0] * len(jobs), [o[0].err for _, o in runs])
+        with open(order) as f:
+            got = f.read().split()
+        os.unlink(order)
+        return got
+
+    def test_the_line_is_oldest_first_unless_the_machine_puts_short_jobs_first(self):
+        jobs = [("long", "900.0/900.0", 60), ("unknown", None, 0), ("short", "10.0/10.0", 0)]
+        self.assertEqual(self.line_order(False, jobs), ["long", "unknown", "short"])
+        self.assertEqual(self.line_order(True, jobs), ["short", "unknown", "long"])
+
+    def test_waiting_brings_a_long_job_before_newer_short_ones(self):
+        self.assertEqual(self.line_order(True, [("short", "10.0/10.0", 0), ("long", "900.0/900.0", 3600)]), ["long", "short"])
+        # a job of many hours stands as one of 30 min: about 1.7 h of waiting beats any short one
+        self.assertEqual(self.line_order(True, [("short", "10.0/10.0", 0), ("huge", "30000.0/9.0", 6100)]), ["huge", "short"])
+
     def test_a_new_run_leaves_a_free_slot_to_a_waiter_only_for_a_moment(self):
         os.makedirs(os.path.join(self.root, "wait"))
         wfile(os.path.join(self.root, "wait", str(os.getpid())), "%.3f\n" % (time.time() - 60))   # never takes it

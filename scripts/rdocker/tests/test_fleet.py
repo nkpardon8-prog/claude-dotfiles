@@ -506,6 +506,12 @@ class WaitingClients(unittest.TestCase):
         self.assertEqual(classes["laptop"], ["browser", "light", "normal"])
         self.assertNotIn("browser", classes["minim4"])
 
+    def test_short_first_is_a_flag_of_the_named_machines(self):
+        path = os.path.join(os.path.dirname(rd_fleet.__file__), "fleet.json")
+        doc = rd_fleet.load_doc(path)
+        self.assertEqual([m["name"] for m in doc["machines"] if m.get("short_first")],
+                         [m["name"] for m in doc["machines"] if m["name"] in doc["short_first_hosts"]])
+
     def test_the_second_browser_machine_keeps_its_other_work(self):
         path = os.path.join(os.path.dirname(rd_fleet.__file__), "fleet.json")
         mac = {m["name"]: m for m in rd_fleet.load_doc(path)["machines"]}["nickmbp"]

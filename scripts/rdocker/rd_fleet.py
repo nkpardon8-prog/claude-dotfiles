@@ -53,6 +53,8 @@ JOB_CLASSES = ("light", "normal", "heavy", "db", "build", "browser")    # rd_poo
 # "ready_hosts" (top level) names slow-disk machines that take a job only when its packages are loaded there: in the
 # project's own copy, or as a spare copy (rr_runner.pl tend_store keeps many more of them on these), and only
 # when it is expected to finish there within max_cost_s.
+# "short_first_hosts" (top level): on these a short job goes before a long one in the line, and waiting still counts
+# (rr_runner.pl wait_key); elsewhere the oldest goes first. On trial: compare the runs.log slot_s of both groups.
 REQUIRED = ("name", "roles", "enabled")
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,30}$")
 USER_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
@@ -178,6 +180,8 @@ def load_doc(path=None):
             m["classes"] = m["classes"] + ["db"]
         if m["name"] in doc.get("browser_also_hosts", ()):
             m["classes"], m["no_webkit"] = m["classes"] + ["browser"], True
+        if m["name"] in doc.get("short_first_hosts", ()):
+            m["short_first"] = True
         if m["name"] in doc.get("ready_hosts", ()):
             m["ready_only"] = True
             m["classes"] = list(dict.fromkeys(m.get("classes", []) + ["light", "normal"]))

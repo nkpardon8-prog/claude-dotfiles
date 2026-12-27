@@ -738,6 +738,9 @@ that one worker, even while others sit idle.
   Nick's MacBook Pro (`browser_also_hosts`: Chromium and Firefox). Do not pin a worker or set `RRUN_NOT` for them.
 - On both, a waiting browser job takes the next free slot before other jobs, while browser jobs hold less than half of
   that machine's slots (`rr_runner.pl` `browser_first`). With none waiting, nothing changes; running jobs never stop.
+- Line order: the oldest job first, except on fleet.json `short_first_hosts` (on trial since 2026-12-26): there a job's
+  expected seconds less 0.3 s per second waited, lowest first, a long job counting as 30 min at most (`rr_runner.pl`
+  `wait_key`). The expected seconds are runs.log `guess=<s>/<base>` (`rd_pool.history_guess`), logged beside `pred_s`.
 - The MacBook works as a full worker. While an agent has a `laptop-browser` open there it runs one heavy job less
   (`heavy_beside_browsers`); the place comes back when the browser closes (`stop`, or 20 idle minutes).
 - WebKit runs only on the laptop. On the MacBook it hangs at launch (measured 2026-12-26: Chromium and Firefox opened a page in

@@ -735,7 +735,7 @@ def share_spec_pl():
 def browsers_open_pl():
     """rr_runner.pl's browsers_open to heavy_beside_browsers: the probe judges browser work as the runner does."""
     return _runner_pl(r"^sub browsers_open \{.*?^sub heavy_beside_browsers \{.*?^\}\n") \
-        or "sub browsers_open { 0 }\nsub browser_first { 0 }\nsub browser_waits { 0 }\nsub heavy_beside_browsers { $_[0] }\n"
+        or "sub browsers_open { 0 }\nsub browser_first { 0 }\nsub browser_waits { 0 }\nsub wait_key { undef }\nsub heavy_beside_browsers { $_[0] }\n"
 
 
 def mac_load_pl():
@@ -873,10 +873,12 @@ for my $f (glob("$R/slots/*.own")) {
 }
 $o{jobs} = \@jobs;
 # runs waiting for a slot here (the runner's wait/<pid>, a live pid only): the queue a new job joins
-my ($nw, $nb) = (0, 0);
+my ($nw, $nb, @wk) = (0, 0);
 if (!-l "$R/wait" && opendir(my $wd, "$R/wait")) {
-    for (readdir $wd) { next unless /^(\d+)$/ && (kill(0, $1) || $!{EPERM}); $nw++; $nb += browser_waits("$R/wait/$_") }
+    for (readdir $wd) { next unless /^(\d+)$/ && (kill(0, $1) || $!{EPERM}); $nw++; $nb += browser_waits("$R/wait/$_");
+        my $k = wait_key("$R/wait/$_", 1); push @wk, $k - 0.3 * time if defined $k }
 }
+$o{wait_scores} = \@wk;    # expected seconds - 0.3 x waited: a new job there starts at its own expected seconds
 $o{waiting} = $nw;
 $o{browser_ahead} = browser_first($R, ($q->{slots} // 1) =~ /^(\d+)$/ ? $1 : 1, \&busy) ? $nb : $nw;    # those a new browser job waits for
 $o{browsers_open} = browsers_open(test_env('RR_BROWSER_RUN'));
@@ -1454,6 +1456,14 @@ KINDS = (
 )
 _KIND_RES = [(k[0], re.compile(k[1])) for k in KINDS]
 _FAMILY = {k[0]: (k[2] if len(k) > 2 else k[0]) for k in KINDS}
+
+
+
+def full_suite(sig):
+    """Does this command run a project's whole test suite (no named files, no --shard)?"""
+    return kind_of(sig) in ("test-db", "vitest-suite", "npm-test") and "--shard" not in sig
+
+
 EV_DAYS, EV_ROWS = 14, 300   # recency window: last EV_DAYS days; rates over the last EV_ROWS runs of it
 OWN_MIN = 3                  # completed runs before a worker's own median counts
 RATIO_MIN = 3                # paired commands before a worker's per-kind ratio counts
@@ -1760,12 +1770,13 @@ class Model:
 
 # levels of the history guess, widest first: how many runs the wider level counts for at each
 HIST_LEVELS = (("tok", 4.0), ("norm", 1.5), ("exact", 1.0))
+WAIT_LONG_S = 1800      # rr_runner.pl WAIT_LONG_S: a longer job stands in the line as this one
 HIST_FACTOR_MIN = 20    # runs that logged their guess before a worker's own speed is read from them
 
 
 def history_guess(hosts, job, cfg=None):
     """Sets host.guess = (seconds there, base seconds) or None: a second estimate of the command, logged in
-    runs.log (guess=<s>/<base>) beside pred_s and used for nothing yet. Partial pooling in ln seconds: the class
+    runs.log (guess=<s>/<base>) beside pred_s and used only for the line of a "short_first_hosts" machine. Partial pooling in ln seconds: the class
     mean, then the same tools, the same command but for its numbers, the same command - each level's median over
     the whole pool pulled toward the wider level (n runs weigh n / (n + k)). base is that; a worker's factor is
     its own median actual / base, so every value is divided by its worker's factor first."""
@@ -2131,7 +2142,11 @@ def runs_before(host, job):
     p = host.probe or {}
     if job.get("priority"):
         return 0
-    return p.get("browser_ahead" if job["cls"] == "browser" and "browser_ahead" in p else "waiting")
+    if job["cls"] == "browser" and "browser_ahead" in p:
+        return p["browser_ahead"]
+    if _f(host.entry, "short_first") and host.guess and isinstance(p.get("wait_scores"), list):
+        return sum(1 for s in p["wait_scores"] if _num(s, 0.0) <= min(host.guess[0], WAIT_LONG_S))
+    return p.get("waiting")
 
 
 def queue_wait(host, job, ahead=None, now=None):

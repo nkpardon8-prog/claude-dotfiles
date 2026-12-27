@@ -940,7 +940,7 @@ class ProbeSnippet(unittest.TestCase):
         job = {"cls": "browser"}
 
         def before(job):
-            return rd_pool.runs_before(types.SimpleNamespace(probe=self.run_probe({"slots": 2})), job)
+            return rd_pool.runs_before(types.SimpleNamespace(entry=None, guess=None, probe=self.run_probe({"slots": 2})), job)
         self.assertEqual((before(job), before({"cls": "normal"}), before({"cls": "normal", "priority": 1})), (0, 1, 0))
         test_run.wfile(os.path.join(self.root, "wait", me), "1.0 browser\n")
         self.assertEqual(before(job), 1)
@@ -949,7 +949,22 @@ class ProbeSnippet(unittest.TestCase):
         with open(os.path.join(self.root, "slots", "0"), "a") as lk:
             fcntl.flock(lk, fcntl.LOCK_EX)
             self.assertEqual(before(job), 1)
-        self.assertEqual(rd_pool.runs_before(types.SimpleNamespace(probe={"waiting": 3}), job), 3)   # an older runner there
+        self.assertEqual(rd_pool.runs_before(types.SimpleNamespace(entry=None, guess=None, probe={"waiting": 3}), job), 3)   # an older runner there
+
+    def test_where_short_jobs_go_first_a_job_waits_only_for_those_before_it(self):
+        wait = lambda ago, rest: "%.3f%s\n" % (time.time() - ago, rest)  # noqa: E731
+        kids = [subprocess.Popen(["sleep", "30"]) for _ in range(3)]
+        for k, text in zip(kids, (wait(0, " guess=1000.0"), wait(3000, " guess=1000.0"), wait(0, ""))):
+            self.addCleanup(k.wait)
+            self.addCleanup(k.kill)
+            test_run.wfile(os.path.join(self.root, "wait", str(k.pid)), text)
+        host = rd_pool.Host("w", {}, {"short_first": True})
+        host.probe = self.run_probe({"slots": 2})
+        for guess, want in ((50.0, 0), (110.0, 1), (130.0, 2), (1100.0, 3)):      # ahead: 1000 - 900, unknown = 120, 1000
+            host.guess = (guess, guess)
+            self.assertEqual(rd_pool.runs_before(host, {"cls": "normal"}), want, guess)
+        host.entry = {}
+        self.assertEqual(rd_pool.runs_before(host, {"cls": "normal"}), 3)          # the oldest first: all of them
 
     def test_spare_growth_stamp(self):
         """slots/.spare_last (rr_runner.pl spare_gate): its age and busy count, read by the runner's own

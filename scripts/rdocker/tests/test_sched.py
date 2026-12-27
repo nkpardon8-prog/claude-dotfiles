@@ -400,6 +400,20 @@ class Eta(unittest.TestCase):
                                          "(next in line); 1 of 1 slots busy; waits here up to 12 min, moving "
                                          "if another worker becomes clearly faster\n")
 
+    def test_a_waiting_full_suite_is_told_that_smaller_tests_answer_sooner(self):
+        for sig, want in (("npx vitest run", True), ("npm run test:db", True), ("npm test", True),
+                          ("npx vitest run src/a.test.ts", False), ("npx vitest run --shard=1/4", False),
+                          ("npm run test:db -- --shard=1/4", False), ("npx tsc --noEmit", False)):
+            self.assertEqual(rd_pool.full_suite(sig), want, sig)
+        for full in (True, False):
+            sess = rd_run.Session({"rr_wait_min": 30}, [], "0" * 32, rd_run.Timing(False))
+            sess.host_name, sess.full_suite = "hp", full
+            err = io.StringIO()
+            with mock.patch.object(sys, "stderr", err):
+                sess.on_status("WAIT holder=? age=0 busy=4 slots=4 ahead=2")
+                sess.on_status("WAIT holder=? age=60 busy=4 slots=4 ahead=1")
+            self.assertEqual(err.getvalue().count("full test suite"), int(full))
+
     def test_a_short_job_queued_beside_another_of_its_worktree_is_told_to_combine_next_time(self):
         def said(short, lane):
             sess = rd_run.Session({"rr_wait_min": 30}, [], "0" * 32, rd_run.Timing(False))

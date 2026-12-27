@@ -1091,6 +1091,17 @@ sub browser_first {
     2 * $k < $n;
 }
 sub browser_waits { (small_read($_[0], 64))[0] =~ /^\S+ browser\b/ ? 1 : 0 }
+# A waiter's place in the line from its wait file, lowest first: when it asked, or with header short_first its
+# expected seconds less 0.3 s for every second it has waited (as a sum that does not change while it waits). Every
+# long job counts as WAIT_LONG_S, so the short jobs that pass it are limited to those of the next WAIT_LONG_S / 0.3.
+use constant { WAIT_LONG_S => 1800, WAIT_UNKNOWN_S => 120 };    # unknown: a client from before the guess
+sub wait_key {
+    my ($f, $short) = @_;
+    my ($t, $g) = (small_read($f, 64))[0] =~ /^(\d+(?:\.\d+)?)(?:.* guess=(\d+(?:\.\d+)?))?/ or return undef;
+    return $t + 0 unless $short;
+    $g //= WAIT_UNKNOWN_S;
+    ($g < WAIT_LONG_S ? $g : WAIT_LONG_S) + 0.3 * $t;
+}
 # While one is open it has the memory of one heavy job; the last heavy slot stays.
 sub heavy_beside_browsers {
     my ($heavy, $browsers) = @_;
@@ -1140,7 +1151,7 @@ sub set_owner {
         ($h{owner_client} ? "from=$h{owner_client}" : ());
 }
 
-# Runs waiting for a slot register as $ROOT/wait/<pid> ("<epoch>"), so a waiter can say how many
+# Runs waiting for a slot register as $ROOT/wait/<pid> ("<epoch>[ browser][ guess=<s>]"), so a waiter can say how many
 # wait ahead of it. Best effort: a planted symlink or an unwritable dir just means "ahead=0".
 # The epoch is when the run first asked the pool for a slot, not when it reached this worker (header
 # queued_s): a run a Mover brought here, or one another worker refused, keeps its place.
@@ -1154,7 +1165,8 @@ sub join_waiters {
     mkdir $d, 0700 unless -d $d;
     my $f = "$d/$$";
     $joined = sprintf '%.3f', time - ($h{queued_s} // 0);
-    if (!eval { write_file($f, $joined . (is_browser() ? " browser\n" : "\n")); 1 }) {
+    if (!eval { write_file($f, $joined . (is_browser() ? ' browser' : '')
+            . (!$h{priority} && ($h{guess} // '') =~ m{^([\d.]+)/} ? " guess=$1" : '') . "\n"); 1 }) {
         my $why = $@;
         unlink $f;
         die $why if $lost || $owner_stop;    # a signal to the runner, not a failed write
@@ -1189,7 +1201,7 @@ sub push_yield {
 }
 sub waiters_ahead {
     return 0 if !$waitf || $h{priority};    # a push job goes before every other waiter
-    my ($mine) = (small_read($waitf, 64))[0] =~ /^(\d+(?:\.\d+)?)/ or return 0;
+    my $mine = wait_key($waitf, $h{short_first}) // return 0;
     opendir(my $dh, "$ROOT/wait") or return 0;
     my $first = browser_first($ROOT, header_slots(), \&slot_held);
     my $n = 0;
@@ -1198,7 +1210,7 @@ sub waiters_ahead {
         my $pid = $1;
         if (!kill(0, $pid)) { unlink "$ROOT/wait/$f"; next }    # its run is gone
         if ($first && (my $b = browser_waits("$ROOT/wait/$f")) != is_browser()) { $n += $b; next }
-        my ($t) = (small_read("$ROOT/wait/$f", 64))[0] =~ /^(\d+(?:\.\d+)?)/;
+        my $t = wait_key("$ROOT/wait/$f", $h{short_first});
         $n++ if defined $t && ($t < $mine || ($t == $mine && $pid < $$));
     }
     $n;
@@ -1485,7 +1497,7 @@ sub fit_shadow {
     });
 }
 
-# Oldest first: a run that finds a free slot while older runs wait leaves it for a moment, longer the more
+# In line (wait_key): a run that finds a free slot while others are ahead leaves it for a moment, longer the more
 # are ahead, then takes it if it is still free (they may be waiting for a heavy slot or memory).
 use constant OFFER_MAX_S => 4;
 sub take_slot {
@@ -3141,7 +3153,7 @@ sub finish {
 # conc_max; `-` when it never waited. Then "placed=forced|routed|-": header placed - forced = the
 # user pinned the worker (rrun --host / RRUN_HOST: rd-measure --worker-value leaves it out of its verdict),
 # routed = the pool chose it, `-` from a client that sends none. Then "guess=<s>/<base>|-": the client's second
-# estimate of the command here, and before this worker's speed factor (rd_pool.history_guess); nothing uses it yet.
+# estimate of the command here, and before this worker's speed factor (rd_pool.history_guess; wait_key).
 # Truthful labels (2026-11-11; every reader - rd_pool's PROBE, rd-doctor, rd-steward, the reporter -
 # accepts them): before GO, a client that left is `abandoned-setup` (it gave up or was killed during
 # the prepare or the slot wait), or `moved` when it said MOVE first (a deliberate re-plan elsewhere);
