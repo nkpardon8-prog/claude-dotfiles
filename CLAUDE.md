@@ -147,11 +147,14 @@ generating `.env.example`, use the catalog's names.
   it holds the playbook, exit codes and details.
 
 ## Browser and desktop
-- All browser work runs on the browser laptop, where it goes before anything else; never start a browser or devtools on
-  an agent's Mac. Scripted (Playwright, WebKit, Firefox, phone layouts, screenshots): `rrun npx playwright test ...`,
+- All browser work runs on the two browser machines (the Windows laptop, where it goes before anything else, and Nick's
+  MacBook Pro); never start a browser or devtools on an agent's Mac. Scripted (Playwright, WebKit, Firefox, phone layouts, screenshots): `rrun npx playwright test ...`,
   or `rrun` any script that uses Playwright; the pool sends it there by itself. WebKit runs take `--workers=1` (four at once
   time out there, one passes). By hand (open, click, console, network, phone view): `~/.claude-dotfiles/scripts/devtools/laptop-browser` (run it bare for the commands); it
-  opens this Mac's own dev server too. Keep browser runs separate from type-checks and test suites.
+  picks the machine, and on the laptop it opens this Mac's own dev server too. Keep browser runs separate from type-checks and test suites.
+- Test a UI change in a real browser, end to end (open, click through, save, reload), before calling it done. Desktop first
+  and most thoroughly (1440 wide): it is the main product. Then the phone version (390x844, touch): the app's own new
+  phone layout from your branch, never the phone screens of the existing demo site.
 - Pages that need the owner's signed-in accounts go to the devtools agent on the owner's Mac (SendMessage it by
   its `/line` name).
 - For a GUI surface no CLI, MCP or native tool can reach (macOS permission dialogs, app modals), use

@@ -881,7 +881,8 @@ fleet.json) is used once it answers.
   there in the last two days (other machines: 6, one hour). runs.log says `setup=spare` for a job that took ready copies.
 - **Browser jobs.** Class `browser`: Playwright or Puppeteer in the command (also as inline code, `node -e "require('playwright')"`), in the npm script it runs, or in the
   shell / node script it names. It plans 3 GB and goes only to a machine in fleet.json `browser_hosts` (the
-  laptop); no other worker is a fallback. While nobody browses there (no run holds a slot or waits, no `laptop-browser`
+  laptop) or `browser_also_hosts` (nickmbp, which keeps all its other work); no other worker is a fallback. Screenshot
+  baselines differ between them (Linux and macOS draw text differently): pin one machine to compare those. While nobody browses there (no run holds a slot or waits, no `laptop-browser`
   is open) the laptop also takes ONE light or normal job expected to last at most 10 minutes (`rd_pool.is_filler`); a
   second slot stays free, so a browser job that arrives starts at once. A command that also needs 8 GB or more (guard
   tier, server test type-check) keeps its own class: split it. Interactive browsing: `scripts/devtools/laptop-browser`.

@@ -21,11 +21,13 @@ The MCP config (`~/.claude.json` `mcpServers.chrome-devtools` + `~/.claude/chrom
 
 ## Agents without this MCP: `scripts/devtools/laptop-browser`
 
-Any agent on any Mac (Codex too) drives a real Chrome on the browser laptop from the shell: its own clean headless
+Any agent on any Mac (Codex too) drives a real Chrome on a browser machine from the shell: its own clean headless
 browser per chat, the same commands as this MCP, screenshots saved on the caller's Mac, `localhost <port>` for the
-caller's dev server. It runs in the laptop's Linux side over the pool's limited `rd` login, never the Windows admin
-account. Setup there: `~/devtools` (chrome-devtools-mcp 1.17.0) and Playwright's browsers in `~/.cache/ms-playwright`,
-with their system libraries from `playwright install-deps` (root).
+caller's dev server. A chat's browser opens on the Windows laptop, or on Nick's MacBook Pro when the laptop is full (6
+browsers) or not answering; `use laptop|macbook` chooses, and it stays there until `stop`. The MacBook's sshd allows no
+tunnels, so `localhost` is laptop only. Both run over the pool's limited `rd` login: the laptop's Linux side, never the
+Windows admin account; on the MacBook never the owner's Chrome or profile. Desktop pages open 1440 wide on both. Setup there: `~/devtools` (chrome-devtools-mcp 1.17.0) and Playwright's browsers in `~/.cache/ms-playwright`
+(MacBook: `~/Library/Caches/ms-playwright`), on the laptop with their system libraries from `playwright install-deps` (root).
 
 ## Devtools host: which machine runs the browser (switchable)
 

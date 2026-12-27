@@ -506,6 +506,12 @@ class WaitingClients(unittest.TestCase):
         self.assertEqual(classes["laptop"], ["browser", "light", "normal"])
         self.assertNotIn("browser", classes["minim4"])
 
+    def test_the_second_browser_machine_keeps_its_other_work(self):
+        path = os.path.join(os.path.dirname(rd_fleet.__file__), "fleet.json")
+        mac = {m["name"]: m for m in rd_fleet.load_doc(path)["machines"]}["nickmbp"]
+        self.assertEqual(mac["classes"], ["light", "normal", "heavy", "build", "db", "browser"])
+        self.assertNotIn("browser_first", mac)
+
     def test_a_db_host_takes_db_jobs_only_from_clients_that_know_the_key(self):
         with open(os.path.join(os.path.dirname(rd_fleet.__file__), "fleet.json")) as f:
             raw = json.load(f)
