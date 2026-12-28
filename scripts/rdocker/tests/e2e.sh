@@ -19,7 +19,7 @@ skip() { echo "SKIP  $1"; }
 check(){ if eval "$2" >/dev/null 2>&1; then ok "$1"; else bad "$1"; fi; }
 pg_ok(){ # wire-level Postgres handshake through laptop localhost (SSLRequest -> 'N'/'S')
   /usr/bin/python3 -c "import socket,sys;s=socket.create_connection(('127.0.0.1',int(sys.argv[1])),3);s.sendall(b'\x00\x00\x00\x08\x04\xd2\x16\x2f');sys.exit(0 if s.recv(1) in (b'N',b'S') else 1)" "$1"; }
-wait_pg(){ for _ in $(seq 1 40); do docker exec "$1" pg_isready -U postgres -q 2>/dev/null && return 0; sleep 1; done; return 1; }
+wait_pg(){ for _ in $(seq 1 40); do docker exec "$1" pg_isready -h 127.0.0.1 -U postgres -q 2>/dev/null && return 0; sleep 1; done; return 1; }
 hport(){ docker port "$1" 5432 2>/dev/null | head -1 | awk -F: '{print $NF}'; }
 fwd_has(){ # is port $1 in forwards.json tcp4?
   /usr/bin/python3 -c "import json,sys;d=json.load(open(sys.argv[1]));sys.exit(0 if int(sys.argv[2]) in [int(x) for x in (d.get('tcp4') or [])] else 1)" "$FWD" "$1"; }

@@ -78,7 +78,7 @@ mirrors their published ports, but only after the fact (event-driven, not before
    then `docker port <name> 5432` → connect to `127.0.0.1:<port>` / `localhost:<port>`. Fixed ports
    (`-p 127.0.0.1:55433:5432`) also work if that port is free **on the laptop**; localhost-only safety
    guards keep passing. Port details: see "Ports" below.
-2. **Wait for readiness, don't sleep:** `until docker exec <name> pg_isready -U postgres -q; do sleep 1; done`
+2. **Wait for readiness, don't sleep:** `until docker exec <name> pg_isready -h 127.0.0.1 -U postgres -q; do sleep 1; done`
    (MySQL: `mysqladmin ping`; Redis: `redis-cli ping`). The port answers before the DB accepts queries.
 3. **Seed / migrate by streaming, not bind-mounting:** `docker exec -i <name> psql -U postgres -v ON_ERROR_STOP=1 < migration.sql`
    or `docker cp file.sql <name>:/tmp/ && docker exec <name> psql -f /tmp/file.sql`.
