@@ -7,7 +7,8 @@
 #  * WSL only: drop the page cache when memory runs low (the Windows host does not reclaim it);
 #  * restart docker / sshd when they are down (at most once per 5 min each);
 #  * prune ~/rr, also while runs are in progress (never a mirror a run uses, nothing used in the last
-#    30 min): every 30 min, ~/rr/w mirrors and ~/rr/deps entries unused 2 days; on every tick, while the
+#    30 min): every 30 min, ~/rr/w mirrors and ~/rr/deps entries unused 2 days, and ~/rr/git stores
+#    unused 1 day that have no mirror (the client's next push makes a new one); on every tick, while the
 #    ~/rr filesystem is low on space, least-recently-used mirrors, then store entries (see prune());
 #    every 30 min, the pool result cache ~/rr/rcache (home worker): expired, then LRU over RCACHE_MAX_MB;
 #    Linux, ~/rr on an rd-rrfs disk image: fstrim ~/rr while the disk holding the image is low (see trim_rr). A
@@ -49,6 +50,7 @@ fi
 PRUNE_MIN_FREE_PCT=${PRUNE_MIN_FREE_PCT:-20} PRUNE_TARGET_FREE_PCT=${PRUNE_TARGET_FREE_PCT:-25}
 PRUNE_MIN_FREE_GB=${PRUNE_MIN_FREE_GB:-25} PRUNE_TARGET_FREE_GB=${PRUNE_TARGET_FREE_GB:-30}
 PRUNE_RECENT_S=${PRUNE_RECENT_S:-1800}
+GIT_IDLE_LOW_S=25200       # ~/rr/git stores on a low disk: longer than a run waits for a slot after its push (6 h)
 PRUNE_URGENT_RECENT_S=60   # the guard for mirrors once the disk is below half its minimum
 # image repositories (any tag; space-separated) the docker prune never removes: see pin_keep_images
 KEEP_IMAGE_REPOS=${KEEP_IMAGE_REPOS:-postgres}
@@ -182,7 +184,7 @@ $ENV{PATH} = "/usr/local/bin:/usr/bin:/bin:/opt/homebrew/bin";
 sub mtime { my @s = lstat $_[0]; @s ? $s[9] : 0 }
 sub git { system("git", "-c", "core.hooksPath=/dev/null", @_) == 0 }
 my (%busy, %inuse, @held);
-if ($kind =~ /^w2?$/ && opendir(my $sd, "$R/slots")) {
+if ($kind =~ /^(?:w2?|git)$/ && opendir(my $sd, "$R/slots")) {
     for my $s (sort grep { /^\d+$/ } readdir $sd) {
         sysopen(my $fh, "$R/slots/$s", O_RDWR | O_NOFOLLOW) or next;
         my $free = flock($fh, LOCK_EX | LOCK_NB);
@@ -207,6 +209,9 @@ if ($kind =~ /^w2?$/ && opendir(my $sd, "$R/slots")) {
 sub last_use {                                    # newest of the dir and (mirror) its worktree index/HEAD
     my ($p) = @_;
     my $last = mtime($p);
+    if ($kind eq "git") {                         # a push writes a ref and, for new commits, objects
+        for (map { "$p/$_" } qw(refs/rrun objects objects/pack packed-refs)) { my $t = mtime($_); $last = $t if $t > $last }
+    }
     if ($kind =~ /^w2?$/ && open(my $g, "<", "$p/.git")) {
         my ($admin) = (<$g> // "") =~ /^gitdir: (.+)$/;
         close $g;
@@ -217,6 +222,13 @@ sub last_use {                                    # newest of the dir and (mirro
     $last;
 }
 my $spare = $kind eq "ready";                     # ready copies and junk, beside the entries
+my %mirrored;                                     # repos with a mirror: it is a worktree of their git store
+if ($kind eq "git") {
+    for my $w ("w", "w2") {
+        opendir(my $wd, "$R/$w") or next;
+        /^(.+)-[0-9a-f]{12}$/ and $mirrored{$1} = 1 for readdir $wd;
+    }
+}
 my $dir = "$R/" . ($spare ? "deps" : $kind);
 exit 0 if -l $dir;                                # never through a symlink out of ~/rr
 opendir(my $dh, $dir) or exit 0;
@@ -229,6 +241,9 @@ for my $e (readdir $dh) {
     elsif ($kind =~ /^w2?$/) {
         my ($slug) = $e =~ /^(?!\.)([A-Za-z0-9._-]+)-[0-9a-f]{12}$/ or next;
         next if $busy{"*"} || $busy{$slug} || $inuse{$e};
+    } elsif ($kind eq "git") {
+        my ($slug) = $e =~ /^(?!\.)([A-Za-z0-9._-]+)\.git$/ or next;
+        next if $busy{"*"} || $busy{$slug} || $mirrored{$slug} || grep { /^\Q$slug\E-[0-9a-f]{12}$/ } keys %inuse;
     } elsif ($e =~ /^\.tmp-[0-9a-f]{32}\.\d+$/) { $floor = 3600 if $floor < 3600 }   # a save in progress
     elsif ($e !~ /^[0-9a-f]{32}$/) { next }
     my $age = time - last_use($p);
@@ -341,7 +356,7 @@ empty_trash() {   # $1 = rr; low priority, so a big delete does not starve the r
   find "$t" -mindepth 1 -maxdepth 1 -exec nice -n 19 rm -rf {} + 2>/dev/null
 }
 
-evict() {   # $1 rr, $2 w|w2|deps|ready, $3 max age s, $4 limit (0 = all), $5 why; logs what went; 0 when anything did
+evict() {   # $1 rr, $2 w|w2|deps|ready|git, $3 max age s, $4 limit (0 = all), $5 why; logs what went; 0 when anything did
   local rr=$1 kind=$2 why=$5 out line what
   mkdir -p "$rr/.trash" 2>/dev/null
   [ -d "$rr/.trash" ] && [ ! -L "$rr/.trash" ] || return 1
@@ -349,6 +364,7 @@ evict() {   # $1 rr, $2 w|w2|deps|ready, $3 max age s, $4 limit (0 = all), $5 wh
   empty_trash "$rr"
   [ -n "$out" ] || return 1
   what=mirror; [ "$kind" = deps ] && what="store entry"; [ "$kind" = ready ] && what="ready copy"
+  [ "$kind" = git ] && what="git store"
   while read -r line; do
     # shellcheck disable=SC2086
     set -- $line
@@ -506,6 +522,7 @@ prune() {
   if disk_low "$rr"; then                             # LRU first, one entry per df; mirrors, then the store
     low=1
     PRUNE_RECENT_S=0 evict "$rr" ready 0 0 "disk low"   # copies a run can do without, however new
+    evict "$rr" git "$GIT_IDLE_LOW_S" 0 "disk low"
     for kind in w w2 deps; do
       while ! disk_ok "$rr" && evict "$rr" "$kind" 0 1 "disk low: $(disk_free "$rr" | awk '{ print $1 "% / " $2 " GB free" }')"; do :; done
     done
@@ -521,6 +538,7 @@ prune() {
   evict "$rr" w $(( 2 * 86400 )) 0 "unused 2d"
   evict "$rr" w2 $(( 2 * 86400 )) 0 "unused 2d"   # mirrors of runners since 2026-11-11
   for g in "$rr"/git/*.git; do [ -d "$g" ] && git --git-dir="$g" worktree prune 2>/dev/null; done
+  evict "$rr" git 86400 0 "unused 1d"             # after the mirrors: a store with one stays
   evict "$rr" deps $(( 2 * 86400 )) 0 "unused 2d"
   sweep_spool "$rr"
   sweep_tmp "$rr"

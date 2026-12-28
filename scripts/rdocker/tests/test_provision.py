@@ -1528,6 +1528,48 @@ elif a[:2] == ["container", "create"]:
         self.assertIn("ExecStart=/usr/local/bin/rd-tune", read(os.path.join(SERVER, "rd-tune.service")))
 
 
+    def store(self, slug, age_s, pushed_s=None):
+        """A repo's bare store as the client's push leaves it: refs/rrun changes at every push."""
+        g = os.path.join(self.rr, "git", slug + ".git")
+        for d in ("objects/pack", "refs/rrun"):
+            os.makedirs(os.path.join(g, d))
+        for root, _, _ in os.walk(g, topdown=False):
+            os.utime(root, (time.time() - age_s,) * 2)
+        if pushed_s is not None:
+            os.utime(os.path.join(g, "refs", "rrun"), (time.time() - pushed_s,) * 2)
+        return g
+
+    def test_prune_removes_a_day_old_git_store_only_without_a_mirror_or_a_run(self):
+        idle, pushed = self.store("idle", 2 * 86400), self.store("pushed", 2 * 86400, pushed_s=60)
+        mirrored, running = self.store("mirrored", 2 * 86400), self.store("running", 2 * 86400)
+        half_day = self.store("halfday", 43200)
+        self.mirror(0, 3600, slug="mirrored")
+        self.who(0, self.sleeper(), self.WT[1], slug="running")
+        r = self.prune()
+        self.assertEqual(self.exists(idle, pushed, mirrored, running, half_day), (False, True, True, True, True), r.stdout)
+        self.assertIn("rd-tune: prune rm git store idle.git (unused 1d", r.stdout)
+
+    def test_low_disk_takes_git_stores_older_than_a_runs_longest_wait_before_a_mirror(self):
+        idle, waiting = self.store("idle", 8 * 3600), self.store("waiting", 5 * 3600)
+        mirror = self.mirror(0, 7200)
+        df = os.path.join(self.bin, "store-df")                        # low until the idle store is gone
+        with open(df, "w") as f:
+            f.write("#!/bin/sh\necho head\n[ -d \"$1/git/idle.git\" ] && free=10 || free=50\n"
+                    "echo \"fs 104857600 0 $((free * 1048576)) 0% /\"\n")
+        os.chmod(df, 0o755)
+        r = self.tune(RD_DF_CMD=df)
+        self.assertEqual(self.exists(idle, waiting, mirror), (False, True, True), r.stdout)
+
+    def test_a_held_slot_with_garbled_who_protects_every_git_store(self):
+        idle = self.store("idle", 2 * 86400)
+        lock = os.path.join(self.rr, "slots", "0")
+        open(lock, "a").close()
+        self.hold(lock)
+        with open(lock + ".who", "w") as f:
+            f.write("garbage\n")
+        self.prune()
+        self.assertTrue(os.path.exists(idle))
+
     def test_prune_evicts_old_w2_mirrors_like_w(self):
         old = self.mirror(0, 4 * 86400)
         w2 = os.path.join(self.rr, "w2", os.path.basename(old))
