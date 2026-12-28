@@ -1235,12 +1235,19 @@ class MoverUnit(unittest.TestCase):
 
 
 class QueueLine(unittest.TestCase):
-    def line(self, wait):
+    def line(self, wait, waited=0, eta=120):
         s = rd_run.Session({"rr_wait_min": 30}, [], "0" * 32, rd_run.Timing(False))
-        s.host_name, s.waits, s.wait_since, s.wait_eta_s = "hp", 1, time.monotonic(), 120
+        s.host_name, s.waits, s.wait_since, s.wait_eta_s = "hp", 1, time.monotonic() - waited, eta
         with mock.patch.object(rd_run, "note") as said:
             s.wait_note(wait)
         return said.call_args[0][0]
+
+    def test_no_slot_is_promised_soon_while_others_wait_ahead(self):
+        behind, first = "holder=x age=9 busy=8 slots=8 ahead=21", "holder=x age=9 busy=8 slots=8 ahead=0"
+        self.assertIn("queued on hp: longer than the 2 min planned (21 ahead)", self.line(behind, waited=2700))
+        self.assertIn("a slot is due any moment (past the estimate) (next in line)", self.line(first, waited=2700))
+        self.assertIn("queued on hp: no free slot yet (it looked free when planned) (21 ahead)",
+                      self.line(behind, eta=None))
 
     def test_no_slot_count_when_a_gate_answered_before_the_slots_were_counted(self):
         line = self.line("holder=? age=0 busy=0 slots=8 ahead=4 gate=heavy")

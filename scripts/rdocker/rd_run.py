@@ -1447,7 +1447,14 @@ class Session:
             self.ahead = 0
         if self.wait_eta_s is not None:
             left = self.wait_eta_s - waited
-            est = "about %s" % fmt_wait(left) if left >= 1 else "a slot is due any moment (past the estimate)"
+            if left >= 1:
+                est = "about %s" % fmt_wait(left)
+            elif self.ahead:
+                est = "longer than the %s planned" % fmt_wait(self.wait_eta_s)
+            else:
+                est = "a slot is due any moment (past the estimate)"
+        elif self.ahead:
+            est = "no free slot yet (it looked free when planned)"
         else:
             est = "a slot should free soon (it looked free when planned)"
         head = "queued on %s: %s (%s)" % (self.where(), est, "%d ahead" % self.ahead if self.ahead else "next in line")
