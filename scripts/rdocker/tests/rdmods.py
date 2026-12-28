@@ -98,7 +98,8 @@ def child_env(home, *bins, **extra):
     # RR_TEST=1: the runner and the PROBE honour their /proc fake (RR_PROC) only with it.
     e.update(RR_TEST="1")
     e.update(RR_SHARE_FILE=os.path.join(TEST_HOME, "no-share-file"),
-             RR_COLIMA=os.path.join(TEST_HOME, "no-colima"))
+             RR_COLIMA=os.path.join(TEST_HOME, "no-colima"),
+             RD_LOCK=os.path.join(TEST_HOME, "no-rd-confined"))   # rd-tune: this Mac may be a locked worker
     # The share level's memory guard and RAM cap read this Mac's live memory pressure, free memory and
     # the test user's own processes (as a worker they are rd's): pinned here, so no test depends on how
     # busy the machine running the suite is. A test of the guard sets its own.

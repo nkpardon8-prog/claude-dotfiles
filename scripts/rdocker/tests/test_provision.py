@@ -1598,5 +1598,44 @@ elif a[:2] == ["container", "create"]:
         self.prune(RD_TMP_ROOT=t, RD_OS="Darwin")            # a Mac: macOS cleans its own temp folders
         self.assertTrue(os.path.exists(mac_left))
 
+    def locked_mac(self, free_gb, lock=True):
+        """~/rr has room under its quota; the Mac's own disk has free_gb plus 10 GB per mirror that is gone."""
+        df = os.path.join(self.bin, "mac-df")
+        with open(df, "w") as f:
+            f.write("#!/bin/sh\necho 'Filesystem 1024-blocks Used Available Capacity Mounted on'\n"
+                    'if [ "$1" = "%s" ]; then echo "fake 104857600 0 94371840 0%% /rr"; exit; fi\n'
+                    'n=$(ls "%s/w" | grep -c .)\n'
+                    'echo "fake 209715200 0 $(( (%d + 10 * (3 - n)) * 1048576 )) 0%% /"\n' % (self.rr, self.rr, free_gb))
+        os.chmod(df, 0o755)
+        guard = os.path.join(self.tmp, "rd-confined")
+        if lock:
+            open(guard, "w").close()
+        return dict(RD_DF_CMD=df, RD_LOCK=guard, RD_OS="Darwin")
+
+    def test_a_locked_mac_prunes_before_its_own_disk_refuses_jobs(self):
+        # rd-confined refuses under 15 GB free: start under 20, stop at 25, the least recently used first
+        ms = [self.mirror(i, (i + 1) * 3600) for i in range(3)]
+        self.assertEqual(self.tune("prune", **self.locked_mac(21)).returncode, 0)
+        self.assertEqual(self.exists(*ms), (True, True, True))
+        r = self.tune("prune", **self.locked_mac(16))
+        self.assertEqual(self.exists(*ms), (True, True, False), r.stdout + r.stderr)
+
+    def test_a_mac_that_is_not_locked_looks_at_rr_only(self):
+        ms = [self.mirror(i, (i + 1) * 3600) for i in range(3)]
+        self.tune("prune", **self.locked_mac(5, lock=False))
+        self.assertEqual(self.exists(*ms), (True, True, True))
+
+    def test_a_locked_mac_clears_old_job_temp_files_only(self):
+        d = os.path.join(self.rr, "jobtmp")
+        old, used = os.path.join(d, "old"), os.path.join(d, "used")
+        for p in (old, used):
+            os.makedirs(p)
+            open(os.path.join(p, "x"), "w").close()
+        t = time.time() - 3 * 86400
+        for p in (os.path.join(old, "x"), old, used):
+            os.utime(p, (t, t))
+        r = self.tune("prune", **self.locked_mac(50))
+        self.assertEqual(self.exists(old, used), (False, True), r.stdout + r.stderr)
+
 if __name__ == "__main__":
     unittest.main()

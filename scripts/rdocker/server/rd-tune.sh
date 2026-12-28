@@ -261,25 +261,36 @@ disk_free() {
   ${RD_DF_CMD:-df -Pk} "$1" 2>/dev/null | awk 'NR == 2 && $2 > 0 { printf "%d %d\n", $4 * 100 / $2, $4 / 1048576 }'
 }
 
+# A locked Mac (rd-confined) refuses every job while its own disk has under 15 GB free, whatever ~/rr's quota has left:
+# the prune starts before that line and stops well above it.
+LOCK=${RD_LOCK:-/usr/local/libexec/rd-confined}
+LOCKED_REFUSES_GB=15 LOCKED_MIN_FREE_GB=20 LOCKED_TARGET_FREE_GB=25
+mac_disk_under() {   # $1 = rr, $2 = GB: true on a locked Mac whose own disk has less free; unknown = no
+  local f; is_mac && [ -e "$LOCK" ] || return 1
+  f=$(disk_free "$(dirname "$1")"); [ -n "$f" ] && [ "${f#* }" -lt "$2" ]
+}
+
 disk_low() {   # $1 = a path (~/rr, or the image file): true below the minimum free (% or GB); unknown = not low
   local f; f=$(disk_free "$1"); [ -n "$f" ] || return 1
   # shellcheck disable=SC2086
-  set -- $f
-  [ "$1" -lt "$PRUNE_MIN_FREE_PCT" ] || [ "$2" -lt "$PRUNE_MIN_FREE_GB" ]
+  set -- $f "$1"
+  [ "$1" -lt "$PRUNE_MIN_FREE_PCT" ] || [ "$2" -lt "$PRUNE_MIN_FREE_GB" ] || mac_disk_under "$3" "$LOCKED_MIN_FREE_GB"
 }
 
 disk_very_low() {   # $1 = rr: true below half of either minimum; unknown = no
   local f; f=$(disk_free "$1"); [ -n "$f" ] || return 1
   # shellcheck disable=SC2086
-  set -- $f
-  [ $(( $1 * 2 )) -lt "$PRUNE_MIN_FREE_PCT" ] || [ $(( $2 * 2 )) -lt "$PRUNE_MIN_FREE_GB" ]
+  set -- $f "$1"
+  [ $(( $1 * 2 )) -lt "$PRUNE_MIN_FREE_PCT" ] || [ $(( $2 * 2 )) -lt "$PRUNE_MIN_FREE_GB" ] ||
+    mac_disk_under "$3" "$LOCKED_REFUSES_GB"
 }
 
 disk_ok() {    # $1 = rr: true once the target free (% and GB) is reached; unknown = done
   local f; f=$(disk_free "$1"); [ -n "$f" ] || return 0
   # shellcheck disable=SC2086
-  set -- $f
-  [ "$1" -ge "$PRUNE_TARGET_FREE_PCT" ] && [ "$2" -ge "$PRUNE_TARGET_FREE_GB" ]
+  set -- $f "$1"
+  [ "$1" -ge "$PRUNE_TARGET_FREE_PCT" ] && [ "$2" -ge "$PRUNE_TARGET_FREE_GB" ] &&
+    ! mac_disk_under "$3" "$LOCKED_TARGET_FREE_GB"
 }
 
 # rd-rrfs (Linux): ~/rr can be an XFS image file, loop-mounted without discard (rd-rrfs.sh), so blocks freed inside
@@ -366,14 +377,14 @@ sweep_spool() {
 # /tmp on a Linux worker: what jobs left there as this account (test fixtures, tool temp folders) once the
 # entry and everything in it went unchanged for a day; no job runs that long untouched. Node's compile
 # cache stays: every job reuses it. A Mac's per-user temp folder is cleaned by macOS itself.
-sweep_tmp() {
-  is_mac && return 0
-  local me e n=0; me=$(id -un)
+sweep_tmp() {   # $1 = rr
+  local me e n=0 root=${RD_TMP_ROOT:-/tmp}; me=$(id -un)
+  if is_mac; then root=$1/jobtmp; [ -d "$root" ] || return 0; fi   # a locked Mac's jobs; macOS cleans its own
   while IFS= read -r -d '' e; do
     [ -n "$(find "$e" -mtime -1 -print -quit 2>/dev/null)" ] && continue
     rm -rf -- "$e" 2>/dev/null; [ -e "$e" ] || [ -L "$e" ] || n=$((n + 1))
-  done < <(find "${RD_TMP_ROOT:-/tmp}" -mindepth 1 -maxdepth 1 -user "$me" -mtime +0 ! -name node-compile-cache -print0 2>/dev/null)
-  [ "$n" -gt 0 ] && echo "rd-tune: prune rm $n temp entries in ${RD_TMP_ROOT:-/tmp} (unchanged 1d)"
+  done < <(find "$root" -mindepth 1 -maxdepth 1 -user "$me" -mtime +0 ! -name node-compile-cache -print0 2>/dev/null)
+  [ "$n" -gt 0 ] && echo "rd-tune: prune rm $n temp entries in $root (unchanged 1d)"
   return 0
 }
 
@@ -512,7 +523,7 @@ prune() {
   for g in "$rr"/git/*.git; do [ -d "$g" ] && git --git-dir="$g" worktree prune 2>/dev/null; done
   evict "$rr" deps $(( 2 * 86400 )) 0 "unused 2d"
   sweep_spool "$rr"
-  sweep_tmp
+  sweep_tmp "$rr"
   idle_run normal                                     # npm cache / docker: no per-run owner to check
 }
 
