@@ -149,7 +149,7 @@ _NAME_END = r"""($|[\s;&|)>"'])"""     # what may follow a script name in a shel
 _DB_RE = re.compile(r"(^|\s)(test:db(:[\w.-]+)*|release:rehearse:migrations|check:db-all)" + _NAME_END
                     + r"|(^|[\s/])test-with-db\.mjs" + _NAME_END)   # guard tiers: no DB (heavy, see classify)
 # dentall's server test type-check
-_TEST_TYPECHECK_RE = re.compile(r"(^|\s)check:server-test-typecheck" + _NAME_END
+_TEST_TYPECHECK_RE = re.compile(r"""(^|[\s"'])check:server-test-typecheck""" + _NAME_END
                                 + r"|(^|[\s/])check-server-test-typecheck\.mjs" + _NAME_END)
 _TYPECHECK_RE = re.compile(r"(^|[\s/(])tsc" + _NAME_END + r"|(^|\s)(typecheck|type-check)(:[\w:.-]*)?" + _NAME_END
                            + "|" + _TEST_TYPECHECK_RE.pattern)

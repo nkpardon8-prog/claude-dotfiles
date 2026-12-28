@@ -188,7 +188,9 @@ class Classify(unittest.TestCase):
         for cmd in ("node scripts/check-server-test-typecheck.mjs", "npm run check:server-test-typecheck",
                     "npm run -s check:server-test-typecheck; echo $?",
                     "(node ../scripts/check-server-test-typecheck.mjs)",
-                    "node scripts/check-server-test-typecheck.mjs>out.log"):
+                    "node scripts/check-server-test-typecheck.mjs>out.log",
+                    "python3 - <<'E'\nsp.run(['npm','run','check:server-test-typecheck'])\nE",
+                    'node -e \'spawnSync("npm",["run","check:server-test-typecheck"])\''):
             with self.subTest(cmd=cmd):
                 j = rd_pool.classify(["bash", "-c", cmd])
                 self.assertEqual((j["cls"], j["need_gb"], j["never_local"]), ("heavy", 11, True))
