@@ -138,6 +138,7 @@ EXIT_MAY_HAVE_RUN = 76         # infra: it started, then its result was lost (li
 EXIT_CONFIG = 77               # needs-human: no worker may take it (fleet.json)
 EXIT_BUSY = 73                 # infra: every worker stayed busy (never ran)
 PUSH_TIMEOUT_S = 300            # rr_push_timeout_s: a git push that hangs longer = that worker is out
+NO_MEM_YET = "not enough free memory for this job"
 SHORT_JOB_S = 120              # a job this short gets the "combine small checks" tip (Session.wait_note)
 EXIT_WT_BUSY = 72              # this worktree stayed busy (lanes / its gate) past our wait
 EXIT_TIMEOUT = 124             # like timeout(1): the command ran past its wall-clock cap and was killed
@@ -1417,6 +1418,7 @@ class Session:
         self.node_major = None               # "<nonce> NODE <major|?>": the node this run really uses
         self.outdated = None                 # that version, when it is newer than ours: never GO
         self.ahead = 0                       # the runner's last WAIT: runs waiting ahead of this one
+        self.short_of_mem = False            # ... and that it keeps this job out for lack of free memory
         self.move_to = None                  # Mover: leave the slot wait for this Host (before the slot only)
         self.move_sent = False               # MOVE written (a move or the give-up hand-off): the runner decides
         self.got_slot = False                # the runner said SLOT (only on admission): it holds a slot now
@@ -1445,6 +1447,7 @@ class Session:
             self.ahead = int(kv.get("ahead", 0))
         except ValueError:
             self.ahead = 0
+        self.short_of_mem = kv.get("gate") == "mem"
         if self.wait_eta_s is not None:
             left = self.wait_eta_s - waited
             if left >= 1:
@@ -1459,12 +1462,13 @@ class Session:
             est = "a slot should free soon (it looked free when planned)"
         head = "queued on %s: %s (%s)" % (self.where(), est, "%d ahead" % self.ahead if self.ahead else "next in line")
         if self.waits > 1:                  # one short line a minute after the first: no repeated banner
-            note("%sstill %s; waited %s" % (self.tag, head, fmt_wait(waited)))
+            note("%sstill %s; %swaited %s" % (self.tag, head, "%s; " % NO_MEM_YET if self.short_of_mem else "",
+                                              fmt_wait(waited)))
             return
         parts = []
         if kv.get("busy", "0") != "0" and kv.get("slots"):    # 0 = a gate answered before the slots were counted
             parts.append("%s of %s slots busy" % (kv["busy"], kv["slots"]))
-        gate = {"heavy": "every heavy-job slot is taken", "mem": "not enough free memory for this job",
+        gate = {"heavy": "every heavy-job slot is taken", "mem": NO_MEM_YET,
                 "push": "a dev push goes first here"}
         if kv.get("gate") in gate:
             parts.append(gate[kv["gate"]])
@@ -3330,9 +3334,9 @@ class Mover:
     def here_finish(self, p, s):
         """The finish here for this job, as it stands now (the fresh probe of this worker, our place in line)."""
         h = next((x for x in p.hosts if x.name == self.h.name), None)
+        waited = time.monotonic() - (s.wait_since or time.monotonic())
         if h is None or h.probe is None or h.setup_s is None:
             h = self.h                                   # not answering now: what the first plan said, less the wait
-            waited = time.monotonic() - (s.wait_since or time.monotonic())
             return max(0.0, (h.queue_s or 0.0) - waited) + (h.setup_s or 0.0) + (h.rank_s or h.run_s or 0.0)
         q = 0.0 if h.state == "free" else rd_pool.queue_wait(h, self.ctx.job, ahead=s.ahead)
         if q is None:
@@ -3340,6 +3344,8 @@ class Mover:
             # and including this one (a real estimate, even a zero one, is used as it is)
             x = rd_pool._num((h.cfg or {}).get("rr_queue_overrun_x"), rd_pool.QUEUE_OVERRUN_X)
             q = rd_pool.holder_typ(h) * x * (s.ahead + 1)
+        if s.short_of_mem:                               # a free slot is no start for it: smaller jobs take each gap
+            q = max(q, waited)
         return q + h.setup_s + (h.rank_s or h.run_s or 0.0)
 
     def candidate(self, s):

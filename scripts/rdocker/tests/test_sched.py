@@ -1165,6 +1165,26 @@ class MoverUnit(unittest.TestCase):
         with mock.patch.object(rd_pool, "queue_wait", return_value=40.0):
             self.assertEqual(mv.here_finish(p, sess), 55.0)
 
+    def test_a_job_refused_for_memory_expects_to_wait_as_long_again(self):
+        """A free slot is no start for a job the runner keeps out for memory: smaller jobs take each gap."""
+        here, other = rd_pool.Host("win1", {}, {}), rd_pool.Host("nickmbp", {"host": "nickmbp"}, {})
+        here.probe, here.setup_s, here.rank_s, here.state = {"slots_cap": 4}, 0.0, 100.0, "free"
+        other.eta, other.state, other.free = 400.0, "busy", 0
+        ctx = mock.Mock(left=set(), moves=0, cfg={}, job={"cls": "db"}, deps=[], wt={"top": "/x", "slug": "r"})
+        for gate, waited, moves in (("mem", 1200, True), ("mem", 60, False), (None, 1200, False)):
+            sess = rd_run.Session({"rr_wait_min": 360}, [], "0" * 32, rd_run.Timing(False))
+            with mock.patch.object(rd_run, "note"):
+                sess.on_status("WAIT holder=x age=9 busy=3 slots=4 ahead=0" + (" gate=%s" % gate if gate else ""))
+            sess.wait_since -= waited
+            mv = rd_run.Mover(ctx, here, mock.Mock(session=sess))
+            with mock.patch.object(rd_pool, "plan", return_value=mock.Mock(hosts=[here, other])), \
+                    mock.patch.object(rd_pool, "deps_shas", return_value=[]), \
+                    mock.patch.object(rd_run, "probe_lanes", return_value={}):
+                self.assertIs(mv.candidate(sess)[0], other if moves else None, (gate, waited))
+                if other.move_ticket is not None:
+                    other.move_ticket.release()
+                    other.move_ticket = None
+
     def test_a_push_job_waits_on_its_push_machine_before_it_moves(self):
         here, other = rd_pool.Host("trialvm", {}, {}), rd_pool.Host("fast", {}, {})
         here.probe, here.setup_s, here.rank_s, here.state = {"slots_cap": 2}, 0.0, 500.0, "busy"
@@ -1241,6 +1261,15 @@ class QueueLine(unittest.TestCase):
         with mock.patch.object(rd_run, "note") as said:
             s.wait_note(wait)
         return said.call_args[0][0]
+
+    def test_every_later_line_names_a_lack_of_memory(self):
+        s = rd_run.Session({"rr_wait_min": 30}, [], "0" * 32, rd_run.Timing(False))
+        s.host_name = "win1"
+        with mock.patch.object(rd_run, "note") as said:
+            for _ in range(2):
+                s.on_status("WAIT holder=x age=9 busy=3 slots=4 ahead=0 gate=mem")
+        for call in said.call_args_list:
+            self.assertEqual(call[0][0].count("not enough free memory for this job"), 1)
 
     def test_no_slot_is_promised_soon_while_others_wait_ahead(self):
         behind, first = "holder=x age=9 busy=8 slots=8 ahead=21", "holder=x age=9 busy=8 slots=8 ahead=0"

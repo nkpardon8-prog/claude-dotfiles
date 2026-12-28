@@ -513,7 +513,8 @@ that one worker, even while others sit idle.
   probe showed free - concurrent clients read the same snapshot - waited 15 s before any re-plan;
   2026-11-24 had 409 min of such waits); when another worker's predicted finish beats the finish here
   (the queue from its own place in line, then setup + run; with no queue estimate here: the typical
-  hold x `rr_queue_overrun_x` per run up to and including this one, never 0) by `rr_move_gain_ratio`
+  hold x `rr_queue_overrun_x` per run up to and including this one, never 0; kept out for lack of free memory
+  (`gate=mem`): at least as long again as it has waited there, because smaller jobs take each gap) by `rr_move_gain_ratio`
   (25 %) of it + `rr_move_min_gain_s` (30 s), it moves to the earliest-finishing worker that clears
   that bar **and has a slot open now** (free, or overloaded with a slot open; a push job may also pick a full
   worker, since it takes the next freed slot there). Since 2026-12-24 a full worker is never a move target: the
