@@ -706,10 +706,13 @@ class PlanUnit(unittest.TestCase):
             p, _ = self.plan(ms, busy, job=rd_pool.classify(["npm", "run", "lint"]))
             self.assertIsNone(p.local_after_s)                      # strict: it may never run here, so it queues
 
-    def test_dead_workers_go_last(self):
-        p, _ = self.plan([worker("a", 1.0), worker("b", 0.2)], {"b": probe()})
+    def test_dead_workers_are_left_out_or_go_last(self):
+        ms = [worker("a", 1.0), worker("b", 0.2)]
+        p, _ = self.plan(ms, {"b": probe(slots_cap=1, slots_busy=1, mem_mb=200)})   # b cannot take it: a is kept
         self.assertEqual(self.names(p), ["b", "a"])
         self.assertEqual(p.hosts[1].state, "down")
+        p, _ = self.plan(ms, {"b": probe()})
+        self.assertEqual((self.names(p), [(h.name, h.state) for h in p.away]), (["b"], [("a", "down")]))
         lines = rd_pool.where_report(self.cfg, rd_pool.classify(["npx", "vitest", "run"]), p)
         self.assertIn("pick: b", lines[-1])
 
@@ -733,9 +736,9 @@ class PlanUnit(unittest.TestCase):
     def test_share_off_worker_is_off_and_tried_last(self):
         p, _ = self.plan([worker("big", 3.0, max_slots=8), worker("a", 1.0), worker("b", 0.5)],
                          {"big": probe(slots_cap=8, share="off"), "a": probe(slots_cap=1, slots_busy=1)})
-        self.assertEqual(self.names(p), ["a", "b", "big"])            # busy, down, then off
-        self.assertEqual({h.name: h.state for h in p.hosts}, {"big": "off", "a": "busy", "b": "down"})
-        self.assertIsNone(p.hosts[2].eta)
+        self.assertEqual(self.names(p), ["a", "big"])                 # busy, then off; the down one is left out
+        self.assertEqual({h.name: h.state for h in p.hosts + p.away}, {"big": "off", "a": "busy", "b": "down"})
+        self.assertIsNone(p.hosts[1].eta)
         lines = rd_pool.where_report(self.cfg, rd_pool.classify(["npx", "vitest", "run"]), p)
         self.assertRegex("\n".join(lines), r"\nbig +big +off .* off\n")
         p, _ = self.plan([worker("big", 3.0, max_slots=8), worker("a", 1.0)],
@@ -815,16 +818,16 @@ class DownMemo(unittest.TestCase):
     def test_unanswering_host_is_skipped_next_time_without_its_timeout(self):
         p, took, probed = self.plan({"b": "hang"})
         self.assertEqual((probed, took >= 0.6), (["a", "b"], True))           # the first job pays it
-        self.assertEqual([h.name for h in p.hosts], ["a", "b"])
+        self.assertEqual(([h.name for h in p.hosts], [h.name for h in p.away]), (["a"], ["b"]))
         self.assertEqual(rd_pool.down_memo(self.host("b"))["n"], 1)
         p, took, probed = self.plan({"b": "hang"})
         self.assertEqual(probed, ["a"])                                       # b: not probed at all
         self.assertLess(took, 0.5)
-        b = next(h for h in p.hosts if h.name == "b")
+        b = next(h for h in p.away if h.name == "b")
         self.assertEqual((b.state, b.probe), ("down", None))
         self.assertRegex(b.why, r"^skipped, not answering since \d\d:\d\d; next check in (59|60)s$")
         row = next(x for x in rd_pool.where_report(self.cfg, rd_pool.classify(["true"]), p) if x.startswith("b "))
-        self.assertRegex(row, r"\bdown\b.*\(skipped, not answering since \d\d:\d\d; next check in \d+s\)$")
+        self.assertRegex(row, r"\bdown\b.*\(skipped, not answering since \d\d:\d\d; next check in \d+s; not tried\)$")
         # ssh's own connect failure (exit 255) is a no-answer too
         p, _, _ = self.plan({"a": "unreachable"})
         self.assertEqual(rd_pool.down_memo(self.host("a"))["n"], 1)
@@ -874,7 +877,7 @@ class DownMemo(unittest.TestCase):
         self.assertEqual(next(x.state for x in p.hosts if x.name == "b"), "busy")
         self.assertFalse(os.path.exists(rd_pool.down_path(h)))                # an answer clears it
         p, _, _ = self.plan({"b": "perl-died"})                               # answered with an error
-        self.assertEqual(next(x.state for x in p.hosts if x.name == "b"), "down")
+        self.assertEqual(next(x.state for x in p.away if x.name == "b"), "down")
         self.assertFalse(os.path.exists(rd_pool.down_path(h)))
         _, _, probed = self.plan({"b": "perl-died"})
         self.assertEqual(probed, ["a", "b"])                                  # still probed every job
@@ -930,7 +933,7 @@ class DownMemo(unittest.TestCase):
         self.assertEqual(probed, ["a", "b"])                                  # nothing skipped
         self.assertFalse(os.path.exists(rd_pool.down_path(a)))                # a answered: cleared
         self.assertEqual(rd_pool.down_memo(b)["n"], 2)                        # b: refreshed, backed off
-        hb = next(x for x in p.hosts if x.name == "b")
+        hb = next(x for x in p.away if x.name == "b")
         self.assertEqual(hb.why, "no answer in 0.6 s; jobs skip it for 120s")
         _, _, probed = self.plan({"b": "hang"})                               # the next job keeps the memo
         self.assertEqual(probed, ["a"])
@@ -938,8 +941,8 @@ class DownMemo(unittest.TestCase):
     def test_optional_worker_that_is_down_is_left_out_quietly(self):
         write_fleet(self.fleet, [worker("a"), dict(worker("b"), optional=True), worker("c")])
         p, _, _ = self.plan({"b": "unreachable", "c": "unreachable"})
-        self.assertEqual([h.name for h in p.hosts], ["a", "c"])               # c (not optional) still tried
-        self.assertEqual([h.name for h in p.away], ["b"])
+        self.assertEqual([h.name for h in p.hosts], ["a"])
+        self.assertEqual(sorted(h.name for h in p.away), ["b", "c"])
         p, _, probed = self.plan({"b": "unreachable", "c": "unreachable"})
         self.assertEqual(probed, ["a"])
         lines = rd_pool.where_report(self.cfg, rd_pool.classify(["true"]), p)
@@ -1701,6 +1704,38 @@ class PoolE2E(test_run.RunBase):
         self.assertNotIn("LOCALLY", r.stderr)
         self.assertFalse(os.path.exists(marker))
         self.assertEqual([ln.split()[2] for ln in self.route_lines()][-2:], ["mini", "none"])
+
+    def refused_then_reopened(self, **down):
+        """rrun of a job that w1 looks open for, refuses, and takes 3 s later; w2 cannot be reached (down)."""
+        self.set_fleet(rr_wait_min=0.25)
+        looks_open = os.path.join(self.d, "home-looks-open")
+        os.makedirs(looks_open)
+        cap = os.path.join(self.whome["w1"], "rr", "slots.cap")
+        os.makedirs(os.path.dirname(cap), exist_ok=True)
+        test_run.wfile(cap, "0\n")
+        reopen = __import__("threading").Timer(3, lambda: test_run.wfile(cap, "2\n"))
+        reopen.start()
+        try:
+            r = self.rrun("/bin/sh", "-c", "echo hi", RRUN_STRICT="1", FAKE_SSH_PROBE_HOMES="w1=" + looks_open,
+                          timeout=120, **down)
+        finally:
+            reopen.cancel()
+        self.assertEqual((r.returncode, r.stdout), (0, "hi\n"), r.stderr)
+        self.assertIn("w1 is not taking jobs for now", r.stderr)
+        self.assertEqual(self.target(), "w1")
+        return r
+
+    def test_a_worker_lost_after_a_busy_one_means_wait_not_pool_down(self):
+        """With hp down, a job every live worker refused for the moment failed to connect to hp last and
+        ended 75 ("pool unavailable") though the live workers were only busy."""
+        r = self.refused_then_reopened(FAKE_SSH_RUNDOWN_HOSTS="w2")
+        self.assertIn("w2 unreachable", r.stderr)
+
+    def test_a_dead_worker_is_not_tried_after_a_refusal(self):
+        r = self.refused_then_reopened(FAKE_SSH_DOWN_HOSTS="w2")
+        self.assertNotIn("w2", r.stderr)
+        r = self.rrun("--jobs", FAKE_SSH_DOWN_HOSTS="w2")
+        self.assertRegex(r.stdout + r.stderr, r"not answering[^\n]*w2")
 
     def test_optional_worker_down_is_silent_and_skipped_next_time(self):
         write_fleet(self.fleet, [worker("w1", 1.0), dict(worker("w2", 0.5), optional=True)])

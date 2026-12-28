@@ -725,8 +725,8 @@ class Host:
 
 
 def optional(h):
-    """True for a worker whose fleet entry says "optional": true (a nice addition, often away): when
-    it is down a pool plan leaves it out, and nothing warns about it."""
+    """True for a worker whose fleet entry says "optional": true (a nice addition, often away): nothing
+    warns about it when it is down."""
     return _f(h.entry, "optional", False) is True
 
 
@@ -2475,7 +2475,7 @@ class Plan:
         self.hosts, self.pool, self.local_after_s = hosts, pool, local_after_s
         self.ineligible = list(ineligible)   # [(Host, why)]: never tried (eligibility())
         self.home, self.rcache = None, None   # the pool result cache (plan(rcache=))
-        self.away = []               # optional workers that are down: left out of hosts (plan())
+        self.away = []               # workers that are down: left out of hosts (plan())
         self.self_skip = []          # [(name, why)]: this machine's own worker, sharing off here (load_workers)
 
 
@@ -2647,12 +2647,12 @@ def plan(cfg, job, slug="", deps=(), force=None, probe=None, rcache=None, fresh=
     add_risk([h for h in hosts if h not in dict(bad)])
     hosts = [h for h in hosts if h not in dict(bad)]   # never a candidate: not ranked, not a wait host
     order = rank(hosts, cfg, pool)
-    # an optional worker that is down is no candidate while another worker could take the job (one with
+    # a worker that is down is no candidate while another worker could take the job (one with
     # an eta: free, or busy with a queue - not down, share-off, paused, short of memory or with no slot
     # of its kind, which are all "busy"/"low-mem" with eta None): trying it would only cost a connect
-    # timeout and print a note about a machine that is merely away. With no such worker it stays, tried
-    # as before - a missed probe never leaves the job nowhere to go while an eligible worker exists.
-    away = [h for h in order if h.state == "down" and optional(h)] if pool else []
+    # timeout. With no such worker it stays, tried last - a missed probe never leaves the job nowhere to
+    # go while an eligible worker exists.
+    away = [h for h in order if h.state == "down"] if pool else []
     if away and any(h.eta is not None and h.state in ("free", "busy") for h in order):
         order = [h for h in order if h not in away]
     else:
@@ -2865,8 +2865,9 @@ def where_report(cfg, job, p, shards=None):
             else "" if h.probe is not None or not getattr(h, "why", None) else "  (%s)" % h.why)
             + ("  (this Mac's own worker (sharing on): no transfer, wins a tie)" if is_own(h) else ""))
     for h in p.away:
-        lines.append("%-10s %-16s %-7s  (%s; optional: not tried)" % (h.name[:10], str(h.cfg.get("host"))[:16],
-                                                                   "down", getattr(h, "why", None) or "no answer"))
+        lines.append("%-10s %-16s %-7s  (%s; %snot tried)" % (
+            h.name[:10], str(h.cfg.get("host"))[:16], "down", getattr(h, "why", None) or "no answer",
+            "optional: " if optional(h) else ""))
     for h, why in p.ineligible:
         lines.append("%-10s %-16s %-7s  %s" % (h.name[:10], str(h.cfg.get("host"))[:16], "never", why))
     for name, why in getattr(p, "self_skip", ()):

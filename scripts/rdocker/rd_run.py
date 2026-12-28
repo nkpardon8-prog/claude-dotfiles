@@ -3059,7 +3059,7 @@ def host_loop(ctx, hosts, argv, give_up=None, out=None, err=None, threaded=False
         asked = time.monotonic() - busy_t0
         h.cfg = dict(h.cfg, rr_wait_min=max(0.05, (total - asked) / 60.0), rr_queued_s=asked)
         mover = not threaded and ctx.plan.pool and ctx.moves < int(ctx.cfg.get("rr_move_max", MOVE_MAX)) \
-            and len(hosts) > 1
+            and len(hosts) + len(ctx.plan.away) > 1
         kind, val = attempt_on(ctx, h, argv, g, out, err, tag, frac, retry=n_attempts > 0, mover=mover)
         n_attempts += 1
         if kind == "done":
@@ -3147,8 +3147,8 @@ def host_loop(ctx, hosts, argv, give_up=None, out=None, err=None, threaded=False
             note("%s%s - trying %s" % (tag, val, hosts[nxt].name))
             i = nxt
             continue
-        if kind == "busy":
-            if "not taking jobs" in val:
+        if kind == "busy" or slot_busy:          # one unreachable worker beside busy ones: the pool is busy, not down
+            if kind != "busy" or "not taking jobs" in val:
                 note(tag + val)
             waited = time.monotonic() - busy_t0
             if slot_busy and waited < total and not (threaded and STOP_SIG[0]):

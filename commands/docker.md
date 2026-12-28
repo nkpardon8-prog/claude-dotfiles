@@ -878,16 +878,19 @@ fleet.json) is used once it answers.
     `RRUN_NOT` / `--host` still win: a pin that excludes a push machine removes it from the push too.
   - **Limits.** A runner is the one its client sent, so a Mac that has not pulled this yet (and jobs already
     waiting at the pull) neither yields nor gets priority. The 60 min slot wait (73) still applies.
+- **A worker that is down** is left out of the job's order (no connect attempt, no note; `rrun --where` adds
+  `not tried`) while another worker could take the job (free or busy with a predicted finish). When a worker
+  cannot be reached but another only said "busy", the job waits and re-plans; it ends 75 (or runs here) only
+  when no worker could be reached.
 - **Optional workers.** `"optional": true` in fleet.json (`nickmbp`: often away from home, a nice
-  addition) = while it is down, and another worker could take the job (free or busy with a predicted finish), it is left out of
-  the job's order entirely (no connect attempt, no note); `rrun --where` adds `optional: not tried`,
+  addition) = nothing warns while it is down: `rrun --where` adds `optional: not tried`,
   `rrun --jobs` lists it as `away`, and rd-steward records it as `away (optional)` with **no finding**.
   When it answers it is a candidate that ranks on its predicted finish + 15 % (`rr_optional_margin`), so it
-  never wins a tie with a regular worker (the Air vs hp or the laptop), only a clear lead. Non-optional workers keep the usual handling (tried last
-  when down, steward `unreachable` finding). ROLLOUT: a client older than this rejects the unknown field (whole
+  never wins a tie with a regular worker (the Air vs hp or the laptop), only a clear lead. A non-optional worker that is down gets the
+  steward `unreachable` finding. ROLLOUT: a client older than this rejects the unknown field (whole
   fleet.json, one-host fallback), so add the field only once every client runs this code.
   A worker that cannot take the job now (short of memory, no slot of its kind, paused, share off) never
-  counts as that other worker: then the down optional one stays in the order.
+  counts as that other worker: then the down one stays in the order, tried last.
 
 - **Slow-disk machines take only loaded, short jobs** (expected to finish there within `max_cost_s`)**.** fleet.json `ready_hosts` (mini-a, mini-b: 5400 rpm disks, where copying
   a project's packages takes minutes): a job goes there only when its packages are in the project's own copy there or a

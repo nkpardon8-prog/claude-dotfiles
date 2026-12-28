@@ -99,12 +99,12 @@ class Eta(unittest.TestCase):
         nick = probe(slots_cap=8, slots_busy=8, mem_mb=40000, ncpu=18, load=8)
         lap = probe(slots_cap=4, mem_mb=7000, ncpu=6)
         p, _ = self.plan(self.real_fleet(), {"nickmbp": dict(nick, ages=[1] * 8), "laptop": lap}, job=LINT)
-        self.assertEqual(self.names(p), ["nickmbp", "laptop", "hp"])     # a ~19 s queue: still first
+        self.assertEqual(self.names(p), ["nickmbp", "laptop"])           # a ~19 s queue: still first (hp is down)
         now = time.time()
         long_ = [{"cmd": "npx tsc --noEmit", "start": now - 5, "med": 600} for _ in range(8)]
         p, _ = self.plan(self.real_fleet(), {"nickmbp": dict(nick, ages=[5] * 8, jobs=long_), "laptop": lap},
                          job=LINT)
-        self.assertEqual(self.names(p), ["laptop", "nickmbp", "hp"])     # free, queued, down
+        self.assertEqual(self.names(p), ["laptop", "nickmbp"])           # free, queued
         self.assertAlmostEqual(p.hosts[1].queue_s, 600 * rd_pool.QUEUE_OVERRUN_X - 5, delta=3)   # 775
 
     def test_evidence_sets_run_setup_and_risk(self):
@@ -468,7 +468,7 @@ class Eta(unittest.TestCase):
     def test_membership_is_fresh_every_plan(self):
         ms = [worker("a", 1.0), worker("b", 2.0)]
         p, _ = self.plan(ms, {"a": probe()})                              # b vanished (mid-probe)
-        self.assertEqual([(h.name, h.state) for h in p.hosts], [("a", "free"), ("b", "down")])
+        self.assertEqual([(h.name, h.state) for h in p.hosts + p.away], [("a", "free"), ("b", "down")])
         p, _ = self.plan(ms, {"a": probe(), "b": probe()})                # back: no memory of "down"
         self.assertEqual(self.names(p), ["b", "a"])
         p, _ = self.plan(ms + [worker("c", 4.0)], {"a": probe(), "b": probe(), "c": probe()})
@@ -481,8 +481,8 @@ class Eta(unittest.TestCase):
         write_fleet(self.fleet, ms)
         with mock.patch.object(rd_pool, "probe_one", side_effect=flaky):
             p = rd_pool.plan(self.cfg, VITEST)
-        self.assertEqual([(h.name, h.state) for h in p.hosts], [("a", "free"), ("b", "down")])
-        self.assertIn("no answer", p.hosts[1].why)
+        self.assertEqual([(h.name, h.state) for h in p.hosts + p.away], [("a", "free"), ("b", "down")])
+        self.assertIn("no answer", p.away[0].why)
 
 
 class QueueEstimate(unittest.TestCase):
