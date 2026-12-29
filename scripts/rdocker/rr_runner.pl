@@ -1151,8 +1151,9 @@ sub set_owner {
         ($h{owner_client} ? "from=$h{owner_client}" : ());
 }
 
-# Runs waiting for a slot register as $ROOT/wait/<pid> ("<epoch>[ browser][ guess=<s>]"), so a waiter can say how many
-# wait ahead of it. Best effort: a planted symlink or an unwritable dir just means "ahead=0".
+# Runs waiting for a slot register as $ROOT/wait/<pid> ("<epoch>[ browser][ guess=<s>] repo=<repo_slug>"), so a waiter
+# can say how many wait ahead of it, and rd-tune keeps the git store the run was pushed to.
+# Best effort: a planted symlink or an unwritable dir just means "ahead=0".
 # The epoch is when the run first asked the pool for a slot, not when it reached this worker (header
 # queued_s): a run a Mover brought here, or one another worker refused, keeps its place.
 # A dev push's job (header priority) also holds its file locked while it waits and adds what others must not
@@ -1166,7 +1167,7 @@ sub join_waiters {
     my $f = "$d/$$";
     $joined = sprintf '%.3f', time - ($h{queued_s} // 0);
     if (!eval { write_file($f, $joined . (is_browser() ? ' browser' : '')
-            . (!$h{priority} && ($h{guess} // '') =~ m{^([\d.]+)/} ? " guess=$1" : '') . "\n"); 1 }) {
+            . (!$h{priority} && ($h{guess} // '') =~ m{^([\d.]+)/} ? " guess=$1" : '') . " repo=$h{repo_slug}\n"); 1 }) {
         my $why = $@;
         unlink $f;
         die $why if $lost || $owner_stop;    # a signal to the runner, not a failed write
@@ -1183,7 +1184,7 @@ sub push_says {
     my ($word) = @_;
     return unless $pushfh;
     sysseek $pushfh, 0, 0;
-    syswrite $pushfh, sprintf("%s %-5s\n", $joined, $word);
+    syswrite $pushfh, sprintf("%s %-5s repo=%s\n", $joined, $word, $h{repo_slug});
 }
 # -> what a waiting dev push asks of the other runs here: 'all', 'heavy' or ''. Only a live one counts: its
 # lock dies with it.

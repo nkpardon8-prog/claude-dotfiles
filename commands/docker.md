@@ -1198,7 +1198,8 @@ user with its own sshd (key-only, Tailscale-only); nothing touches the owner's a
   the background, single instance (`~/rr/state/prune.lock`), nice 19 + `taskpolicy -b` (on a low disk normal priority and four
   deletes at once: one slow delete loses to the jobs that fill it): mirrors / store
   entries unused 2 days, and `~/rr/git` stores unused 1 day that have no mirror (every one-off clone leaves one of
-  about 230 MB; the next push makes it again; on a low disk after 7 h, before any mirror); below 25 % free on the `~/rr` volume (Mac default; Linux 20 %) the least recently
+  about 230 MB; the next push makes it again; on a low disk after 1 h, one at a time, before any mirror; never
+  while a waiting run names it, and after 7 h while an older client that names none waits); below 25 % free on the `~/rr` volume (Mac default; Linux 20 %) the least recently
   used go until 30 % is free, anything not used in the last 10 min (Linux 30), never a mirror a running job
   uses. Still below HALF of a minimum after that, finished mirrors unused for 1 minute go too, on Linux as well. Under that pressure, with no slot held (it holds them all meanwhile) and only while Colima already runs (never started for it),
   also the Colima VM (its disk is on `~/rr`): stopped containers > 24 h, images and anonymous volumes no

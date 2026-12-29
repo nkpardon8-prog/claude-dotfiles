@@ -51,7 +51,7 @@ fi
 PRUNE_MIN_FREE_PCT=${PRUNE_MIN_FREE_PCT:-20} PRUNE_TARGET_FREE_PCT=${PRUNE_TARGET_FREE_PCT:-25}
 PRUNE_MIN_FREE_GB=${PRUNE_MIN_FREE_GB:-25} PRUNE_TARGET_FREE_GB=${PRUNE_TARGET_FREE_GB:-30}
 PRUNE_RECENT_S=${PRUNE_RECENT_S:-1800}
-GIT_IDLE_LOW_S=25200       # ~/rr/git stores on a low disk: longer than a run waits for a slot after its push (6 h)
+GIT_IDLE_LOW_S=3600        # ~/rr/git stores on a low disk, one at a time; never one a waiting run names
 PRUNE_URGENT_RECENT_S=60   # the guard for mirrors once the disk is below half its minimum
 # image repositories (any tag; space-separated) the docker prune never removes: see pin_keep_images
 KEEP_IMAGE_REPOS=${KEEP_IMAGE_REPOS:-postgres}
@@ -159,9 +159,10 @@ tmo() {   # $1 = seconds, then the command; over that its process group gets TER
 # (2026-11-11: the HP reached 92% used, 133 GB of mirrors + 53 GB of store, because it did). Instead:
 #  * age rule (every 30 min): mirrors ~/rr/w/<slug>-<wt12> and store entries ~/rr/deps/<key> unused 2 days;
 #  * disk-pressure rule (every tick; just one df unless low): below PRUNE_MIN_FREE_PCT % or
-#    PRUNE_MIN_FREE_GB free on the ~/rr filesystem, least-recently-used mirrors go first, then store
-#    entries, one at a time, until PRUNE_TARGET_FREE_PCT % and PRUNE_TARGET_FREE_GB are free or nothing
-#    more is eligible. Still below HALF the minimum then: mirrors unused for PRUNE_URGENT_RECENT_S, until
+#    PRUNE_MIN_FREE_GB free on the ~/rr filesystem, git stores idle for GIT_IDLE_LOW_S (no mirror, run or
+#    waiting run of theirs) go first, then mirrors, then store entries, the least recently used first and one
+#    at a time, until PRUNE_TARGET_FREE_PCT % and PRUNE_TARGET_FREE_GB are free or nothing more is eligible.
+#    Still below HALF the minimum then: mirrors unused for PRUNE_URGENT_RECENT_S, until
 #    the minimum is reached (ten 3 GB mirrors in ten minutes filled a 42 GB volume, each inside the recent guard). The runner's ready copies and junk (~/rr/deps/.ready-*, .junk-*: rr_runner.pl tend_store) go
 #    before all of them, and after 1 h in any case.
 # Never evicted: a mirror a run uses, and anything used in the last PRUNE_RECENT_S (a run may be preparing
@@ -185,6 +186,15 @@ $ENV{PATH} = "/usr/local/bin:/usr/bin:/bin:/opt/homebrew/bin";
 sub mtime { my @s = lstat $_[0]; @s ? $s[9] : 0 }
 sub git { system("git", "-c", "core.hooksPath=/dev/null", @_) == 0 }
 my (%busy, %inuse, @held);
+if ($kind eq "git" && opendir(my $wd, "$R/wait")) {   # before the slots: a run may go from the line to a slot now
+    for my $pid (grep { /^[1-9]\d*$/ } readdir $wd) {
+        next unless kill(0, $pid) || $!{EPERM};
+        my $line = "";
+        if (!-l "$R/wait/$pid" && -f _ && open(my $w, "<", "$R/wait/$pid")) { $line = <$w> // ""; close $w }
+        if ($line =~ / repo=([A-Za-z0-9._-]+)$/) { $busy{$1} = 1 }
+        elsif ($max_age < 25200) { $max_age = 25200 }   # an older client: longer than it waits after its push (6 h)
+    }
+}
 if ($kind =~ /^(?:w2?|git)$/ && opendir(my $sd, "$R/slots")) {
     for my $s (sort grep { /^\d+$/ } readdir $sd) {
         sysopen(my $fh, "$R/slots/$s", O_RDWR | O_NOFOLLOW) or next;
@@ -529,16 +539,16 @@ trim_vm() {   # after docker_up, which set PATH; safe under running containers: 
 }
 
 prune() {
-  local rr home_dir g kind low=0; rr=$(rr_root); home_dir=$(dirname "$rr")
+  local rr home_dir g kind age low=0; rr=$(rr_root); home_dir=$(dirname "$rr")
   [ -d "$rr" ] || return 0
   empty_trash "$rr"                                   # leftovers of a prune that was killed
-  if disk_low "$rr"; then                             # LRU first, one entry per df; mirrors, then the store
+  if disk_low "$rr"; then                             # LRU first, one entry per df
     low=1
     if is_mac && cooldown_ok vm-trim 600; then ( docker_up && trim_vm ); fi   # first: it costs no copy
     PRUNE_RECENT_S=0 evict "$rr" ready 0 0 "disk low"   # copies a run can do without, however new
-    evict "$rr" git "$GIT_IDLE_LOW_S" 0 "disk low"
-    for kind in w w2 deps; do
-      while ! disk_ok "$rr" && evict "$rr" "$kind" 0 1 "disk low: $(disk_free "$rr" | awk '{ print $1 "% / " $2 " GB free" }')"; do :; done
+    for kind in git w w2 deps; do
+      age=0; [ "$kind" = git ] && age=$GIT_IDLE_LOW_S
+      while ! disk_ok "$rr" && evict "$rr" "$kind" "$age" 1 "disk low: $(disk_free "$rr" | awk '{ print $1 "% / " $2 " GB free" }')"; do :; done
     done
     if disk_very_low "$rr"; then for kind in w w2; do   # finished mirrors, however recent
       while disk_low "$rr" && PRUNE_RECENT_S=$PRUNE_URGENT_RECENT_S evict "$rr" "$kind" 0 1 "disk still low: $(disk_free "$rr" | awk '{ print $1 "% / " $2 " GB free" }')"; do :; done

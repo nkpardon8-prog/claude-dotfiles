@@ -950,6 +950,22 @@ class RunnerTest(unittest.TestCase):
             os.chmod(d, 0o700)
         self.assertEqual(r.rc, 0, r.err)
 
+    def test_a_waiting_run_names_its_repo(self):
+        """rd-tune keeps the git store of a repo a waiting run names, also after a push wrote its word."""
+        for extra, before in ((dict(guess="12.5/10.0"), " guess=12.5 "), (dict(cls="browser"), " browser "),
+                              (dict(priority=1), " all ")):
+            lk, = self.holding("0")
+            run, p = self.background(["true"], wait_min=0.05, **extra)
+            self.wait_until(lambda: self.waiters())
+            time.sleep(1)
+            with open(os.path.join(self.root, "wait", self.waiters()[0])) as f:
+                first = f.readline()
+            run.join(30)
+            lk.close()
+            self.assertIn(before, first)
+            self.assertRegex(first, r" repo=%s$" % re.escape(SLUG))
+            self.assertEqual(p[0].rc, 73, p[0].err)
+
     def test_a_push_waiting_for_a_heavy_slot_holds_back_heavy_jobs_only(self):
         big = dict(RR_OS="linux", RR_TEST="1", RR_PROC=self.meminfo(64 << 20))
         hv = dict(slots=3, heavy_slots=1, cls="heavy", env_extra=big)

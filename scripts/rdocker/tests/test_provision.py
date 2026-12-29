@@ -1633,6 +1633,43 @@ elif a[:2] == ["container", "create"]:
         r = self.tune(RD_DF_CMD=df)
         self.assertEqual(self.exists(idle, waiting, mirror), (False, True, True), r.stdout)
 
+    def waiter(self, pid, text):
+        d = os.path.join(self.rr, "wait")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, str(pid)), "w") as f:
+            f.write(text)
+
+    def stores_df(self, need):
+        """RD_DF_CMD: low until `need` of the git stores are gone."""
+        p, gone = os.path.join(self.bin, "stores-df"), len(os.listdir(os.path.join(self.rr, "git"))) - need
+        with open(p, "w") as f:
+            f.write("#!/bin/sh\necho head\n[ $(/bin/ls \"$1/git\" | /usr/bin/wc -l) -gt %d ] && free=10 || free=50\n"
+                    "echo \"fs 104857600 0 $((free * 1048576)) 0%% /\"\n" % gone)
+        os.chmod(p, 0o755)
+        return p
+
+    def test_low_disk_takes_the_longest_idle_git_stores_no_waiting_run_needs_until_there_is_room(self):
+        oldest, older = self.store("oldest", 5 * 3600), self.store("older", 4 * 3600)
+        newer, pushed = self.store("newer", 3 * 3600), self.store("pushed", 3 * 3600, pushed_s=1800)
+        self.waiter(self.sleeper(), "%.3f guess=12.0 repo=oldest\n" % (time.time() - 5 * 3600))
+        self.waiter(999999, "1.0 repo=older\n")                         # its run is gone
+        r = self.tune(RD_DF_CMD=self.stores_df(1))
+        self.assertEqual(self.exists(oldest, older, newer, pushed), (True, False, True, True), r.stdout)
+        r = self.tune(RD_DF_CMD=self.stores_df(3))
+        self.assertEqual(self.exists(oldest, newer, pushed), (True, False, True), r.stdout)
+
+    def test_a_waiting_run_that_does_not_name_its_repo_keeps_every_store_it_could_still_need(self):
+        idle, maybe = self.store("idle", 8 * 3600), self.store("maybe", 5 * 3600)
+        self.waiter(self.sleeper(), "%.3f guess=12.0\n" % time.time())
+        r = self.tune(RD_DF_CMD=self.stores_df(2))
+        self.assertEqual(self.exists(idle, maybe), (False, True), r.stdout)
+
+    def test_a_named_waiting_run_keeps_its_store_however_long_it_waits(self):
+        store = self.store("waiting", 30 * 3600)
+        self.waiter(self.sleeper(), "%.3f browser repo=waiting\n" % time.time())
+        r = self.prune()
+        self.assertTrue(os.path.exists(store), r.stdout)
+
     def test_a_held_slot_with_garbled_who_protects_every_git_store(self):
         idle = self.store("idle", 2 * 86400)
         lock = os.path.join(self.rr, "slots", "0")
