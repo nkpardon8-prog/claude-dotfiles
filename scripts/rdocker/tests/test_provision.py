@@ -1262,6 +1262,39 @@ class Tune(unittest.TestCase):
         self.assertFalse(os.path.exists(gone))
         self.assertIn("-c3", read(log))
 
+    def test_a_low_disk_is_emptied_by_several_deletes_at_once_at_normal_priority(self):
+        log, seen = os.path.join(self.tmp, "rm.log"), os.path.join(self.tmp, "rm.seen")
+        os.makedirs(seen)
+        fake = os.path.join(self.bin, "rm")                               # waits up to 3 s for a second one
+        with open(fake, "w") as f:
+            f.write('#!/bin/bash\n[[ "$*" == *.trash/* ]] || exec /bin/rm "$@"\n'
+                    ': > "%s/$$"; n=1\n'
+                    'for i in 1 2 3 4 5 6; do n=$(ls "%s" | wc -l); [ $n -gt 1 ] && break; sleep 0.5; done\n'
+                    'echo $n $(ps -o ni= -p $$) >> "%s"\n/bin/rm "$@"\n' % (seen, seen, log))
+        os.chmod(fake, 0o755)
+
+        def deletes(base_gb, age_s):
+            gone = self.mirror(0, age_s)
+            for i in range(100):
+                os.makedirs(os.path.join(gone, "client", "node_modules", "p%d" % i))
+            os.utime(gone, (time.time() - age_s,) * 2)
+            r = self.mac_prune(base_gb)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertFalse(os.path.exists(gone))
+            self.assertEqual(os.listdir(os.path.join(self.rr, ".trash")), [])
+            rows = [tuple(map(int, ln.split())) for ln in read(log).splitlines()]
+            shutil.rmtree(seen)
+            os.makedirs(seen)
+            os.unlink(log)
+            return max(n for n, _ in rows), {ni for _, ni in rows}
+
+        at_once, nice = deletes(10, 3 * 86400)                            # room: one, out of the jobs' way
+        self.assertEqual(at_once, 1)
+        self.assertGreater(min(nice), os.nice(0))
+        at_once, nice = deletes(80, 3 * 3600)                             # low
+        self.assertGreater(at_once, 1)
+        self.assertEqual(nice, {os.nice(0)})
+
     def test_prune_is_single_instance(self):
         m = self.mirror(0, 3 * 3600)
         lock = os.path.join(self.rr, "state", "prune.lock")

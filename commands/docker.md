@@ -1188,7 +1188,8 @@ user with its own sshd (key-only, Tailscale-only); nothing touches the owner's a
   rrun re-plans within the job's `rr_wait_min` and takes the first that reopens; share off or a RAM rule fails 73 at once.
 - **~/rr prune on a Mac worker = the Linux rules, as `rd`.** `rd-worker-mac` (root) runs `rd-tune prune`
   (`server/rd-tune.sh`, installed as `/usr/local/libexec/rd-tune`) as `rd` at start and every 10 min, in
-  the background, single instance (`~/rr/state/prune.lock`), nice 19 + `taskpolicy -b`: mirrors / store
+  the background, single instance (`~/rr/state/prune.lock`), nice 19 + `taskpolicy -b` (on a low disk normal priority and four
+  deletes at once: one slow delete loses to the jobs that fill it): mirrors / store
   entries unused 2 days, and `~/rr/git` stores unused 1 day that have no mirror (every one-off clone leaves one of
   about 230 MB; the next push makes it again; on a low disk after 7 h, before any mirror); below 25 % free on the `~/rr` volume (Mac default; Linux 20 %) the least recently
   used go until 30 % is free, anything not used in the last 10 min (Linux 30), never a mirror a running job

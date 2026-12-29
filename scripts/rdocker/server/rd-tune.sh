@@ -20,7 +20,7 @@
 #    rdocker.keep nor a KEEP_IMAGE_REPOS image (the DB images; see pin_keep_images) (the home host's
 #    janitor owns those);
 #  * `rd-tune prune` (as the rd user, e.g. a Mac worker): just the ~/rr prune below, single instance
-#    (~/rr/state/prune.lock), at low priority (nice 19; macOS taskpolicy -b, Linux ionice -c3). A Mac worker
+#    (~/rr/state/prune.lock), at low priority (nice 19; macOS taskpolicy -b, Linux ionice -c3) while the disk has room. A Mac worker
 #    has no systemd: its root daemon rd-worker-mac runs this as rd every 10 min (install-worker-mac.sh copies
 #    this file to /usr/local/libexec/rd-tune); `rd-tune prune-loop [interval s]` is the same as a loop rd can
 #    start detached by itself (one per worker: ~/rr/state/prune-loop.lock; log ~/rr/log/prune.log).
@@ -171,7 +171,7 @@ tmo() {   # $1 = seconds, then the command; over that its process group gets TER
 # with a live pid names even when its slot is free; a dead pid on a free slot protects nothing (the same
 # rules as rd_janitor's ~/rr housekeeping). A picked entry is renamed into ~/rr/.trash (atomic: a
 # concurrent `cp` of a store entry then fails loudly and the runner falls back to npm ci, it never gets
-# half a tree) and deleted at low priority after the slots are released.
+# half a tree) and deleted after the slots are released (empty_trash).
 # Store entries are copied into a mirror (store_clone: cp -a --reflink=auto), never linked, so deleting
 # one never touches a mirror; store_clone bumps the entry's mtime right before its cp, and store_save
 # writes a .tmp-<key>.<pid> (kept 1 h) then renames it, so the recent guard covers a prepare in progress.
@@ -344,16 +344,24 @@ trim_rr() {   # $1 = rr; root on Linux (the timer)
   return 0
 }
 
-empty_trash() {   # $1 = rr; low priority, so a big delete does not starve the runs (normal I/O when low on space)
-  local t="$1/.trash" io=""
+empty_trash() {   # $1 = rr; low priority, so a big delete does not starve the runs; low on space: as fast as it can
+  local t="$1/.trash" slow="nice -n 19"
   [ -d "$t" ] && [ ! -L "$t" ] || return 0
-  command -v ionice >/dev/null 2>&1 && ! disk_low "$1" && io="ionice -c3"
+  if disk_low "$1"; then
+    slow=""
+    # A mirror is some 100,000 small files, and one low-priority rm loses to the jobs that fill the disk: first the
+    # packages (<entry>/client/node_modules/<package>), several at a time. Not as root: a path several folders deep
+    # could be swapped for a symlink before its rm starts.
+    [ "$(id -u)" = 0 ] ||
+      find "$t" -mindepth 4 -maxdepth 4 -print0 2>/dev/null | xargs -0 -n 40 -P 4 rm -rf 2>/dev/null
+  elif command -v ionice >/dev/null 2>&1; then slow="$slow ionice -c3"; fi
   # shellcheck disable=SC2086
-  find "$t" -mindepth 1 -maxdepth 1 -exec nice -n 19 $io rm -rf {} + 2>/dev/null && return 0
+  find "$t" -mindepth 1 -maxdepth 1 -exec $slow rm -rf {} + 2>/dev/null && return 0
   [ "$(id -u)" != 0 ] || return 0                   # root needs no write bit
   # only directories: a file's mode is shared with every other hard link to it
   find "$t" -type d ! -perm -700 -exec chmod u+rwx {} \; 2>/dev/null
-  find "$t" -mindepth 1 -maxdepth 1 -exec nice -n 19 rm -rf {} + 2>/dev/null
+  # shellcheck disable=SC2086
+  find "$t" -mindepth 1 -maxdepth 1 -exec $slow rm -rf {} + 2>/dev/null
 }
 
 evict() {   # $1 rr, $2 w|w2|deps|ready|git, $3 max age s, $4 limit (0 = all), $5 why; logs what went; 0 when anything did
@@ -627,11 +635,14 @@ case "${1:-}" in
   --source) ;;
   bench) bench ;;
   prune)   # low priority: nice 19 plus background I/O (macOS taskpolicy -b, Linux ionice -c3); a worker low
-    #        on space keeps normal I/O: throttled deletes lose the race against the jobs filling ~/rr
+    #        on space runs it at normal priority: throttled deletes lose the race against the jobs filling ~/rr
     set -- /bin/bash "$SELF" __prune
-    if command -v taskpolicy >/dev/null 2>&1; then disk_low "$(rr_root)" || set -- taskpolicy -b "$@"
-    elif command -v ionice >/dev/null 2>&1; then disk_low "$(rr_root)" || set -- ionice -c3 "$@"; fi
-    locked "$(rr_root)/state/prune.lock" nice -n 19 "$@" ;;
+    if ! disk_low "$(rr_root)"; then
+      if command -v taskpolicy >/dev/null 2>&1; then set -- taskpolicy -b "$@"
+      elif command -v ionice >/dev/null 2>&1; then set -- ionice -c3 "$@"; fi
+      set -- nice -n 19 "$@"
+    fi
+    locked "$(rr_root)/state/prune.lock" "$@" ;;
   prune-loop)   # detaches itself (own session, no terminal) once it holds the lock; prints its pid
     # shellcheck disable=SC2016  # Perl
     locked "$(rr_root)/state/prune-loop.lock" perl -MPOSIX -e '
