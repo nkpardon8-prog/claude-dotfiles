@@ -376,6 +376,21 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(self.run_runner(["true"], deleted=["../keep.txt"]).rc, 65)
         self.assertEqual(self.run_runner(["true"], deleted=[".git"]).rc, 65)
 
+    def test_a_folder_emptied_by_a_deleted_file_goes_too(self):
+        # an uncommitted rename of a Prisma migration: its old, empty folder fails `migrate deploy` (P3015)
+        for rel in ("mig/deep/old/m.sql", "mig/kept/m.sql", "mig/kept/n.sql"):
+            os.makedirs(os.path.dirname(os.path.join(self.src, rel)), exist_ok=True)
+            with open(os.path.join(self.src, rel), "w") as f:
+                f.write("x")
+        self.git("-C", self.src, "add", "mig")
+        self.git("-C", self.src, "commit", "-qm", "migrations")
+        self.git("-C", self.src, "push", "-q", os.path.join(self.root, "git", SLUG + ".git"), "HEAD:refs/heads/x")
+        self.sha = self.git("-C", self.src, "rev-parse", "HEAD").strip()
+        r = self.run_runner(["/bin/sh", "-c", "find mig | sort"], deleted=["mig/deep/old/m.sql", "mig/kept/m.sql"],
+                            tar=tar_of([("mig/new/m.sql", b"x")]))
+        self.assertEqual(r.rc, 0, r.err)
+        self.assertEqual(r.out.split(), ["mig", "mig/kept", "mig/kept/n.sql", "mig/new", "mig/new/m.sql"])
+
     def test_read_only_leftovers_of_a_run_do_not_block_the_next_one(self):
         # Go writes its module cache read-only
         r = self.run_runner(["/bin/sh", "-c", "mkdir -p left/modcache/m@v1/sub outside && "

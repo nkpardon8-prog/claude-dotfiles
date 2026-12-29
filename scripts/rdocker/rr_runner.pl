@@ -1847,6 +1847,9 @@ sub prepare_mirror {
     for my $rel (@{ $h{deleted} }) {
         next unless safe_parent($rel, 0);
         unlink "$mirror/$rel" if -l "$mirror/$rel" || -f _;    # files/links only, never a dir
+        # as git does: a folder this emptied goes too (rmdir refuses one that still holds anything)
+        my $dir = $rel;
+        1 while $dir =~ s{/[^/]+\z}{} && rmdir "$mirror/$dir";
     }
     my %envset = map { (check_rel('env file', $_), 1) } @{ $h{env_files} // [] };
     my @env = grep { !$_->[1] && ($envset{ $_->[0] } || $_->[0] =~ m{(^|/)\.env[^/]*$}) } @overlay;
