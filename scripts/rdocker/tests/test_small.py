@@ -32,7 +32,7 @@ class Decide(unittest.TestCase):
             "check:hooked": "node scripts/check-ai-kb-corpus.mjs", "precheck:hooked": "tsc",
             "check:strict": "A=true node scripts/check-ai-kb-corpus.mjs"}}))
         os.makedirs(os.path.join(self.top, "server"))
-        for name, value in (("STATE_PATH", os.path.join(self.top, "small.json")), ("overloaded", lambda: ""), ("take_turn", lambda: 1),
+        for name, value in (("STATE_PATH", os.path.join(self.top, "small.json")), ("overloaded", lambda: ""), ("take_turn", lambda *_a: 1),
                             ("shutil", mock.Mock(which=lambda _n: "/usr/bin/node"))):
             p = mock.patch.object(rd_small, name, value)
             p.start()
@@ -57,7 +57,7 @@ class Decide(unittest.TestCase):
         self.assertIsNone(rd_small.decide(CFG, ["node", "scripts/check-ai-kb-corpus.mjs"], self.top, self.top, "other.1")[0])
 
     def test_when_every_turn_is_taken_the_next_goes_to_the_pool(self):
-        with mock.patch.object(rd_small, "take_turn", lambda: None):
+        with mock.patch.object(rd_small, "take_turn", lambda *_a: None):
             self.assertIn("already run here", self.decide("npm run check:ai-kb")[1])
 
     def test_the_limits_decide(self):
@@ -84,7 +84,7 @@ class Decide(unittest.TestCase):
         looks = iter(["short of memory", "", "processor is full", "", ""])      # busy, calm, busy again once it has a turn, calm
         turns = []
 
-        def turn():
+        def turn(*_a):
             turns.append(os.open(os.devnull, os.O_RDONLY))
             return turns[-1]
         with mock.patch.object(rd_small, "overloaded", lambda: next(looks)), mock.patch.object(rd_small, "take_turn", turn), \
@@ -110,7 +110,7 @@ class Decide(unittest.TestCase):
     def test_the_shipped_list_is_within_the_limits(self):
         rows = rd_small._load(rd_small.LIST_PATH)[SLUG]
         self.assertTrue(rows)
-        self.assertEqual([k for k, r in rows.items() if r["p90_s"] > 10 or r["p90_mb"] >= 400 or r["runs"] < 5], [])
+        self.assertEqual([k for k, r in rows.items() if r["p90_s"] > 60 or r["p90_mb"] >= 1024 or r["runs"] < 5], [])
 
 
 class Run(unittest.TestCase):
@@ -179,6 +179,81 @@ class Overloaded(unittest.TestCase):
         self.assertIn("could not be read", self.why(swapouts=OSError()))
 
 
+class Bigger(unittest.TestCase):
+    """A check over 10 s or 400 MB: stricter limits before it starts, and a watch while it runs."""
+    CFG = dict(CFG, rr_small_s=60, rr_small_mb=1024)
+    ROOM = {"level": 1, "free": 60, "swap_gb": 1.8, "disk_gb": 30.0}
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(dir=rdmods.TEST_HOME)
+        self.addCleanup(tmp.cleanup)
+        for obj, name, value in ((rd_small.rd_common, "STATE_DIR", tmp.name), (rd_small, "STATE_PATH", os.path.join(tmp.name, "small.json")),
+                                 (rd_small, "WATCH_S", 0.1)):
+            p = mock.patch.object(obj, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_it_starts_only_with_room_to_spare(self):
+        for change, why in (({}, ""), ({"disk_gb": 14.9}, "short of storage"), ({"swap_gb": 3.1}, "much swap in use"),
+                            ({"level": 2}, "short of memory"), ({"free": 39}, "short of memory")):
+            with mock.patch.object(rd_small, "room", lambda: dict(self.ROOM, **change)):
+                self.assertEqual(rd_small.no_room_for_bigger(), why, change)
+        with mock.patch.object(rd_small, "room", mock.Mock(side_effect=OSError())):
+            self.assertIn("could not be read", rd_small.no_room_for_bigger())
+
+    def test_no_storage_is_not_waited_for_and_leaves_the_tiny_ones_alone(self):
+        rows = {SLUG: {"big.mjs": {"runs": 9, "p90_s": 40, "p90_mb": 100}, "tiny.mjs": {"runs": 9, "p90_s": 2, "p90_mb": 50}}}
+        with mock.patch.object(rd_small, "check_key", lambda argv, *_a: argv[1]), \
+                mock.patch.object(rd_small, "overloaded", lambda: ""), \
+                mock.patch.object(rd_small, "room", lambda: dict(self.ROOM, disk_gb=11)), \
+                mock.patch.object(rd_small.shutil, "which", lambda _n: "/usr/bin/node"), \
+                mock.patch.object(rd_small, "_load", lambda p: rows if p == rd_small.LIST_PATH else {}), \
+                mock.patch.object(rd_small.time, "sleep", side_effect=AssertionError("waited")):
+            self.assertEqual(rd_small.decide(self.CFG, ["node", "big.mjs"], "/", "/", SLUG), ("big.mjs", "short of storage"))
+            self.assertEqual(rd_small.decide(self.CFG, ["node", "tiny.mjs"], "/", "/", SLUG), ("tiny.mjs", ""))
+
+    def test_only_two_at_once(self):
+        fds = [rd_small.take_turn("big", rd_small.BIG_AT_ONCE) for _ in range(2)]
+        self.assertNotIn(None, fds)
+        with mock.patch.object(rd_small, "TURN_WAIT_S", 0):
+            self.assertIsNone(rd_small.take_turn("big", rd_small.BIG_AT_ONCE))
+        for fd in fds:
+            os.close(fd)
+
+    def run_watched(self, room, code="import subprocess,sys; subprocess.run([sys.executable, '-c', 'import time; time.sleep(20)'])", **cfg):
+        t0 = time.monotonic()
+        with mock.patch.object(rd_small, "room", room):
+            got = rd_small.run(dict(self.CFG, **cfg), "k", [sys.executable, "-c", code], dict(os.environ), watch=True)
+        return got, time.monotonic() - t0
+
+    def test_a_mac_that_gets_tight_stops_it_with_its_children(self):
+        for change, why in (({"disk_gb": 11.9}, "short of storage"), ({"swap_gb": 4.1}, "much swap in use"), ({"level": 2}, "short of memory")):
+            calls = iter([dict(self.ROOM)] * 3)
+            mark = "steward-child-%d-%s" % (os.getpid(), why.replace(" ", "-"))
+            code = "import subprocess,sys; subprocess.run([sys.executable, '-c', 'import time; time.sleep(20)', '%s'])" % mark
+            with self.assertRaises(rd_small.Moved) as e:
+                self.run_watched(lambda: next(calls, dict(self.ROOM, **change)), code)
+            self.assertEqual(str(e.exception), why)
+            self.assertNotEqual(os.system("pgrep -f '[s]teward-child-%s' >/dev/null" % mark[len("steward-child-"):]), 0)
+
+    def test_one_that_grows_far_over_its_limit_is_stopped(self):
+        with self.assertRaises(rd_small.Moved) as e:
+            self.run_watched(lambda: dict(self.ROOM), "x = bytearray(200 << 20); import time; time.sleep(20)", rr_small_mb=60)
+        self.assertEqual(str(e.exception), "it uses too much memory")
+
+    def test_a_quiet_run_keeps_its_result(self):
+        (rc, _s, mb), took = self.run_watched(lambda: dict(self.ROOM), "import time; time.sleep(0.4); raise SystemExit(3)")
+        self.assertEqual(rc, 3)
+        self.assertGreater(mb, 1)
+        self.assertLess(took, 10)
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS only")
+    def test_this_macs_room_can_be_read(self):
+        r = rd_small.room()
+        self.assertGreater(r["disk_gb"], 0)
+        self.assertGreaterEqual(r["swap_gb"], 0)
+
+
 class Routing(unittest.TestCase):
     """rd_run's gate in front of rd_small: a dev push, a pinned run and a run with outputs never stay here."""
 
@@ -192,6 +267,7 @@ class Routing(unittest.TestCase):
                                  under_safe_push=lambda: priority, codex_quick=lambda _j: codex,
                                  argv_refusal=lambda *_a: None, deps_dirs=lambda *_a: [], with_snapshot=stop,
                                  run_small=ran, note=lambda _m: None), \
+                mock.patch.object(rd_small, "watched", lambda *_a: False), \
                 mock.patch.object(rd_small, "decide", asked), mock.patch.dict(os.environ, env):
             for name in ("RRUN", "RRUN_REMOTE", "RRUN_STRICT"):
                 if name not in env:
@@ -224,6 +300,16 @@ class RunHere(unittest.TestCase):
                 mock.patch.object(rd_run, "record") as rec:
             rc = rd_run.run_small(CFG, "k", ["/bin/sh", "-c", "[ \"$RDOCKER_MODE$RRUN$A\" = local01 ] && exit 4"], {"A": "1"}, 0)
         self.assertEqual((rc, rec.call_args[0][0], rec.call_args[0][2]), (4, "local", 4))
+
+
+    def test_a_check_stopped_for_the_macs_sake_goes_on_to_the_pool(self):
+        with mock.patch.object(rd_small, "run", side_effect=rd_small.Moved("short of storage")), \
+                mock.patch.object(rd_run, "record") as rec, mock.patch.object(rd_run, "note") as said, \
+                mock.patch.dict(rd_run.ROUTE_EXTRA), mock.patch.dict(rd_run.VERSION):
+            self.assertIsNone(rd_run.run_small(CFG, "k", ["true"], {}, 0, watch=True))
+            self.assertFalse(rd_run.VERSION["started"])
+        rec.assert_not_called()
+        self.assertIn("short of storage", said.call_args[0][0])
 
 
 class EndToEnd(test_run.RunBase):

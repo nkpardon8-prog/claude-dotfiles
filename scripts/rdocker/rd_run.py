@@ -2162,12 +2162,20 @@ def small_or_pool(cfg, argv, wt, wait_s):
             signal.signal(s, h)
 
 
-def run_small(cfg, key, argv, env_pairs, t0):
-    """A small check (rd_small.decide) on this Mac: no slot, no worktree lane (it only reads)."""
+def run_small(cfg, key, argv, env_pairs, t0, watch=False):
+    """A small check (rd_small.decide) on this Mac: no slot, no worktree lane (it only reads). None = it was stopped
+    here to protect this Mac: the pool starts it over."""
     flush_std()
     mark_started()
     try:
-        rc, _secs, mb = rd_small.run(cfg, key, argv, dict(os.environ, RDOCKER_MODE="local", RRUN="0", **env_pairs))
+        rc, _secs, mb = rd_small.run(cfg, key, argv, dict(os.environ, RDOCKER_MODE="local", RRUN="0", **env_pairs),
+                                     watch=watch)
+    except rd_small.Moved as e:
+        note("stopped here (%s) to protect this Mac: the pool runs it from the start, ignore the output above" % e)
+        ROUTE_EXTRA["small_skip"] = route_why("stopped: %s" % e)
+        with _VERSION_LOCK:
+            VERSION["started"] = False       # nothing of it runs any more
+        return None
     except OSError as e:
         note("%s: %s" % (argv[0], e))
         rc, mb = 127, 0
@@ -2549,7 +2557,9 @@ def _rrun(argv, env_args, environ0):
             if not why_not:
                 return 0
         elif small and not why_not:
-            return run_small(cfg, small, argv, env_pairs, t0)
+            rc = run_small(cfg, small, argv, env_pairs, t0, watch=rd_small.watched(wt["slug"], small))
+            if rc is not None:
+                return rc
         elif small:
             ROUTE_EXTRA["small_skip"] = route_why(why_not)
     deps = deps_dirs(wt["top"], wt["relcwd"], argv) if wt else []

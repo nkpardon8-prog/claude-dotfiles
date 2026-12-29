@@ -249,10 +249,13 @@ that one worker, even while others sit idle.
   anywhere; a command over 8 KB (left alone before any parsing); whitespace other than space/tab. When the hook is unsure it leaves the whole command alone, and it never breaks a
   command: any internal error passes it through unchanged.
 - **Small checks run on the agent's own Mac** (`rd_small.py`): a check whose measured p90 is at most `rr_small_s`
-  (10 s) and under `rr_small_mb` (400 MB) in `small_checks.json` (from the workers' runs.log, at least 5 runs, read-only
+  (60 s) and under `rr_small_mb` (1024 MB) in `small_checks.json` (from the workers' runs.log, at least 5 runs, read-only
   checks of the listed repo only). `rrun` still starts it, prints its result line (`on local`) and logs `small_mb`. It goes to the pool
   instead (route.log `small_skip=<why>`) when this Mac is short of memory, writing to swap now or its processor is
   full and stays so for 3 minutes (it waits that long for the Mac to calm down), when 4 already run here and none ends within 20 s, when `node` or a package it needs is missing, or when 2 of its last 5 runs here went over the memory limit or twice the time (7 days).
+  One over 10 s or 400 MB has stricter limits: two at a time, started only with 15 GB of storage and 40 % of memory free and
+  at most 3 GB of swap in use; every 3 s it is looked at again and stopped (the pool starts it over, `small_skip=stopped:...`) when
+  storage falls under 12 GB, swap passes 4 GB, memory gets short or it uses twice its limit.
   `RRUN_STRICT=1` or a pin always means the pool; `"rr_small": 0` in config.json turns it off on a Mac;
   `rrun --where <cmd>` says which it is.
 - **Opt out:** `RRUN=0 <cmd>` (the hook skips it, and `rrun` itself then runs locally). The hook also
