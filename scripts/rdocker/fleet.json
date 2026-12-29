@@ -313,7 +313,7 @@
   "pool_node_major": 25,
   "browser_hosts": ["laptop"],
   "browser_also_hosts": ["nickmbp"],
-  "db_hosts": ["minim4"],
+  "db_hosts": ["minim4", "airm2"],
   "ready_hosts": ["mini-a", "mini-b"],
   "short_first_hosts": ["hp", "trialvm"],
   "push_hosts": [

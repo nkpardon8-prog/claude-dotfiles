@@ -909,8 +909,8 @@ fleet.json) is used once it answers.
   is open) the laptop also takes ONE light or normal job expected to last at most 10 minutes (`rd_pool.is_filler`); a
   second slot stays free, so a browser job that arrives starts at once. A command that also needs 8 GB or more (guard
   tier, server test type-check) keeps its own class: split it. Interactive browsing: `scripts/devtools/laptop-browser`.
-- **`db_hosts` (fleet.json, top level).** Machines that take db jobs on top of their `classes` (minim4, whose
-  Docker is the worker account's own, `share/mac-user-colima.sh`). A waiting rrun brings the runner it started with,
+- **`db_hosts` (fleet.json, top level).** Machines that take db jobs on top of their `classes` (minim4, and airm2 with a
+  2 CPU / 2 GB VM; their Docker is the worker account's own, `share/mac-user-colima.sh`). A waiting rrun brings the runner it started with,
   and one from before this key cannot find that Docker; it does not know the key either, so it never goes there.
   A failed run's containers are removed there at once, not kept: rd-doctor does not cover that engine.
 - **Memory per job (2026-11-21).** A job plans light 1 / normal 2 / db 2 / build 3 / heavy 6 GB; a db job that
