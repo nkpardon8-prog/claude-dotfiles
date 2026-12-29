@@ -120,6 +120,7 @@ import rd_small
 import rd_pool
 
 HEARTBEAT_S = 15
+GAVE_UP_ON_US_RCS = frozenset((129, 130, 143))   # before GO: the runner heard no heartbeat, or was signalled itself
 SLEEP_SKEW_S = 30          # wall clock ahead of the monotonic one by more than this since the last tick = slept
 REATTACH_ANSWER_S = 30     # a reconnect try's handshake: no first word from the runner by then = dropped
 CANCEL_S = 15              # a kill attach, start to answer
@@ -4057,6 +4058,8 @@ def attempt(h, wt, argv, env_pairs, timing, t0, job, pool, outputs=(), deps=None
             res = ("local", "every worker stayed busy for %d s" % round(give_up_s))
         elif rc == 255:
             res = ("lost", "lost %s before the command started" % label(h))
+        elif rc in GAVE_UP_ON_US_RCS and not sess.ints and sess.outdated is None:
+            res = ("lost", "%s stopped hearing from this Mac before the command started" % label(h))
         elif rc == 73 and sess.unavail:    # refused before anything ran: always safe to move on
             why = {"share=off": "its owner turned sharing off",
                    "drained": "its doctor drained it (slots.cap 0)",

@@ -621,7 +621,7 @@ that one worker, even while others sit idle.
   before GO a sleep longer than `rr_hb_timeout` re-plans the job (its setup repeats). Only when every reconnect fails do the old rules
   apply: exit **76** (`lost hp mid-run and could not reconnect; it may have run there ...`), or one
   re-run on another worker for a job that is safe to repeat (tsc, lint, vitest/jest, builds, DB jobs in
-  a pool). The worker side: before GO a lost laptop means nothing runs (`rr_hb_timeout`, 60 s); once
+  a pool). The worker side: before GO a lost laptop means nothing runs (`rr_hb_timeout`, 60 s; a link that only stalled brings the runner's 129 / 130 / 143 back, and rrun places the job again); once
   the command runs it lives on **45 min** without any client (`rr_detach_grace_s` 2700, never past its
   own cap), or only **180 s** (`rr_detach_hb_s`) once rrun had sent it an INT (Ctrl-C, a tool's TERM),
   then it is cancelled (process group TERM, KILL 10 s later; `outcome=lost rc=N`). runs.log `away_s` =

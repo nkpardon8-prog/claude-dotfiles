@@ -81,6 +81,9 @@ if os.environ.get("FAKE_SSH_HANG_DIR") and "perl" in cmd:
     while not os.path.exists(os.path.join(d, "drop")):
         time.sleep(0.05)
     sys.exit(255)                          # then the link dies
+if host in hosts("FAKE_SSH_QUIET_HOSTS") and "rrun-runner" in cmd:
+    os.read(0, 4096)                       # a stalled link: the runner heard nothing, gave up before GO, and
+    sys.exit(int(os.environ["FAKE_SSH_QUIET_RC"]))   # its exit code came through once the link recovered
 if os.environ.get("FAKE_SSH_EARLY_DROP") and "perl" in cmd:
     os.read(0, 4096)                       # the push worked; the session dies before READY
     sys.exit(255)

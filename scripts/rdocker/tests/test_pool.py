@@ -1684,6 +1684,21 @@ class PoolE2E(test_run.RunBase):
         # ONE route.log line for the invocation (2026-11-13: a host line + a `none` line double-counted)
         self.assertEqual([ln.split()[2] for ln in self.route_lines()], ["w2"])
 
+    def test_a_worker_that_stopped_hearing_us_before_go_means_the_next_worker(self):
+        """2026-12-28: this Mac's link stalled for a minute, the runners gave up in their setup, and the jobs
+        ended as infra 143 (some 130) though nothing had started."""
+        for rc in (129, 130, 143):
+            with self.subTest(rc=rc):
+                r = self.rrun("/bin/sh", "-c", "echo hi", FAKE_SSH_QUIET_HOSTS="w1", FAKE_SSH_QUIET_RC=str(rc))
+                self.assertEqual((r.returncode, r.stdout), (0, "hi\n"), r.stderr)
+                self.assertIn("w1 stopped hearing from this Mac before the command started - trying w2", r.stderr)
+                self.assertEqual(self.target(), "w2")
+                shutil.rmtree(os.path.join(self.whome["w2"], "rr"))      # w1 is the first choice again
+
+    def test_every_worker_stopped_hearing_us_never_runs_a_strict_job_here(self):
+        r = self.rrun("/bin/sh", "-c", "echo hi", RRUN_STRICT="1", FAKE_SSH_QUIET_HOSTS="w1,w2", FAKE_SSH_QUIET_RC="143")
+        self.assertEqual((r.returncode, r.stdout), (75, ""), r.stderr)
+
     def test_pool_down_runs_here_loudly_but_never_a_db_job_or_strict(self):
         """Owner (2026-11-13): "if the compute's failing then it should just run locally, but really it
         should not like to do that." Every worker unreachable: a normal job runs here with one loud line
