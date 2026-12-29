@@ -1295,6 +1295,31 @@ class Tune(unittest.TestCase):
         self.assertGreater(at_once, 1)
         self.assertEqual(nice, {os.nice(0)})
 
+    def test_a_quiet_prune_gives_way_to_a_normal_one_once_the_disk_runs_low(self):
+        """12-29: one that began with room kept nice 19 for 75 min while the jobs filled Ethan's Air."""
+        log, low = os.path.join(self.tmp, "rm.log"), os.path.join(self.tmp, "low")
+        fake = os.path.join(self.bin, "rm")                               # quiet: the disk fills while it deletes
+        with open(fake, "w") as f:
+            f.write('#!/bin/bash\n[[ "$*" == *.trash/* ]] || exec /bin/rm "$@"\nni=$(ps -o ni= -p $$)\n'
+                    'echo $ni >> "%s"\n[ $ni -le %d ] || { : > "%s"; exec sleep 40; }\nexec /bin/rm "$@"\n'
+                    % (log, os.nice(0), low))
+        os.chmod(fake, 0o755)
+        roomy, full, df = (os.path.join(self.tmp, "df-" + n) for n in ("roomy", "full", "filling"))
+        os.rename(self.fake_df(10), roomy)
+        os.rename(self.fake_df(80), full)
+        with open(df, "w") as f:
+            f.write('#!/bin/bash\n[ -e "%s" ] && exec "%s" "$@"\nexec "%s" "$@"\n' % (low, full, roomy))
+        os.chmod(df, 0o755)
+        gone, t0 = self.mirror(0, 3 * 86400), time.time()
+        r = self.mac_prune(10, RD_DF_CMD=df, RD_PRUNE_WATCH_S="0.2")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertLess(time.time() - t0, 30)
+        self.assertFalse(os.path.exists(gone))
+        self.assertEqual(os.listdir(os.path.join(self.rr, ".trash")), [])
+        nice = [int(ln) for ln in read(log).split()]
+        self.assertGreater(nice[0], os.nice(0))
+        self.assertEqual(nice[-1], os.nice(0))
+
     def test_prune_is_single_instance(self):
         m = self.mirror(0, 3 * 3600)
         lock = os.path.join(self.rr, "state", "prune.lock")

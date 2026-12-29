@@ -20,7 +20,8 @@
 #    rdocker.keep nor a KEEP_IMAGE_REPOS image (the DB images; see pin_keep_images) (the home host's
 #    janitor owns those);
 #  * `rd-tune prune` (as the rd user, e.g. a Mac worker): just the ~/rr prune below, single instance
-#    (~/rr/state/prune.lock), at low priority (nice 19; macOS taskpolicy -b, Linux ionice -c3) while the disk has room. A Mac worker
+#    (~/rr/state/prune.lock), at low priority (nice 19; macOS taskpolicy -b, Linux ionice -c3) while the disk has room, started over at
+#    normal priority once it runs low (prune_quiet). A Mac worker
 #    has no systemd: its root daemon rd-worker-mac runs this as rd every 10 min (install-worker-mac.sh copies
 #    this file to /usr/local/libexec/rd-tune); `rd-tune prune-loop [interval s]` is the same as a loop rd can
 #    start detached by itself (one per worker: ~/rr/state/prune-loop.lock; log ~/rr/log/prune.log).
@@ -34,7 +35,7 @@
 # Test hooks (env): RD_MEMINFO, RD_TEMP_FILES, RD_CAP_FILE, RD_CONF, RD_RR_ROOT, RD_STATE_DIR,
 # RD_NO_SERVICES=1, RD_DRAIN_FILE, RD_WSL=0|1, RD_BENCH_N, RD_BENCH_REF, RD_DF_CMD (prints what `df -Pk <path>` does),
 # RD_OS (default uname -s), RD_DOCKER_SOCK (a Mac's Colima socket), RR_COLIMA, RD_FINDMNT, RD_SYS_BLOCK, RD_FSTRIM,
-# RD_UID, RD_TMP_ROOT (default /tmp). `rd-tune --source` only defines the functions.
+# RD_UID, RD_TMP_ROOT (default /tmp), RD_PRUNE_WATCH_S. `rd-tune --source` only defines the functions.
 set -u
 CONF="${RD_CONF:-/etc/rdocker/tune.conf}"
 # shellcheck disable=SC2034  # HEAVY_SLOTS: read by the runner's probe via tune.conf
@@ -572,6 +573,21 @@ locked() {   # $1 = lock file, then the command
     flock($f, LOCK_EX | LOCK_NB) or exit 75;
     exec @ARGV or exit 127' "$@"
 }
+prune_quiet() {   # a low priority cannot be raised again without root: once the disk runs low, start over at normal priority
+  local rr job watch rc; rr=$(rr_root)
+  set -- /bin/bash "$SELF" __prune
+  if command -v taskpolicy >/dev/null 2>&1; then set -- taskpolicy -b "$@"
+  elif command -v ionice >/dev/null 2>&1; then set -- ionice -c3 "$@"; fi
+  set -m                                            # each in its own process group: stopped with all its deletes
+  nice -n 19 "$@" & job=$!
+  ( while sleep "${RD_PRUNE_WATCH_S:-10}"; do if disk_low "$rr"; then kill -TERM -- "-$job"; break; fi; done ) >/dev/null 2>&1 & watch=$!
+  set +m
+  trap 'kill -TERM -- "-$job" "-$watch" 2>/dev/null; exit 143' TERM INT HUP
+  wait "$job" 2>/dev/null; rc=$?
+  kill -TERM -- "-$watch" 2>/dev/null; wait "$watch" 2>/dev/null
+  if [ "$rc" -gt 128 ] && disk_low "$rr"; then exec /bin/bash "$SELF" __prune; fi
+  return "$rc"
+}
 prune_loop() {   # $1 = interval s; logs what it did (timestamped, kept under 1 MB)
   local every=${1:-600} log out; log="$(rr_root)/log/prune.log"
   case $every in ''|*[!0-9]*|0) every=600 ;; esac
@@ -636,13 +652,9 @@ case "${1:-}" in
   bench) bench ;;
   prune)   # low priority: nice 19 plus background I/O (macOS taskpolicy -b, Linux ionice -c3); a worker low
     #        on space runs it at normal priority: throttled deletes lose the race against the jobs filling ~/rr
-    set -- /bin/bash "$SELF" __prune
-    if ! disk_low "$(rr_root)"; then
-      if command -v taskpolicy >/dev/null 2>&1; then set -- taskpolicy -b "$@"
-      elif command -v ionice >/dev/null 2>&1; then set -- ionice -c3 "$@"; fi
-      set -- nice -n 19 "$@"
-    fi
-    locked "$(rr_root)/state/prune.lock" "$@" ;;
+    verb=__prune; disk_low "$(rr_root)" || verb=__prune-quiet
+    locked "$(rr_root)/state/prune.lock" /bin/bash "$SELF" "$verb" ;;
+  __prune-quiet) prune_quiet ;;
   prune-loop)   # detaches itself (own session, no terminal) once it holds the lock; prints its pid
     # shellcheck disable=SC2016  # Perl
     locked "$(rr_root)/state/prune-loop.lock" perl -MPOSIX -e '
