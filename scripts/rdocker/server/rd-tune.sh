@@ -516,12 +516,16 @@ docker_prune() {   # $1 = pressure | (empty)
          for (i = 1; i <= 2; i++) { split(w[i], a, "."); if (a[1] + 0 < 1 || (a[1] == 1 && a[2] + 0 < 42)) exit 1 } }'; then
       $t docker volume prune -f --filter "label!=rdocker.keep" >/dev/null 2>&1
     fi
-    local colima=${RR_COLIMA:-$(command -v colima || echo /opt/homebrew/bin/colima)}   # docker_up set PATH; rr_runner.pl's
-    is_mac && [ -x "$colima" ] && tmo 120 "$colima" ssh -- sudo fstrim -a >/dev/null 2>&1
+    is_mac && trim_vm
     echo "rd-tune: prune docker (disk low: unused images and volumes)"
   else
     [ "$pinned" = 1 ] && $t docker image prune -a -f --filter until=72h --filter "label!=rdocker.keep" >/dev/null 2>&1
   fi
+}
+
+trim_vm() {   # after docker_up, which set PATH; safe under running containers: only blocks no file uses go back
+  local colima=${RR_COLIMA:-$(command -v colima || echo /opt/homebrew/bin/colima)}   # rr_runner.pl's
+  [ -x "$colima" ] && tmo 120 "$colima" ssh -- sudo fstrim -a </dev/null >/dev/null 2>&1
 }
 
 prune() {
@@ -530,6 +534,7 @@ prune() {
   empty_trash "$rr"                                   # leftovers of a prune that was killed
   if disk_low "$rr"; then                             # LRU first, one entry per df; mirrors, then the store
     low=1
+    if is_mac && cooldown_ok vm-trim 600; then ( docker_up && trim_vm ); fi   # first: it costs no copy
     PRUNE_RECENT_S=0 evict "$rr" ready 0 0 "disk low"   # copies a run can do without, however new
     evict "$rr" git "$GIT_IDLE_LOW_S" 0 "disk low"
     for kind in w w2 deps; do

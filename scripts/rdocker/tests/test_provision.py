@@ -1378,6 +1378,21 @@ class Tune(unittest.TestCase):
         self.mac_prune(75, RD_DOCKER_SOCK=sock)
         self.assertEqual(self.docker_calls(log), [])
 
+    def test_a_low_mac_gives_back_its_docker_disks_empty_space_while_runs_hold_slots(self):
+        """12-29: minim4 was never idle, so 5 GB its databases no longer used stayed taken on the full volume."""
+        self.mirror(0, 60)
+        sock, _ = self.fake_docker()
+        log, colima = os.path.join(self.tmp, "colima.log"), os.path.join(self.bin, "colima")
+        with open(colima, "w") as f:
+            f.write('#!/bin/sh\necho "$*" >> "%s"\n' % log)
+        os.chmod(colima, 0o755)
+        self.hold(self.who(0, os.getpid()))
+        self.mac_prune(10, RD_DOCKER_SOCK=sock, RR_COLIMA=colima)
+        self.assertFalse(os.path.exists(log))                             # room: nothing
+        self.mac_prune(75, RD_DOCKER_SOCK=sock, RR_COLIMA=colima)
+        self.mac_prune(75, RD_DOCKER_SOCK=sock, RR_COLIMA=colima)         # not every minute
+        self.assertEqual(read(log).splitlines(), ["ssh -- sudo fstrim -a"])
+
     def test_mac_volume_prune_needs_api_1_42_on_both_ends(self):
         self.mirror(0, 60)
         sock, log = self.fake_docker()
