@@ -147,9 +147,13 @@ def _load(path):
         return {}
 
 
-def outgrown(key):
+def _over(cfg, secs, mb):
+    return secs > SLOW_X * cfg["rr_small_s"] or mb >= cfg["rr_small_mb"]
+
+
+def outgrown(cfg, key):
     rows = _load(STATE_PATH).get(key, [])
-    return sum(1 for ts, _s, _mb, over in rows if over and time.time() - ts < STATE_DAYS * 86400) >= OVER_TO_POOL
+    return sum(1 for ts, secs, mb, _over_then in rows if _over(cfg, secs, mb) and time.time() - ts < STATE_DAYS * 86400) >= OVER_TO_POOL
 
 
 def take_turn(name="small", at_once=AT_ONCE):
@@ -193,7 +197,7 @@ def decide(cfg, argv, cwd, top, slug, wait_s=CALM_WAIT_S, say=lambda text: None)
         return key, "node is not installed here"
     if any(not os.path.isdir(os.path.join(top, "node_modules", p)) for p in row.get("needs", [])):
         return key, "a package it needs is not installed here"
-    if outgrown(key):
+    if outgrown(cfg, key):
         return key, "it outgrew the limit here"
     bigger = is_bigger(row)
     turns = ("big", BIG_AT_ONCE) if bigger else ("small", AT_ONCE)
@@ -268,8 +272,9 @@ def run(cfg, key, argv, env, watch=False):
     child.returncode = os.waitstatus_to_exitcode(status)
     secs = time.monotonic() - t0
     mb = usage.ru_maxrss / (1048576.0 if sys.platform == "darwin" else 1024.0)
-    too_big = moved == ["it uses too much memory"]
-    over = secs > SLOW_X * cfg["rr_small_s"] or mb >= cfg["rr_small_mb"] or too_big
+    if moved == ["it uses too much memory"]:         # all its processes together, not only the biggest
+        mb = max(mb, SLOW_X * cfg["rr_small_mb"])
+    over = _over(cfg, secs, mb)
 
     def add(cur):
         cur = cur if isinstance(cur, dict) else {}

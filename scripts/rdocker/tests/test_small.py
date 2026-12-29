@@ -107,6 +107,13 @@ class Decide(unittest.TestCase):
                                           dict(os.environ))[0], 3)
         self.assertIn("outgrew", self.decide("npm run check:ai-kb")[1])
 
+    def test_past_runs_are_judged_by_todays_limits(self):
+        key = "scripts/check-ai-kb-corpus.mjs"
+        for secs, mb, why in ((25, 152, ""), (25, 468, ""), (130, 152, "it outgrew the limit here"), (25, 1024, "it outgrew the limit here")):
+            with open(rd_small.STATE_PATH, "w") as f:
+                json.dump({key: [[int(time.time()), secs, mb, True]] * 2}, f)
+            self.assertEqual(self.decide("npm run check:ai-kb", rr_small_s=60, rr_small_mb=1024), (key, why), (secs, mb))
+
     def test_the_shipped_list_is_within_the_limits(self):
         rows = rd_small._load(rd_small.LIST_PATH)[SLUG]
         self.assertTrue(rows)
