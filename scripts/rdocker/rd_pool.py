@@ -46,7 +46,7 @@ its install + run still finishes first. A cold estimate that proved wrong cannot
 setup_s lifts a cold worker's estimate by its measured overrun (actual prepare / the logged spred_s)
 and never prices it below this repo's slowest recent cold prepare there.
 Nothing eligible at all: plan.hosts is empty and plan.ineligible says why (rd_run: exit 77, config).
-`max_cost_s` is firm on a `ready_hosts` (slow-disk) worker, where every run killed at 30 min had been expected over it, and soft elsewhere:
+`max_cost_s` is firm on a `ready_hosts` (slow-disk) worker, where every run killed at 30 min had been expected over it, judged at its load of the moment, and soft elsewhere:
 a worker whose predicted command is over it is "slow" (slow_why) and goes first only when its
 pessimistic finish beats the best other worker's by SLOW_GAIN_RATIO (25 %) of it + SLOW_GAIN_S (15 s).
 Order (rank()): every worker that can take the job now, free or queued, by eta (the predicted finish);
@@ -2646,6 +2646,8 @@ def plan(cfg, job, slug="", deps=(), force=None, probe=None, rcache=None, fresh=
         if h.pred_s is None and h.probe is None:
             h.pred_s, h.src = model.predict(h)      # a down worker: still judged on its cost
         h.cost_s = h.pred_s                         # eligibility: no momentary load factor
+        if _f(h.entry, "ready_only") and h.run_s is not None:
+            h.cost_s = max(h.pred_s, h.run_s)       # a slow disk that is busy now makes a tiny job a long one
         h.slow = slow_why(h, h.cost_s)
         if h.slow and h.eta is not None and h.run_hi is not None and h.rank_s < h.run_hi:
             h.eta += h.run_hi - h.rank_s            # a slow worker ranks on its pessimistic run

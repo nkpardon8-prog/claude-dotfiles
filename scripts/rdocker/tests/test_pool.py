@@ -2196,6 +2196,17 @@ class Eligibility(PlanUnit):
                 if not takes:
                     self.assertIn("max_cost_s", p.ineligible[0][1])
 
+    def test_a_ready_only_worker_is_judged_as_loaded_as_it_is_now(self):
+        """80 s on the idle machine is within its 120 s, but not while other work already fills its disk and cores."""
+        for load, takes in ((0.0, True), (12.0, False)):
+            with self.subTest(load=load):
+                mini = dict(probe(warm_deps=1, load=load), setup_lanes=["ready"], **self.ev(80.0))
+                p, _ = self.plan([dict(worker("mini", 0.42), max_cost_s=120), worker("hp", 1.5)],
+                                 {"mini": mini, "hp": self.long_queue()}, top={"ready_hosts": ["mini"]})
+                self.assertEqual("mini" in self.names(p), takes)
+                if not takes:
+                    self.assertIn("max_cost_s", p.ineligible[0][1])
+
     def test_no_eligible_worker_at_all_says_why(self):
         tsc = rd_pool.classify(["npx", "tsc", "--noEmit"])
         ms = [dict(worker("a", 1.0), classes=["light"]), dict(worker("b", 0.5), classes=["db", "normal"])]

@@ -898,7 +898,7 @@ fleet.json) is used once it answers.
   A worker that cannot take the job now (short of memory, no slot of its kind, paused, share off) never
   counts as that other worker: then the down one stays in the order, tried last.
 
-- **Slow-disk machines take only loaded, short jobs** (expected to finish there within `max_cost_s`)**.** fleet.json `ready_hosts` (mini-a, mini-b: 5400 rpm disks, where copying
+- **Slow-disk machines take only loaded, short jobs** (expected to finish there within `max_cost_s`, at the load the machine has right now)**.** fleet.json `ready_hosts` (mini-a, mini-b: 5400 rpm disks, where copying
   a project's packages takes minutes): a job goes there only when its packages are in the project's own copy there or a
   ready copy of every package set it needs is waiting. They keep up to 40 ready copies, of every package set used
   there in the last two days (other machines: 6, one hour). runs.log says `setup=spare` for a job that took ready copies.
