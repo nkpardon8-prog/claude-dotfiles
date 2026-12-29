@@ -177,9 +177,10 @@ class Contention(unittest.TestCase):
     def test_curve_per_level_and_its_knee(self):
         """The per-level curve (rd_pool's ev.cont rule) of a known 3-level overlap, and rd_pool.knee on it with
         the worker's max_slots: base 2 (3 jobs gain 3 % over 2), top = max_slots (no evidence past 3:
-        flat throughput, still within 90 % of the best)."""
+        flat throughput, still within 90 % of the best). The fixture has only a few runs per level."""
         fleet = {"machines": [{"name": "hp", "roles": ["worker"], "max_slots": 6}]}
-        c = m.contention(rows(overlap_fixture()), T0, T0 + 40000, fleet)["hp"]
+        with mock.patch.object(m.rd_pool, "CONT_MIN", 5):
+            c = m.contention(rows(overlap_fixture()), T0, T0 + 40000, fleet)["hp"]
         self.assertEqual(sorted(c["curve"]), [1, 2, 3])
         for n, (k, r) in WANT_CURVE.items():
             self.assertEqual(c["curve"][n][0], k)

@@ -1034,7 +1034,7 @@ fleet.json) is used once it answers.
     (`rr_cont_aware`, 1; 0 = the constant base and no ceiling, the probe then skips the curve): the probe
     reads a per-worker contention curve from runs.log (`ev.cont`: each completed run of 5 s+ whose exact
     command ran 3+ times there gets the mean slots held during it, rounded, and its time over that
-    command's median there; the last 2,000 such runs, the 14-day window). A level counts with 5+ runs; the
+    command's median there; the last 2,000 such runs, the 14-day window). A level counts with 30+ runs; the
     fit is monotone (more jobs never faster), linear between levels, proportional past the last (no more
     throughput). From throughput n / slowdown(n) over 1 .. fleet `max_slots`: **base** = the last n still
     gaining `rr_knee_gain` (10 %) over n - 1 (clamped to 2 .. max_slots) and **top** = the largest n within

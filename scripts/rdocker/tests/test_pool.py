@@ -1366,7 +1366,7 @@ class ProbeSnippet(unittest.TestCase):
 
 
 # nickmbp's measured slowdown at 1..7 jobs (research section 5: 1.9x at 5, 3.8x at 7)
-CURVE7 = {str(n): [5, x] for n, x in zip(range(1, 8), (1.0, 1.0, 1.2, 1.5, 1.9, 2.6, 3.8))}
+CURVE7 = {str(n): [30, x] for n, x in zip(range(1, 8), (1.0, 1.0, 1.2, 1.5, 1.9, 2.6, 3.8))}
 
 
 class ContentionAware(unittest.TestCase):
@@ -1393,8 +1393,8 @@ class ContentionAware(unittest.TestCase):
         pts = rd_pool.cont_points(CURVE7)
         self.assertEqual(rd_pool.knee(lambda n: rd_pool.curve_slowdown(pts, n), 8), (3, 5))
         self.assertAlmostEqual(rd_pool.curve_slowdown(pts, 8), 3.8 * 8 / 7)
-        self.assertAlmostEqual(rd_pool.curve_slowdown(rd_pool.cont_points({"1": [5, 1.0], "3": [5, 2.0]}), 2), 1.5)
-        self.assertEqual(rd_pool.cont_points({"1": [5, 1.2], "2": [9, 1.0], "3": [4, 9.0]}), [(1, 1.2), (2, 1.2)])
+        self.assertAlmostEqual(rd_pool.curve_slowdown(rd_pool.cont_points({"1": [30, 1.0], "3": [30, 2.0]}), 2), 1.5)
+        self.assertEqual(rd_pool.cont_points({"1": [30, 1.2], "2": [40, 1.0], "3": [29, 9.0]}), [(1, 1.2), (2, 1.2)])
         self.assertEqual(rd_pool.curve_slowdown([], 7), 1.0)
         self.assertEqual(rd_pool.knee(lambda n: 1.0, 1), (1, 1))
 
@@ -1409,12 +1409,20 @@ class ContentionAware(unittest.TestCase):
             self.assertEqual(h.cfg["rr_slots_base"], 2)                  # no curve / switch off: today's base...
             self.assertNotIn("rr_conc_max", h.cfg)                       # ...and today's cap
             self.assertEqual(rd_pool.slot_cap(h), 8)
-        h = self.host(cont={"1": [5, 1.0], "2": [5, 3.0]}, rr_slots=4)   # base never under 2, top never over max_slots
+        h = self.host(cont={"1": [30, 1.0], "2": [30, 3.0]}, rr_slots=4)   # base never under 2, top never over max_slots
         rd_pool.apply_curve(h)
         self.assertEqual((h.cfg["rr_slots_base"], h.cfg["rr_conc_max"]), (2, 1))
-        h = self.host(cont={"1": [5, 1.0]}, rr_slots=4)
+        h = self.host(cont={"1": [30, 1.0]}, rr_slots=4)
         rd_pool.apply_curve(h)
         self.assertEqual((h.cfg["rr_slots_base"], h.cfg["rr_conc_max"]), (2, 4))
+
+    def test_a_few_odd_runs_at_one_level_do_not_lower_the_ceiling(self):
+        """trialvm's real curve: 11 runs that were quick by chance while 5 jobs ran, beside hundreds showing that 10
+        jobs at once run at the usual speed. The worker keeps all its slots."""
+        h = self.host(cont={"5": [11, 0.28], "6": [15, 0.84], "7": [18, 0.74], "8": [59, 1.0], "9": [53, 1.005],
+                            "10": [441, 1.0]}, rr_slots=10)
+        rd_pool.apply_curve(h)
+        self.assertEqual((h.cfg["rr_slots_base"], h.cfg["rr_conc_max"]), (10, 10))
 
     def test_score_prices_the_concurrency_the_job_joins(self):
         """A worker at 4 of its 5 with the curve runs this job at 5 jobs (1.9x): an empty slower worker that
@@ -1437,7 +1445,7 @@ class ContentionAware(unittest.TestCase):
         self.assertAlmostEqual(h.run_s, 100.0 * 2.0 / share)
         self.assertAlmostEqual(self.score(self.host(busy=4, cont=CURVE7)).run_s, 190.0)
         # a learned ceiling of 1 that leaves no free slot keeps the load term (the older run had a free slot)
-        one = {str(n): [5, x] for n, x in zip(range(1, 8), (1.0, 2.5, 3.8, 5.0, 6.2, 7.5, 8.8))}
+        one = {str(n): [30, x] for n, x in zip(range(1, 8), (1.0, 2.5, 3.8, 5.0, 6.2, 7.5, 8.8))}
         on, old = (self.score(self.host(busy=1, cont=one, load=32.0, ncpu=16, rr_cont_aware=a)) for a in (1, 0))
         self.assertEqual((on.state, old.overloaded), ("busy", True))
         self.assertGreaterEqual(on.run_s, old.run_s)

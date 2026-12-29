@@ -590,7 +590,7 @@ class QueueEstimate(unittest.TestCase):
         """A curve whose throughput keeps gaining up to 4 jobs: base 4, so with no spare room and 3 held the
         worker is free (score sets the base first; the Mover re-plans and queue_wait reads the same host).
         rr_cont_aware 0: the constant base 2, all held - it queues."""
-        cont = {"1": [5, 1.0], "2": [5, 1.0], "3": [5, 1.0], "4": [5, 1.0], "5": [5, 1.6]}
+        cont = {"1": [30, 1.0], "2": [30, 1.0], "3": [30, 1.0], "4": [30, 1.0], "5": [30, 1.6]}
         for aware, base, state in ((1, 4, "free"), (0, 2, "busy")):
             h = rd_pool.Host("hp", {"rr_slots": 8, "rr_slots_base": 2, "rr_cont_aware": aware}, {"speed": 1.0})
             h.probe, h.rtt = dict(probe(slots_cap=8, slots_busy=3, mem_free_pct=10),

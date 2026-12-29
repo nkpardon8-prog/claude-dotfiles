@@ -125,7 +125,7 @@ SPARE_GAP_S = 60.0           # rr_spare_gap_s: spare slots grow one per this man
 # and its run time over that command's median there; slowdown() trusts a level with CONT_MIN+ runs. The
 # probe keeps the last CONT_ROWS such runs. knee(): base = the last n still gaining rr_knee_gain of
 # throughput (n / slowdown) over n - 1, top = the largest n within KNEE_TOP of the best throughput.
-CONT_MIN = 5
+CONT_MIN = 30    # a few lucky or unlucky runs at one level must not halve a worker
 CONT_RUN_MIN_S = 5.0
 CONT_KEY_MIN = 3
 CONT_ROWS = 2000
