@@ -233,6 +233,9 @@ def classify(argv, outputs=None, cwd=None, pg=None):
 _BROWSER_CMD_RE = re.compile(r"""(^|[\s/;&|("'])playwright(@[\w.-]+)?\s+(test|install|install-deps|screenshot|pdf)\b"""
                              r"|mcr\.microsoft\.com/playwright")
 _BROWSER_CODE_RE = re.compile(r"""(from|import|import\(|require\()\s*\\?['"](@playwright/test|(playwright|puppeteer)(-core)?)\\?['"]""")
+# a script's text that is searched for, printed or held as a sample package.json, never run
+_ONLY_WORDS_RE = re.compile(r"""(?:\.(?:includes|indexOf|startsWith|endsWith)|\bconsole\.\w+)\(\s*(?:'[^'\n]*'|"[^"\n]*"|`[^`$]*`)"""
+                            r"""|'\{"scripts"[^'\n]*'""")
 _SCRIPT_FILE_RE = re.compile(r"(?:^|[\s;&|(\"'/])(?:bash|sh|zsh|node|tsx)\s+(?:-\S+\s+)*([\w./-]+\.(?:sh|[cm]?[jt]s))(?=$|[\s;&|)\"'])")
 
 
@@ -298,7 +301,8 @@ def runs_browser(s, cwd):
     if _BROWSER_CMD_RE.search(s) or _BROWSER_CODE_RE.search(s):
         return True
     return (cwd is not None and any(_BROWSER_CMD_RE.search(b) for b in package_script_bodies(s, _command_dirs(s, cwd)))
-            ) or any(_BROWSER_CMD_RE.search(t) or _BROWSER_CODE_RE.search(t) for t in script_code(s, cwd))
+            ) or any(_BROWSER_CMD_RE.search(_ONLY_WORDS_RE.sub("", t)) or _BROWSER_CODE_RE.search(t)
+                     for t in script_code(s, cwd))
 
 
 def project_block(name, configs):

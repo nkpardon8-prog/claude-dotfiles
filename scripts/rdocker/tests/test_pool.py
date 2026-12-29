@@ -231,6 +231,22 @@ class Classify(unittest.TestCase):
             with self.subTest(cmd=cmd):
                 self.assertEqual(rd_pool.classify(["bash", "-c", cmd], cwd=d)["cls"], cls)
 
+    def test_a_script_that_only_searches_for_or_prints_the_browser_command_is_no_browser_job(self):
+        d = os.path.join(rdmods.TEST_HOME, "browserwords")
+        os.makedirs(d, exist_ok=True)
+        for name, text, cls in (
+                ("check.mjs", "if (!text.includes('FULL=1 playwright test -c m.ts')) process.exit(1)\n", "normal"),
+                ("hint.mjs", "console.log('run: npx playwright test');\n", "normal"),
+                ("selftest.mjs", """const f = {'p.json': '{"scripts":{"e2e":"FULL=1 playwright test -c m.ts"}}\\n'}\n""", "normal"),
+                ("run.mjs", "console.log('starting'); execSync('npx playwright test')\n", "browser"),
+                ("both.mjs", "console.log('npx playwright test'); execSync('npx playwright test')\n", "browser"),
+                ("later.mjs", "const cmd = 'npx playwright test'; execSync(cmd)\n", "browser"),
+                ("inside.mjs", "console.log(`${execSync('npx playwright test')}`)\n", "browser")):
+            with open(os.path.join(d, name), "w") as f:
+                f.write(text)
+            with self.subTest(name=name):
+                self.assertEqual(rd_pool.classify(["node", name], cwd=d)["cls"], cls)
+
     def test_a_browser_job_goes_only_to_a_worker_that_lists_the_class(self):
         job = rd_pool.classify(["npx", "playwright", "test"])
         self.assertFalse(job["retry_ok"] or job["local_ok"])

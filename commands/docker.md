@@ -739,7 +739,8 @@ that one worker, even while others sit idle.
 ### Browser tests (Playwright)
 
 - `rrun npx playwright test ...` goes to a browser machine by itself: the laptop (fleet.json `browser_hosts`: all engines) or
-  Nick's MacBook Pro (`browser_also_hosts`: Chromium and Firefox). Do not pin a worker or set `RRUN_NOT` for them.
+  Nick's MacBook Pro (`browser_also_hosts`: Chromium and Firefox). Do not pin a worker or set `RRUN_NOT` for them. A script file that only searches for or
+  prints the words "playwright test" is no browser job.
 - On both, a waiting browser job takes the next free slot before other jobs, while browser jobs hold less than half of
   that machine's slots (`rr_runner.pl` `browser_first`). With none waiting, nothing changes; running jobs never stop.
 - Line order: the oldest job first, except on fleet.json `short_first_hosts` (on trial since 2026-12-26): there a job's
