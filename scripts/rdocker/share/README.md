@@ -104,7 +104,9 @@ Mac's Tailscale address only** (it refuses any address outside 100.64.0.0/10 or 
 socket, agent or X11 forwarding, no tunnels; LaunchDaemon `com.rdocker.sshd`, reloaded only when its config
 changed, so running jobs keep their links). macOS Remote Login is not switched on or off, but its sshd gets
 `DenyUsers rd` (drop-in `/etc/ssh/sshd_config.d/100-rdocker-deny-rd.conf`; the install refuses when the
-main config does not read that folder), so `rd` can only ever log in through its own sshd. Then: node for `rd`'s jobs (brew's
+main config does not read that folder), so `rd` can only ever log in through its own sshd. For admin work the Mac's owner
+may run `rd-steward-login-mac.sh <steward IP> "<public key>"` once: a second sshd (`com.rdocker.steward`, port 2223)
+for root with that one key from that one address; `rd-steward-login-mac.sh off` removes it. Then: node for `rd`'s jobs (brew's
 node; fleet.json `pool_node_major`, a mismatch is reported, never upgraded for you), with `--docker` colima +
 docker via brew, SwiftBar (brew cask when missing) with the plugin in its plugin folder, and finally
 `install-worker-mac.sh` (below). It ends with `LISTEN-OK <ip>:2222 only` and a status summary. It never

@@ -23,13 +23,14 @@ act() { if [ "$DRY" = 1 ]; then echo "would run: $*"; else "$@"; fi; }
 made() { [ -f "$MADE" ] && sed -n "s/^$1 //p" "$MADE"; return 0; }
 
 # 1. services. The worker daemon first and on its own: its last act is to give the Mac its normal sleep back.
-for l in worker reporter-rd rrmount runs-public doctor power sshd; do
+for l in worker reporter-rd rrmount runs-public doctor power sshd steward; do
   p="$R/Library/LaunchDaemons/com.rdocker.$l.plist"
   if launchctl print "system/com.rdocker.$l" >/dev/null 2>&1; then
     act launchctl bootout "system/com.rdocker.$l" || say "com.rdocker.$l did not stop cleanly"
   fi
   [ ! -f "$p" ] || act rm -f "$p"
 done
+[ ! -d "$R/etc/ssh/rdocker-steward" ] || act rm -rf "$R/etc/ssh/rdocker-steward"    # rd-steward-login-mac.sh
 if [ -f "$R/var/db/rdocker-disablesleep" ]; then
   act pmset -a disablesleep 0
   act rm -f "$R/var/db/rdocker-disablesleep"
