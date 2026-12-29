@@ -118,7 +118,7 @@ import unicodedata
 PREFILTER = ("test:db", "rehearse:migrations", "test-with-db", "check:db-all", "run-guard-tier",
              "check:server-test-typecheck", "--noEmit", "vitest", "check", "lint", "typecheck",
              "type-check", "verify", "test", "jest", "eslint", "max-old-space-size", "build", "tsc",
-             "npm t", "route-matrix-extract")
+             "npm t", "route-matrix-extract", "demo-endpoints")
 SKIP_MARKERS = ("rrun", "RRUN=0", "real-od/", "doctor-drive", "--approve=browser")
 # A local coordinator that fans its own work out to the pool (dentall `run-guard-tier.mjs <tier> --fanout N`):
 # it must stay on the agent's machine; its children are explicit `rrun ... --shard k/N` jobs.
@@ -175,11 +175,14 @@ CHECKER_ALLOW = {
     "check:patient-link-origins", "check:rls-coverage", "check:tenant-context-coverage", "check:update-record",
     "check:upload-scan-coverage", "check:workflow-test-coverage"}
 CHECKER_BODY_RE = re.compile(r"node (--max-old-space-size=[0-9]+ )?scripts/check-[A-Za-z0-9._-]+\.mjs")         # fullmatch
-# 4 GB checkers (rd_pool._BIG_CHECK_RE) that no package.json script names, by path in the repo; a --write* run stays here
-# dentall's demo generator: only `--check` is read-only. Without it, it writes source files in this checkout,
-# and rrun copies nothing back for it, so that form stays here whatever pattern matches.
+# dentall's 3-4 GB generators (rd_pool._BIG_CHECK_RE), by path in the repo: (the exact arguments of the form that
+# writes, every file it writes). That form goes with the files named (`rrun --outputs`), so they come back; any other
+# writing form stays here, whatever pattern matches: its files would be lost on the worker.
 GEN_SCRIPT, GEN_FILE = "gen:demo-endpoints", "gen-demo-endpoints.mjs"
-NODE_ALLOW = {"scripts/route-matrix-extract.mjs", "client/scripts/" + GEN_FILE}
+GENERATORS = {
+    "scripts/route-matrix-extract.mjs": (["--write-baseline"], ["scripts/route-matrix.baseline.txt"]),
+    "client/scripts/" + GEN_FILE: ([], ["client/src/demo/generated/endpoints.gen.ts", "client/src/demo/api.demo.ts"])}
+NODE_ALLOW = set(GENERATORS)         # no package.json check script names them
 CHECKER_NAME_RE = re.compile(r"^(check|verify|lint|typecheck|type-check)([:._-]|$)")
 # a checker's body (and a `node` script's npm body) must not attach a debugger, measure coverage,
 # update, watch, or set ANY variable first
@@ -641,6 +644,9 @@ def rewrite_segment(cmd, shape, s, e, op, patterns=None, depth=0, builds=None, c
     if UNSAFE_IN_SEGMENT.search("".join(text)):
         return why_no(why, "unsafe-segment")
     flags = "".join("-e %s " % n for n in dict.fromkeys(list(fwd) + names))
+    files = generated_files(decoded(cmd, s, e, subs)[0], seg_cwd)
+    if files:
+        flags += "--outputs %s " % ",".join(files)
     tail = cmd[head[0]:e]
     if head[1] in TOOLS and seg_cwd and pnpm_root(seg_cwd, git_top(seg_cwd)):
         tail = "pnpm exec " + tail                            # a worker's PATH has no node_modules/.bin
@@ -1196,6 +1202,34 @@ def node_check_script(core, cwd, top):
         d = os.path.dirname(d)
 
 
+def generated_files(dec, cwd):
+    """-> the files, relative to cwd, that this segment (its shell-decoded words) writes when it is exactly the
+    writing form of one of GENERATORS in an npm repo, else []."""
+    top = git_top(cwd) if cwd and dec else None
+    core = core_words(dec) if top else []
+    job = parse_job(core)
+    if job and job.get("script") == GEN_SCRIPT and job["runner"] == "npm":
+        pkg = os.path.join(cwd, os.path.expanduser(job["prefix"] or "."))
+        if script_body(os.path.normpath(pkg), top, GEN_SCRIPT) != "node scripts/" + GEN_FILE:
+            return []
+        script, args = os.path.join(pkg, "scripts", GEN_FILE), job["args"]
+    elif core and core[0] == "node":
+        rest = core[1:]
+        while rest and NODE_FLAG_RE.fullmatch(rest[0]):
+            rest = rest[1:]
+        if not rest:
+            return []
+        script, args = os.path.join(cwd, rest[0]), rest[1:]
+    else:
+        return []
+    rtop, target = os.path.realpath(top), os.path.realpath(script)
+    writing, files = GENERATORS.get(os.path.relpath(target, rtop), (None, []))
+    lock = nearest(os.path.dirname(os.path.dirname(target)), rtop, NPM_LOCKS + OTHER_LOCKS)
+    if args != writing or not os.path.isfile(target) or not lock or lock[1] in OTHER_LOCKS:
+        return []
+    return [os.path.relpath(os.path.join(rtop, f), os.path.realpath(cwd)) for f in files]
+
+
 def judge(words, cwd, pattern_hit, dec=None, quoted=False, why=None):
     """Should this segment go to rrun? pattern_hit: rr_route_patterns matched. words = masked words; dec =
     the segment's shell-DECODED words (trailing redirects cut) or None; quoted = it had quoting. Every
@@ -1215,6 +1249,8 @@ def judge(words, cwd, pattern_hit, dec=None, quoted=False, why=None):
         return why_no(why, "server", False)
     if any(re.match(r"UPDATE_\w*=", w) for w in dec[:len(dec) - len(core)]):
         return why_no(why, "update-env", False)               # an UPDATE_* prefix may mean "write"
+    if generated_files(dec, cwd):
+        return True                                           # rewrite_segment names its files
     if any(w.startswith(LONG_VETO) for w in core):
         return why_no(why, "veto-flag", False)
     job = parse_job(core)

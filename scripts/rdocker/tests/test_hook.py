@@ -333,14 +333,27 @@ class DemoGeneratorAndTscShapes(HookBase):
             with self.subTest(cmd=cmd):
                 self.assertEqual(self.rewritten(cmd), want)
 
-    def test_the_writing_form_stays_here(self):
-        # rrun copies no source file back: a routed write run would silently lose its output
-        for cmd in ("cd client && npm run gen:demo-endpoints",
-                    "npm --prefix client run gen:demo-endpoints",
-                    "cd client && npm run gen:demo-endpoints --check",   # npm's flag: the script still writes
-                    "node client/scripts/gen-demo-endpoints.mjs",
-                    "cd client && node scripts/gen-demo-endpoints.mjs",
-                    "node --max-old-space-size=8192 client/scripts/gen-demo-endpoints.mjs",   # heavy-heap pattern
+    def test_the_writing_form_routes_with_its_files_named(self):
+        top = "--outputs client/src/demo/generated/endpoints.gen.ts,client/src/demo/api.demo.ts "
+        client = "--outputs src/demo/generated/endpoints.gen.ts,src/demo/api.demo.ts "
+        for cmd, want in (
+                ("cd client && npm run gen:demo-endpoints", "cd client && rrun " + client + "npm run gen:demo-endpoints"),
+                ("npm --prefix client run -s gen:demo-endpoints 2>&1 | tail -3",
+                 "rrun " + top + "npm --prefix client run -s gen:demo-endpoints 2>&1 | tail -3"),
+                ("node client/scripts/gen-demo-endpoints.mjs && git diff --stat",
+                 "rrun " + top + "node client/scripts/gen-demo-endpoints.mjs && git diff --stat"),
+                ("cd client && node scripts/gen-demo-endpoints.mjs",
+                 "cd client && rrun " + client + "node scripts/gen-demo-endpoints.mjs"),
+                ("node --max-old-space-size=8192 client/scripts/gen-demo-endpoints.mjs",
+                 "rrun " + top + "node --max-old-space-size=8192 client/scripts/gen-demo-endpoints.mjs")):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.rewritten(cmd), want)
+
+    def test_an_unknown_writing_form_stays_here(self):
+        # a run whose written files are not known would lose them on the worker
+        for cmd in ("cd client && npm run gen:demo-endpoints --check",   # npm's flag: the script still writes
+                    "node client/scripts/gen-demo-endpoints.mjs --out x.ts",
+                    "npm --prefix client run gen:demo-endpoints -- --out x.ts",
                     "cd client && npm run dev", "node server.js",
                     "RRUN=0 node client/scripts/gen-demo-endpoints.mjs --check"):
             with self.subTest(cmd=cmd):
@@ -731,6 +744,10 @@ class ClosedGaps(HookBase):
                 ("node scripts/check-tenant-context-coverage.mjs > /tmp/t.log 2>&1",
                  "rrun node scripts/check-tenant-context-coverage.mjs > /tmp/t.log 2>&1"),
                 ("node scripts/route-matrix-extract.mjs", "rrun node scripts/route-matrix-extract.mjs"),   # NODE_ALLOW
+                ("node scripts/route-matrix-extract.mjs --write-baseline 2>&1 | tail -2",
+                 "rrun --outputs scripts/route-matrix.baseline.txt node scripts/route-matrix-extract.mjs --write-baseline 2>&1 | tail -2"),
+                ("cd client && node ../scripts/route-matrix-extract.mjs --write-baseline",
+                 "cd client && rrun --outputs ../scripts/route-matrix.baseline.txt node ../scripts/route-matrix-extract.mjs --write-baseline"),
                 # an exact CHECKER_ALLOW name whose body is exactly `node [heap flag] scripts/check-<x>.mjs`
                 ("npm run -s check:update-record 2>&1 | tail", "rrun npm run -s check:update-record 2>&1 | tail"),
                 ("npm run check:tenant-context-coverage", "rrun npm run check:tenant-context-coverage"),
@@ -740,7 +757,8 @@ class ClosedGaps(HookBase):
                 self.assertEqual(self.at(cmd), want)
         for cmd in ("node scripts/check-small.mjs",                    # no package.json script runs it
                     "node scripts/gen-demo-endpoints.mjs",             # not a check
-                    "node scripts/route-matrix-extract.mjs --write-baseline",   # writes into the worktree
+                    "node scripts/route-matrix-extract.mjs --write-baseline --fix",   # not the known writing form
+                    "node client/scripts/route-matrix-extract.mjs --write-baseline",
                     "node client/scripts/route-matrix-extract.mjs",    # NODE_ALLOW is by exact path
                     "node scripts/check-writes.mjs",                   # its script writes (--write)
                     "npm run check:writes", "npm run check:cov",       # body writes / coverage

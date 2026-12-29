@@ -160,10 +160,12 @@ that one worker, even while others sit idle.
     exist on the worker). Only for a `node_modules` rrun installs there (the nearest npm lockfile dir
     at or above the cwd, or from the repo root a first-level package with its own npm lockfile); any
     other path (`/usr/local/bin/vitest`, another repo, a dir with no lockfile) stays here;
-  - dentall's demo generator, **only its read-only check**: `npm [--prefix client] run gen:demo-endpoints -- --check`
-    and `node [client/]scripts/gen-demo-endpoints.mjs --check` (rrun installs `server/`'s packages for it). The
-    writing form stays here even when a pattern matches: rrun copies no source file back (only build outputs
-    and `--outputs`), so a pool run would lose what it generated;
+  - dentall's two big generators (3-4 GB): the demo generator (`npm [--prefix client] run gen:demo-endpoints`,
+    `node [client/]scripts/gen-demo-endpoints.mjs`; rrun installs `server/`'s packages for it) and
+    `node scripts/route-matrix-extract.mjs`. Their checks go as typed. Their exact writing forms (no argument;
+    `--write-baseline`) go as `rrun --outputs <every file they write> ...` (`GENERATORS` in the hook), so the files
+    come back; any other writing form stays here. Inside your own script or an `rrun bash -c '...'` nothing is
+    added: name the files yourself;
   - `npm test` / `npm t` / `npm run test*` / `typecheck*` / `type-check*` / `lint*`, when package.json
     defines the script and its body does not watch, serve, fix or write files;
   - `npm run build` in a package dir `rr_outputs` maps (rrun copies the output back; a shell line that also runs
@@ -197,7 +199,7 @@ that one worker, even while others sit idle.
       ONLY `node [that flag] <file>` (dentall's `node scripts/check-update-record.mjs`, a selftest a
       check script names). Never with an `UPDATE_*=` prefix on the command. A file no package.json
       script names (a one-off selftest the guard tier runs) stays here, except the paths in `NODE_ALLOW`
-      (`scripts/route-matrix-extract.mjs`, 4 GB; its `--write-baseline` run stays here).
+      (the two generators above).
     - Script names: the name veto (watch / dev / serve / e2e / ui / fix / update / snap / coverage /
       cov / debug / inspect / install ...) applies to EVERY script. Exempt only an exact list of
       dentall checkers (`CHECKER_ALLOW` in the hook: `check:update-record`, `check:rls-coverage`,

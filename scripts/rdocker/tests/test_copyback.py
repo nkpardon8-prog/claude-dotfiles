@@ -96,6 +96,31 @@ class CopyBackE2E(test_run.RunBase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(os.listdir(os.path.join(self.wt, "dist")), ["c.txt"])
 
+    def test_a_named_output_that_git_tracks_is_there_for_the_command_and_comes_back(self):
+        # a generator that reads its own output file (dentall's api.demo.ts holds a generated block)
+        wfile(os.path.join(self.wt, "gen", "a.txt"), "head\n")
+        wfile(os.path.join(self.wt, "gen", "other.txt"), "other\n")
+        self.git("-C", self.wt, "add", "gen")
+        self.git("-C", self.wt, "commit", "-qm", "gen")
+        for _ in range(2):                       # the second run meets what the first one wrote on the worker
+            r = self.rrun("--outputs", "gen", "/bin/sh", "-c", "cat gen/a.txt && echo more >> gen/a.txt")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(r.stdout, "head\n")
+            self.assertEqual(self.read(os.path.join(self.wt, "gen", "a.txt")), "head\nmore\n")
+            self.assertEqual(self.read(os.path.join(self.wt, "gen", "other.txt")), "other\n")
+            self.git("-C", self.wt, "checkout", "-q", "--", "gen")
+
+    def test_an_output_file_edited_here_during_the_run_is_kept(self):
+        mine = os.path.join(self.wt, "gen.txt")
+        wfile(mine, "old\n")
+        r = self.rrun("--outputs", "gen.txt", "/bin/sh", "-c", "echo new > gen.txt; echo edited > '%s'" % mine)
+        self.assertEqual(r.returncode, 76, r.stderr)
+        self.assertIn("gen.txt was edited here while the job ran", r.stderr)
+        self.assertEqual(self.read(mine), "edited\n")
+        r = self.rrun("--outputs", "gen.txt", "/bin/sh", "-c", "echo new > gen.txt")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.read(mine), "new\n")
+
     def test_failed_build_copies_nothing(self):
         wfile(os.path.join(self.wt, "dist", "keep.txt"), "keep")
         r = self.rrun("--outputs", "dist", "/bin/sh", "-c", "mkdir -p dist && echo half > dist/x.txt; exit 2")

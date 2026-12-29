@@ -1842,6 +1842,8 @@ sub prepare_mirror {
         my $p = "$mirror/$rel";
         if (-l $p || -f _) { unlink $p } elsif (-d _) { remove_tree($p) }
     }
+    # the ones git tracks come back: a generator may read its own output
+    git('-C', $mirror, 'checkout', '-q', '-f', '--detach', $h{sha}) if @{ $h{outputs} };
     $envlist = "$wdir/.$h{repo_slug}-$h{wt12}.envlist";
     delete_env_files(1);                    # leftovers of a run that was killed -9
     for my $rel (@{ $h{deleted} }) {

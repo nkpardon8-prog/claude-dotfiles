@@ -2568,7 +2568,7 @@ def _rrun(argv, env_args, environ0):
             ROUTE_EXTRA["small_skip"] = route_why(why_not)
     deps = deps_dirs(wt["top"], wt["relcwd"], argv) if wt else []
     try:
-        wt = with_snapshot(cfg, wt, deps) if wt else wt
+        wt = dict(with_snapshot(cfg, wt, deps), outs=output_shas(wt["top"], outputs)) if wt else wt
     except (RunError, OSError) as e:
         return infra(EXIT_NEVER_RAN, "could not read this worktree's files (%s); never ran" % e, "rerun it")
     if not opts.where:
@@ -4355,17 +4355,32 @@ def copy_back(cfg, wt, outputs):
     if p.returncode != 0:
         return p.stderr.decode("utf-8", "replace").strip()[-200:] or "exit %d" % p.returncode
     try:
-        n = extract_outputs(wt["top"], p.stdout, outputs)
+        n = extract_outputs(wt["top"], p.stdout, outputs, wt.get("outs"))
     except (RunError, OSError, tarfile.TarError) as e:
         return str(e)
     note("copied back %s (%d files)" % (", ".join(outputs), n))
     return None
 
 
-def extract_outputs(top, data, outputs):
+def file_sha(path):
+    """-> the sha1 of a regular file, else None."""
+    if regular_file(path, follow=False) is None:
+        return None
+    with open(path, "rb") as f:
+        return hashlib.sha1(f.read()).hexdigest()
+
+
+def output_shas(top, outputs):
+    """-> {output: file_sha} as the run starts, for every output that is not a folder."""
+    paths = {o: os.path.join(top, o) for o in outputs}
+    return {o: file_sha(p) for o, p in paths.items() if not os.path.isdir(p)}
+
+
+def extract_outputs(top, data, outputs, before=None):
     """Unpack a tar of `outputs` into a staging dir inside the worktree, then rename each output
     into place (the old one is moved aside first and deleted). Only regular files and dirs under a
-    declared output are accepted; anything else refuses the whole copy. -> files written."""
+    declared output are accepted; anything else refuses the whole copy. before (output_shas): an output
+    file edited here since then is never replaced: the whole copy is refused. -> files written."""
     import shutil
     import tempfile
     rtop = os.path.realpath(top)
@@ -4393,6 +4408,10 @@ def extract_outputs(top, data, outputs):
                     n += 1
                 else:
                     raise RunError("refusing %s in the outputs (only files and dirs)" % m.name)
+        for o, sha in (before or {}).items():
+            new, now = os.path.join(stage, o), file_sha(os.path.join(top, o))
+            if os.path.lexists(new) and now not in (None, sha, file_sha(new)):
+                raise RunError("%s was edited here while the job ran; your version is kept" % o)
         for k, o in enumerate(outputs):
             new, dst = os.path.join(stage, o), os.path.join(top, o)
             if not os.path.lexists(new):
