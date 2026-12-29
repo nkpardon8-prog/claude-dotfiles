@@ -100,12 +100,12 @@ class Decide(unittest.TestCase):
             self.assertIn("could not be read", self.decide("npm run check:ai-kb")[1])
 
     def test_two_runs_over_a_limit_send_it_back_to_the_pool(self):
-        key = "scripts/check-ai-kb-corpus.mjs"
-        for n in (1, 2):
-            self.assertEqual(self.decide("npm run check:ai-kb"), (key, ""))
-            self.assertEqual(rd_small.run(dict(CFG, rr_small_mb=0), key, [sys.executable, "-c", "raise SystemExit(3)"],
+        key, limit = "scripts/check-ai-kb-corpus.mjs", {"rr_small_mb": 90}
+        for _ in range(2):
+            self.assertEqual(self.decide("npm run check:ai-kb", **limit), (key, ""))
+            self.assertEqual(rd_small.run(dict(CFG, **limit), key, [sys.executable, "-c", "x = bytearray(120 << 20); raise SystemExit(3)"],
                                           dict(os.environ))[0], 3)
-        self.assertIn("outgrew", self.decide("npm run check:ai-kb")[1])
+        self.assertIn("outgrew", self.decide("npm run check:ai-kb", **limit)[1])
 
     def test_past_runs_are_judged_by_todays_limits(self):
         key = "scripts/check-ai-kb-corpus.mjs"
