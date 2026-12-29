@@ -534,6 +534,17 @@ def is_build(argv):
     return bool(BUILD_RE.search(" ".join(argv)))
 
 
+_BUNDLE_SETUP_RE = re.compile(r"^(cd|set|export|echo|:)(\s|$)|^\w+=\S*$")
+
+
+def build_in_bundle(argv):
+    """A shell line that builds and also runs other steps (tests, type-checks): the steps are the job, not the build."""
+    if len(argv) < 3 or os.path.basename(argv[0]) not in _SHELLS or not is_build(argv):
+        return False
+    steps = (p.strip(" \t(){}") for p in re.split(r"&&|\|\||[;\n]", argv[-1]))
+    return any(p and not _BUNDLE_SETUP_RE.match(p) and not BUILD_RE.search(p) for p in steps)
+
+
 def build_pkg_dir(relcwd, argv):
     """Repo-relative package dir a `npm run build` argv builds (relcwd + --prefix), or None."""
     d = relcwd

@@ -2524,13 +2524,17 @@ def _rrun(argv, env_args, environ0):
         else:
             return fallback(argv, env_pairs, "cannot use the Mac mini here (%s)" % str(e).strip(), t0)
     outputs = resolve_outputs(cfg, wt, argv, opts)
-    if not opts.where and rd_pool.is_build(argv) and not outputs:
-        # builds go to the pool only with known outputs (rr_outputs): any other build (the npm
-        # shim sends every top-level `npm run build` here) runs on this machine, silently
+    unnamed_build = not opts.where and rd_pool.is_build(argv) and not outputs
+    if unnamed_build and rd_pool.build_in_bundle(argv):
+        note("its build output stays on the worker (to bring it back: rrun --outputs <dir> <command>)")
+    elif unnamed_build:
+        # a plain build goes to the pool only with known outputs (rr_outputs); any other runs on this
+        # machine: silently for a bare `npm run build` (the npm shim sends every one here)
         if os.environ.get("RRUN_STRICT") == "1":
             return infra(EXIT_NEVER_RAN, "this command builds and the pool does not know which files to bring back; "
                          "RRUN_STRICT=1: not running it on this machine", "name them: rrun --outputs <dir> <command>")
-        return run_local(argv, env_pairs)
+        return run_local(argv, env_pairs, None if os.path.basename(argv[0]) in ("npm", "pnpm", "yarn", "bun") else
+                         "the pool does not know which files this build writes (rrun --outputs <dir> <command>)")
     job, wt = classify_job(cfg, wt, argv, outputs, os.getcwd())
     if under_safe_push():
         job = dict(job, priority=True)

@@ -1989,7 +1989,7 @@ class CodexSandbox(RunBase):
 
     def test_a_build_without_known_outputs_runs_here_except_in_strict_mode(self):
         marker = os.path.join(self.d, "ran")
-        cmd = ("/bin/sh", "-c", "touch %s; : npm run build" % marker)
+        cmd = ("/bin/sh", "-c", ": > %s; : npm run build" % marker)
         r = self.rrun(*cmd, RRUN_STRICT="1")
         self.assertEqual(r.returncode, 75, r.stderr)
         self.assertIn("RRUN_STRICT=1: not running it on this machine", r.stderr)

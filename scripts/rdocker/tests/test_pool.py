@@ -419,6 +419,13 @@ class Classify(unittest.TestCase):
                            (["npx", "tsc", "-p", "tsconfig.json"], False)):
             with self.subTest(argv=argv):
                 self.assertEqual(rd_pool.is_build(argv), want)
+        for text, want in (("set -e; npm --prefix a test; npm --prefix a run build", True), ("npm test && npm run build", True),
+                           ("npx tsc --noEmit\nnpm run build", True), ("cd client && npm run build", False),
+                           ("set -e; cd client; NODE_ENV=production npm run build", False), ("npm run build", False),
+                           ("npm test", False)):
+            with self.subTest(text=text):
+                self.assertEqual(rd_pool.build_in_bundle(["bash", "-c", text]), want)
+        self.assertFalse(rd_pool.build_in_bundle(["npm", "run", "build"]))
         self.assertEqual(rd_pool.build_pkg_dir("server", ["npm", "run", "build"]), "server")
         self.assertEqual(rd_pool.build_pkg_dir("", ["npm", "--prefix", "client", "run", "build"]), "client")
         self.assertEqual(rd_pool.build_pkg_dir("server", ["npm", "--prefix=../admin-client", "run", "build"]),

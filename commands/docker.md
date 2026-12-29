@@ -166,7 +166,8 @@ that one worker, even while others sit idle.
     and `--outputs`), so a pool run would lose what it generated;
   - `npm test` / `npm t` / `npm run test*` / `typecheck*` / `type-check*` / `lint*`, when package.json
     defines the script and its body does not watch, serve, fix or write files;
-  - `npm run build` in a package dir `rr_outputs` maps (rrun copies the output back), and everything in
+  - `npm run build` in a package dir `rr_outputs` maps (rrun copies the output back; a shell line that also runs
+    tests or checks goes to the pool too, its build output stays there without `--outputs`), and everything in
     `rr_route_patterns`: `npm [--prefix X] run test:db[:rls]`, `release:rehearse:migrations`,
     `node .../test-with-db.mjs`, `check:db-all`, `node .../run-guard-tier.mjs`,
     `check:server-test-typecheck`, `tsc ... --noEmit`, a whole `vitest run` / `jest` suite, `eslint .`,

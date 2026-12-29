@@ -136,6 +136,20 @@ class CopyBackE2E(test_run.RunBase):
         st = json.loads(self.read(rd_common.RRUN_STATE.replace(rdmods.TEST_HOME, self.home)))
         self.assertEqual(st["last"]["target"], "mini")                    # the remote build
 
+    def test_a_build_with_other_steps_goes_to_the_pool_and_a_build_that_stays_says_so(self):
+        wfile(os.path.join(self.wt, "client", "package.json"), "{}")
+        r = self.rrun("/bin/sh", "-c", "set -e; pwd; npm --prefix client run build")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(os.path.realpath(self.mirror()), r.stdout)
+        self.assertIn("its build output stays on the worker", r.stderr)
+        self.assertIn("rrun: pass", r.stderr)
+        os.unlink(self.sshlog)
+        r = self.rrun("/bin/sh", "-c", "cd client && npm run build")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("running on the laptop", r.stderr)
+        self.assertIn("--outputs", r.stderr)
+        self.assertFalse(os.path.exists(self.sshlog))
+
 
 if __name__ == "__main__":
     unittest.main()
