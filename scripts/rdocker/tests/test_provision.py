@@ -1429,7 +1429,7 @@ class Tune(unittest.TestCase):
         open(lock, "a").close()
         self.hold(lock)
         self.mac_prune(75, RD_DOCKER_SOCK=sock)
-        self.assertEqual(self.docker_calls(log), [])
+        self.assertEqual({c.split(" ", 1)[1] for c in self.docker_calls(log)}, {"info"})     # asked, not touched
 
     def test_mac_disk_fine_only_the_normal_docker_pass(self):
         sock, log = self.fake_docker()
