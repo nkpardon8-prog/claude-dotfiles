@@ -33,7 +33,6 @@
       "user": "rd",
       "os": "linux",
       "roles": [
-        "home",
         "worker"
       ],
       "speed": 1.52,
@@ -241,6 +240,7 @@
       "name": "trialvm",
       "max_cost_s": 1,
       "roles": [
+        "home",
         "worker"
       ],
       "enabled": true,

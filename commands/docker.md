@@ -10,6 +10,14 @@ description: Remote Docker on the fleet's always-on Docker host (the `home` mach
 `scripts/rdocker/fleet.json` (the source of truth for which machine that is). This file and `rdocker`
 output still call it "the mini", and "the laptop" means the Mac you are on. Every Mac is a client.
 
+**The host is `trialvm` since 2026-12-30** (hp is down; what ran on hp is still on hp's disk). It started empty and is also
+a pool worker. That machine takes logins through Tailscale's own ssh, which forwards only sockets in the user's own
+folders, so a user unit there (`server/rd-docker-relay.service`, `.py`) offers Docker on `/run/user/1001/rd-docker.sock`
+and each client Mac's `~/.config/rdocker/config.json` has that path as `remote_socket`. To move the host: the `home` role
+in fleet.json, `IS_HOME=1` in the machine's `/etc/rdocker/tune.conf` (else its cleaner prunes agents' stopped containers),
+`live-restore` in its `/etc/docker/daemon.json`, then on every client Mac `ssh_hostname`, `host_ip` and `remote_socket`
+(`/var/run/docker.sock` on a machine with ordinary sshd) and `rdocker sync-fleet`.
+
 **Running ON the Docker server (the fleet's Docker host)?** (`~/.local/bin/docker` missing.) Then docker is
 its own local engine and nothing here routes it: no shim, no port mirrors, no `rrun`, no `rdocker`
 command. Use docker normally. The Macs' janitor still sweeps this engine, so a DB that must survive
@@ -699,7 +707,7 @@ that one worker, even while others sit idle.
   runs, a run that called `docker` on the worker, an interrupted or hedged run, a sharded run with a lost
   or local shard, a missing-test-DB run, and exit codes 65/69/70/72/73/75/76/77/78/124 or from a signal. A sharded run is one entry (keyed on
   the unsharded command), saved after every shard ended. Hits show as target `cache` in `route.log`.
-- **Pool cache: the same results, shared by every agent Mac (`~rd/rr/rcache/` on the home worker, hp).**
+- **Pool cache: the same results, shared by every agent Mac (`~rd/rr/rcache/` on the home worker).**
   This Mac's cache is checked first, then the pool's. The pool lookup rides on the placement probe rrun
   already sends to hp, so a miss costs no extra round trip, and a valid hit (signed, current node major)
   is replayed as soon as hp answers, without waiting for the other workers' probes (those probe ssh
@@ -730,8 +738,8 @@ that one worker, even while others sit idle.
   expired (the job's cap + 10 min). A waiter also never waits longer than its OWN job's cap (one deadline,
   whoever holds the lease meanwhile); then it runs the job itself. Ctrl-C on a waiter just exits (130). After printing its result the
   owner uploads in one detached ssh and never waits for it; a failed upload only loses the share.
-  `RRUN_CACHE=0` skips both tiers (no lookup, no wait, no upload; this Mac's tier still saves). If hp is
-  unreachable, only this Mac's tier is used. `rrun --where` adds a `pool cache (hp):` line (hit / in flight /
+  `RRUN_CACHE=0` skips both tiers (no lookup, no wait, no upload; this Mac's tier still saves). If the home
+  worker is unreachable, only this Mac's tier is used. `rrun --where` adds a `pool cache (hp):` line (hit / in flight /
   miss / did not answer). `route.log`: hits show as target `pcache`, and every pool-eligible run has
   `pcache=hit|miss|inflight|waited-hit|waited-miss` (+ `pwait_s`). rd-tune prunes the store every 30 min:
   expired entries and dead leases, then least recently used over 512 MB (`RCACHE_MAX_MB`). Config:

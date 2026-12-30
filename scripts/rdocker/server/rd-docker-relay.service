@@ -1,0 +1,11 @@
+[Unit]
+Description=Docker API for the agent Macs, on a socket Tailscale ssh may forward (user unit of rd)
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/bin/python3 %h/.local/share/rdocker/rd-docker-relay.py %t/rd-docker.sock
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=default.target
