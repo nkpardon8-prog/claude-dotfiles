@@ -140,6 +140,56 @@ my $VM_DISK_GB = 20;     # colima --disk (GB, sparse; owner 2026-11-22: 20 is pl
 # changed when it stops, so that is set back too.
 my $VM_CLOCK = 'systemctl disable --now systemd-timesyncd && python3 -c "import ctypes, struct; '
     . 'b = ctypes.create_string_buffer(256); struct.pack_into(\"I\", b, 0, 2); ctypes.CDLL(None).adjtimex(b)"';
+# Holds the VM's clock on this Mac's: Lima corrects only gaps over 0.1 s, and a database a few ms behind calls a job
+# written with the Mac's time "not due yet". Behind: one step forward; ahead: the clock runs slower until it is right,
+# so now() never goes back. One per Mac; it ends with the VM. A gap smaller than half the round trip is left alone.
+my $CLOCK_HOLD = <<'HOLD';
+use strict; use warnings; use Fcntl qw(:flock); use IPC::Open2; use Time::HiRes qw(time sleep);
+my ($colima, $lock) = @ARGV;
+open(my $l, '>>', $lock) or exit 1;
+flock($l, LOCK_EX | LOCK_NB) or exit 0;
+$SIG{PIPE} = 'IGNORE';
+my $guest = <<'PY';
+import ctypes, struct, sys, time
+def slew(us):
+    b = ctypes.create_string_buffer(256)
+    struct.pack_into("I", b, 0, 0x8001)
+    struct.pack_into("l", b, 8, us)
+    ctypes.CDLL(None).adjtimex(b)
+for l in sys.stdin:
+    if l.strip():
+        us = int(l)
+        slew(min(us, 0))
+        if us > 0: time.clock_settime(time.CLOCK_REALTIME, time.time() + us / 1e6)
+    print(time.time(), flush=True)
+PY
+for (my $left = 1; $left > 0; $left--) {
+    my $pid = open2(my $o, my $i, $colima, 'ssh', '--', 'sudo', 'python3', '-u', '-c', $guest);
+    my $ask = sub {
+        my ($t, $a) = ('', time);
+        local $SIG{ALRM} = sub { die "silent\n" };
+        alarm 30;
+        eval { syswrite($i, "$_[0]\n"); $t = <$o> // ''; 1 } or $t = '';
+        alarm 0;
+        $t =~ /^(\d+\.\d+)$/ ? (time - $a, $1 - ($a + time) / 2) : ();
+    };
+    while (1) {
+        my @best;
+        for (1 .. 3) {
+            my @g = $ask->('') or last;
+            @best = @g if !@best || $g[0] < $best[0];
+        }
+        last unless @best;
+        $left = 6;
+        my ($trip, $gap) = @best;
+        if (abs($gap) > $trip / 2 + 0.0002) { $ask->(sprintf '%d', -$gap * 1e6) or last }
+        sleep 1;
+    }
+    kill 'TERM', $pid;
+    waitpid $pid, 0;
+    sleep 10 if $left > 1;
+}
+HOLD
 my $SLUG = qr/^(?!\.\.?$)[A-Za-z0-9._-]+$/;    # one path component; never "." or ".."
 # fair_share: the env vars vitest 3-5 read for its worker count; config words that mean "a limit is set"
 my @VITEST_ENV = qw(VITEST_MAX_WORKERS VITEST_MAX_THREADS VITEST_MAX_FORKS);
@@ -3577,15 +3627,18 @@ sub write_docker_up {
 # rrun: make sure this Mac worker's Docker engine answers (generated; deleted when the run ends)
 PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin; export PATH
 REAL='@REAL@' COLIMA='@COLIMA@' ROOT='@ROOT@' OK='@OK@'
+mkdir -p "$ROOT/state"
 LOCK="$ROOT/colima.lock" MARK="$ROOT/state/colima.started"
 up() { /usr/bin/perl -e 'alarm shift; exec @ARGV' 20 "$REAL" info >/dev/null 2>&1; }   # a VM wedged by sleep must not hang the job
 [ -f "$OK" ] && exit 0
-up && { : > "$OK"; exit 0; }
+hold_clock() { /usr/bin/perl -MPOSIX -e 'POSIX::setsid(); $SIG{HUP} = "IGNORE"; exec @ARGV' /usr/bin/perl '@HOLD@' "$COLIMA" "$ROOT/state/clock-hold.lock" </dev/null >/dev/null 2>&1 & }
+ready() { hold_clock; : > "$OK"; exit 0; }
+up && ready
 end=$(( $(date +%s) + @TIMEOUT@ ))
 echo "rrun: Docker is not running on this worker - starting Colima (@CPU@ CPU, @MEM@ GB; a cold start takes 1-2 min)" >&2
 mine=0
 while :; do
-  up && { : > "$OK"; exit 0; }
+  up && ready
   [ "$(date +%s)" -ge "$end" ] && break
   if [ $mine = 0 ]; then
     [ -n "$(find "$LOCK" -maxdepth 0 -mmin +15 2>/dev/null)" ] && rmdir "$LOCK" 2>/dev/null
@@ -3596,7 +3649,7 @@ while :; do
         sh "$COLIMA" @CPU@ @MEM@ @DISK@ "$LOCK" '@CLOCK@' </dev/null >>"$ROOT/log/colima.log" 2>&1 &
     fi
   elif [ ! -d "$LOCK" ]; then
-    up && { : > "$OK"; exit 0; }
+    up && ready
     echo "rrun: colima start failed (see ~/rr/log/colima.log on the worker)" >&2
     exit 73
   fi
@@ -3607,7 +3660,8 @@ exit 73
 SH
     my %v = (REAL => $REAL_DOCKER, COLIMA => $COLIMA, ROOT => $ROOT, OK => "$path.ok",
              TIMEOUT => colima_timeout(), CPU => $cpu, MEM => $mem, DISK => $disk,
-             CLOCK => $VM_CLOCK);
+             CLOCK => $VM_CLOCK, HOLD => "$path.clock");
+    write_file("$path.clock", $CLOCK_HOLD);
     $sh =~ s/\@([A-Z]+)\@/$v{$1}/g;
     write_file($path, $sh);
     chmod 0700, $path;

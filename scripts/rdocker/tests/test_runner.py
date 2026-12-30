@@ -2614,8 +2614,39 @@ class RunnerTest(unittest.TestCase):
         r = self.run_runner(["true"], cls="db", env_extra=self.mac_docker())
         self.assertEqual(r.rc, 0, r.err)
         self.wait_until(lambda: self.mac_calls("colima ssh") and not os.path.exists(os.path.join(self.root, "colima.lock")))
-        self.assertEqual([c.split()[1] for c in self.mac_calls("colima")], ["start", "ssh"])
+        self.assertEqual([c.split()[1] for c in self.mac_calls("colima")][:2], ["start", "ssh"])
         self.assertIn("sudo sh -c systemctl disable --now systemd-timesyncd", self.mac_calls("colima ssh")[0])
+
+    def test_the_vm_clock_is_held_on_the_macs_without_ever_going_back(self):
+        """A database a few ms behind the Mac calls a job written with the Mac's time "not due yet". Behind: one step
+        forward; ahead: the clock runs slower (a negative number), never a step back. One holder per Mac."""
+        for gap, sign in ((-0.021, 1), (0.040, -1)):
+            with self.subTest(gap=gap):
+                kw = self.mac_docker()
+                seen, up = os.path.join(self.d, "seen"), os.path.join(self.d, "holders")
+                for f in (seen, up):
+                    wfile(f, "")
+                guest = os.path.join(self.bin, "guest.py")
+                wfile(guest, "import sys, time\ngap = %r\nopen(%r, 'a').write('up\\n')\nend = time.time() + 6\n"
+                             "for l in sys.stdin:\n    if time.time() > end: break\n    if l.strip():\n"
+                             "        open(%r, 'a').write(l); gap += int(l) / 1e6\n"
+                             "    print(time.time() + gap, flush=True)\n" % (gap, up, seen))
+                with open(kw["RR_COLIMA"]) as f:
+                    fake = f.read()
+                wfile(kw["RR_COLIMA"], fake.replace("  stop)", '  ssh) case "$*" in *stdin*) exec %s %s ;; esac ;;\n  stop)'
+                                                    % (sys.executable, guest)))
+                wfile(os.path.join(self.d, "engine-up"), "")              # a VM that already runs is held too
+                for _ in range(2):
+                    r = self.run_runner(["true"], cls="db", env_extra=kw)
+                    self.assertEqual(r.rc, 0, r.err)
+                self.wait_until(lambda: os.path.getsize(seen))
+                with open(seen) as f:
+                    first = int(f.readline())
+                self.assertGreater(first * sign, 0)
+                self.assertAlmostEqual(first / 1e6, -gap, delta=0.005)
+                with open(up) as f:
+                    self.assertEqual(f.read(), "up\n")
+                time.sleep(7)                                             # the guest ends: the holder lets go
 
     @unittest.skipIf(os.path.exists("/opt/homebrew/bin/colima"), "Homebrew's colima goes first")
     def test_a_mac_without_homebrew_uses_the_accounts_own_engine_at_its_own_size(self):
