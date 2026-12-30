@@ -40,7 +40,7 @@ eligible() {   # $1 worktree, $2 idle days needed
   chat_recent "$w" "$2" && return 1
   return 0
 }
-trees() { local w; for w in "$P"/* "$P"/dentall/worktrees/*; do [ -L "$w" ] && continue; [ -d "$w" ] && echo "$w"; done; }
+trees() { local w; for w in "$P"/* "$P"/dentall/worktrees/* "$P"/dentall/.claude/worktrees/*; do [ -L "$w" ] && continue; [ -d "$w" ] && echo "$w"; done; }
 # 1. caches
 if ! grep -qE 'npm (ci|install)|pnpm install' "$inuse"; then
   for c in "$HOME/.npm/_cacache" "$HOME/.npm/_npx"; do [ -d "$c" ] && { log "cache $c"; [ "${DRY:-0}" = 1 ] || rm -rf "$c"; }; done
