@@ -600,7 +600,7 @@ that one worker, even while others sit idle.
   with `RDOCKER_MODE=local` and a `rrun: ... - running on the laptop instead` notice - unless rrun was
   already stopped (Ctrl-C, or a tool timeout's TERM, also while waiting for the mini): then it exits
   128+signal and runs nowhere. In a pool (2+ workers) heavy and DB jobs never run on this machine
-  (exit 75 instead); light jobs (not the big checks, see "Memory per job") run here only when every worker stayed busy `rr_local_after_s`; a
+  (exit 75 instead); light jobs (lint and checks with no test run in the same command; not the big checks, see "Memory per job") run here only when every worker stayed busy `rr_local_after_s`; a
   normal job runs here only when every worker is unreachable. `RRUN_STRICT=1`
   refuses any local run: with every worker unreachable it exits 75, and with workers only busy a light
   job waits in line like any other instead of taking the `rr_local_after_s` local turn. A local run is the plain command (`exec`): its exit code is the

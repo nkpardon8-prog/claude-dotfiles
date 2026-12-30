@@ -148,6 +148,17 @@ class Classify(unittest.TestCase):
         self.assertEqual((b["cls"], b["retry_ok"], b["local_ok"]), ("build", True, False))
         self.assertEqual(rd_pool.classify(["npx", "tsc", "--noEmit"])["need_gb"], 6)
 
+    def test_a_check_or_lint_that_also_runs_tests_is_no_small_job(self):
+        for cmd in ("npm run -s check:mobile-coverage\nnpx vitest run", "npx eslint . && npx vitest run src/a.test.ts",
+                    "npm run check:brand; npm --prefix server run test:unit", "npm run lint && npm test",
+                    "npm run check:brand && npx jest", "npm run check:brand && yarn test"):
+            with self.subTest(cmd=cmd):
+                j = rd_pool.classify(["bash", "-c", cmd])
+                self.assertEqual((j["cls"], j["need_gb"], j["local_ok"]), ("normal", 2, False))
+        for cmd in ("npm run check:test-names", "npx eslint tests/ && npm run check:brand"):
+            with self.subTest(cmd=cmd):
+                self.assertTrue(rd_pool.classify(["bash", "-c", cmd])["local_ok"])
+
     def test_big_checks_plan_their_measured_memory_and_never_run_on_an_agents_mac(self):
         for cmd in ("npm run check:tenant-context-coverage",
                     "npm run -s check:treatment-spine && npm run -s check:tenant-context-coverage",

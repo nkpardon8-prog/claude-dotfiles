@@ -68,7 +68,7 @@ Job classes (classify): db (test:db & friends, a *.db.test.* file, a `bash x.sh`
 setup reads DATABASE_URL - needs_db(): never re-run after GO, never local in a pool, never sharded),
 heavy (tsc / typecheck: ~6 GB, never local in a pool), build (declared outputs, copied back),
 browser (Playwright / Puppeteer, in the command or in the script it runs: only a worker whose fleet classes
-list it takes one, and never after GO twice), normal (vitest / jest / test scripts), light (lint, check / verify scripts: may run on the laptop
+list it takes one, and never after GO twice), normal (vitest / jest / test scripts), light (lint, check / verify scripts, with no test run in the same command: may run on the laptop
 when every worker is busy for rr_local_after_s and the laptop has > 4 GB free; a big check never does).
 """
 import base64
@@ -171,6 +171,8 @@ _PREFIX_RE = re.compile(r"\s(?:--prefix|-C|--dir)(?:=|\s+)([\w./-]+)")
 _LINT_RE = re.compile(r"(^|[\s/])eslint(\s|$)|(^|\s)lint(:[\w:.-]*)?(\s|$)")
 _CHECK_RE = re.compile(r"(^|\s)(check|verify)(:[\w:.-]*)?(\s|$)")
 _SUITE_RE = re.compile(r"(^|[\s/])(vitest|jest)(\s|$)")
+_RUNS_TESTS_RE = re.compile(_SUITE_RE.pattern + r"|(^|[\s/;&|(])(npm|pnpm|yarn|bun)(\s+(--prefix(=|\s+)\S+|-\S+))*"
+                            r"(\s+(run|run-script)(\s+-\S+)*)?\s+test(:[\w:.-]*)?" + _NAME_END)
 # `npm run build` (also run-script / --prefix X / pnpm|yarn|bun run build): the only build shape
 # routed; its outputs come from rr_outputs, so nothing else ever copies back.
 BUILD_RE = re.compile(r"(^|[\s/])(npm|pnpm|yarn|bun)(\s+(--prefix(=|\s+)\S+|-\S+))*\s+"
@@ -200,7 +202,7 @@ def classify(argv, outputs=None, cwd=None, pg=None):
         # a guard tier type-checks but needs no database (dentall's 132 needs-install members verified
         # DB-, Docker- and network-free, 2026-11-24): heavy, so a worker without Docker may take it
         cls = "heavy"
-    elif _LINT_RE.search(s) or _CHECK_RE.search(s):
+    elif (_LINT_RE.search(s) or _CHECK_RE.search(s)) and not _RUNS_TESTS_RE.search(whole):
         cls = "light"
     else:
         cls = "normal"
