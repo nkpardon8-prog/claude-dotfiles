@@ -267,6 +267,36 @@ test('route.log: one rrun per line by placement over 24 h; docker verbs and olde
   assert.deepEqual(r.routeStats(old, NOW), { at: NOW, day: { rrun: 0, pool: 0, cache: 0, local: 0, fallback: 0 }, last: old[0].ts });
 });
 
+test('lent Mac whose pool files this user cannot read: queued and waitS come from the public wait file, and are never a made-up 0', async () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'rdw-'));
+  const file = path.join(d, 'public', 'wait');
+  fs.mkdirSync(path.dirname(file));
+  fs.writeFileSync(path.join(d, 'status'), 'jobs=1\nts=1\n');
+  const c = new r.Collector({ name: 't', rrRoot: path.join(d, 'rr'), statusFile: path.join(d, 'status'), publicRunsFile: path.join(d, 'public', 'runs.log'), poolUser: os.userInfo().username }, 'darwin');
+  const queue = async () => {
+    const { queued, waitS } = await c.frame();
+    return { queued, waitS };
+  };
+  const unknown = { queued: null, waitS: null };
+  const put = (ageS, text = 'waiting=25\nage_s=187\n') => fs.writeFileSync(file, `${text}ts=${Math.floor(Date.now() / 1000) - ageS}\n`);
+  assert.deepEqual(await queue(), unknown, 'no publisher yet');
+  put(5);
+  assert.deepEqual(await queue(), { queued: 25, waitS: 187 });
+  put(5, 'waiting=0\nage_s=-\n');
+  assert.deepEqual(await queue(), { queued: 0, waitS: null });
+  put(600);
+  assert.deepEqual(await queue(), unknown, 'a dead publisher');
+  put(5, 'waiting=25 repo=x\nage_s=187\n');
+  assert.deepEqual(await queue(), unknown, 'not the publisher format');
+  put(5);
+  c.poolUid = process.getuid() + 1;
+  assert.deepEqual(await queue(), unknown, 'written by someone else than the pool user');
+
+  fs.mkdirSync(path.join(d, 'rr', 'wait'), { recursive: true });
+  assert.deepEqual(await queue(), { queued: 0, waitS: null }, 'the pool user\'s own reporter keeps reading its own list');
+  fs.rmSync(d, { recursive: true });
+});
+
 test('Collector frames: queued from <rrRoot>/wait; route on agent hosts only', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rdq-'));
   fs.mkdirSync(path.join(root, 'wait'));

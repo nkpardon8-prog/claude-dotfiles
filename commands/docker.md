@@ -1196,7 +1196,12 @@ user with its own sshd (key-only, Tailscale-only); nothing touches the owner's a
   the owner's reporter refresh and `com.rdocker.worker` (`share/rd-worker-mac.sh`, RunAtLoad + KeepAlive):
   while sharing is on (any level but off) the Mac stays awake, lid open or closed, plugged in or not (`pmset -a disablesleep 1` + `caffeinate -s` on AC /
   `-i` on battery; released below 10 % battery, held again from 15 % or on AC; needs `install-worker-mac.sh` re-run as root), and it re-kicks `com.rdocker.sshd` (bound to the Tailscale address only) when
-  that address is up but nothing listens. rd-doctor on macOS ignores `lost` rows logged within 5 min of a
+  that address is up but nothing listens. A Mac that is already a worker gets newer root files with one pasted line:
+  `share/mac-bundle.py --refresh --out FILE` prints it and the staging command (`share/refresh-mac-worker.sh`: only
+  what differs, no job or sshd touched, ends with OK or FAILED). A lent Mac owner's reporter cannot read `rd`'s `~/rr`,
+  so `com.rdocker.runs-public` (as `rd`, every 30 s) publishes the finished runs and the number and mean age of the
+  waiting ones in `/Users/Shared/rdocker-runs` (`runs.log`, `wait`); older than 2 min, the reporter sends `queued` and
+  `waitS` as null (not known), never 0. rd-doctor on macOS ignores `lost` rows logged within 5 min of a
   wake (the lid close's own losses, `DOCTOR_WAKE_GRACE_S`) and stops a Colima VM whose engine no longer
   answers after sleep (2 checks, no slot held). A db job's `docker info` probe has a 20 s limit.
   On every worker rd-doctor drains (slots.cap 0 until 3 healthy checks; a drained worker is healthy only with 10 % of disk free, so it does not reopen at the 5 % mark it closed at) after 3 infra failures in 5 min

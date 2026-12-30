@@ -15,6 +15,7 @@ import subprocess
 import tarfile
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -681,6 +682,98 @@ class Bundle(Case):
             self.assertRegex(line, r"^[ -~]+$")            # one line of plain characters
             self.assertNotRegex(line, r"[!#`]")            # history, a comment, an old-style command
             self.assertLess(len(line), 1024)
+
+
+class Refresh(Case):
+    """refresh-mac-worker.sh for real against a temp root: fake launchctl, no root, no service of this machine."""
+
+    PROGRAMS = {"usr/local/bin/rdocker-share": "share/rdocker-share.sh", "usr/local/libexec/rdocker-share": "share/rdocker-share.sh",
+                "usr/local/libexec/rd-tune": "server/rd-tune.sh", "usr/local/libexec/rd-doctor": "server/rd-doctor.sh",
+                "usr/local/libexec/rd-worker-mac": "share/rd-worker-mac.sh", "usr/local/libexec/rd-power-mac": "share/rd-power-mac.sh",
+                "usr/local/libexec/rd-runs-public.py": "share/rd-runs-public.py"}
+
+    def setUp(self):
+        super().setUp()
+        for d in ("Library/LaunchDaemons", "usr/local/bin", "usr/local/libexec"):
+            os.makedirs(os.path.join(self.root, d))
+        self.fake("id", "echo 0")
+        self.fake("dscl", 'echo "NFSHomeDirectory: /Users/rd"')
+        self.fake("find")
+        self.fake("caffeinate")
+        self.fake("launchctl", "exit 0")
+        self.fake("install", 'for a; do from=$to to=$a; done; cp "$from" "$to.part" && chmod 755 "$to.part" && mv "$to.part" "$to"')
+        self.reports()
+
+    def reports(self, ago_s=-3):
+        ts = int(time.time()) - ago_s
+        self.put("Users/Shared/rdocker/status", "jobs=10\nts=%d\n" % ts)
+        self.put("Users/Shared/rdocker-runs/wait", "waiting=2\nage_s=5\nts=%d\n" % ts)
+        self.put("Users/rd/rr/state/doctor.json", '{"v":1,"os":"darwin","ts":%d,"last_action":""}\n' % ts)
+
+    def refresh(self, wait_s=20):
+        if os.path.exists(self.calls):
+            os.unlink(self.calls)
+        r = self.sh(os.path.join(SHARE, "refresh-mac-worker.sh"), RD_REFRESH_PATH=self.bin + ":/usr/bin:/bin",
+                    RD_REFRESH_ROOT=self.root, RD_REFRESH_WAIT_S=str(wait_s))
+        self.services = [c for c in self.called() if c.startswith("launchctl ") and not c.startswith("launchctl print")]
+        return r
+
+    def installed(self):
+        return {rel: read(os.path.join(self.root, rel)) for rel in self.PROGRAMS}
+
+    def test_updates_what_differs_then_a_second_run_touches_nothing(self):
+        r = self.refresh()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertRegex(r.stdout, r"OK: .*\(11 replaced\)\. No job was stopped\.\n$")
+        self.assertEqual(self.installed(), {rel: read(os.path.join(STAGE, src)) for rel, src in self.PROGRAMS.items()})
+        r = self.refresh()
+        self.assertRegex(r.stdout, r"^OK: .*\(0 replaced\)", r.stderr)
+        self.assertEqual(self.services, [])
+
+    def test_a_changed_program_restarts_only_its_own_service_without_unloading_it(self):
+        self.refresh()
+        self.put("usr/local/libexec/rd-worker-mac", "old\n", 0o755)
+        self.put("usr/local/libexec/rd-tune", "old\n", 0o755)
+        r = self.refresh()
+        self.assertIn("(2 replaced)", r.stdout, r.stderr)
+        self.assertEqual(self.services, ["launchctl kickstart -k system/com.rdocker.worker"])
+
+    def test_never_touches_the_way_in_or_the_machine(self):
+        self.refresh()
+        self.assertFalse([c for c in self.services if "sshd" in c], self.services)
+        self.assertNotRegex(read(os.path.join(SHARE, "refresh-mac-worker.sh")), r"\b(shutdown|reboot|halt|pkill|killall|systemsetup|pmset)\b")
+
+    def test_a_service_that_stays_silent_puts_the_old_files_back(self):
+        self.refresh()
+        self.put("usr/local/libexec/rd-worker-mac", "old\n", 0o755)
+        self.reports(ago_s=60)
+        r = self.refresh(wait_s=1)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("FAILED: the worker service did not report", r.stdout)
+        self.assertNotIn("OK:", r.stdout)
+        self.assertEqual(self.installed()["usr/local/libexec/rd-worker-mac"], "old\n")
+        self.assertEqual(self.services, ["launchctl kickstart -k system/com.rdocker.worker"] * 2)
+
+    def test_a_mac_that_is_no_worker_is_left_alone(self):
+        self.fake("launchctl", "exit 1")
+        before = self.tree()
+        r = self.refresh()
+        self.assertEqual((r.returncode, self.tree()), (1, before))
+        self.assertIn("nothing was changed", r.stdout)
+
+    def test_the_line_runs_only_the_checked_bundle(self):
+        data = bundle.pack(bundle.contents())
+        staged = os.path.join(self.d, bundle.NAME)
+        with open(staged, "wb") as f:
+            f.write(data)
+        self.fake("sudo", "echo SUDO-RAN")
+        for sha, ran in ((hashlib.sha256(data).hexdigest(), True), ("0" * 64, False)):
+            line = bundle.paste_refresh(sha)
+            self.assertRegex(line, r"^[ -~]+$")
+            self.assertNotRegex(line, r"[!#`]")
+            r = subprocess.run(["/bin/zsh", "-f", "-c", line.replace(bundle.STAGED, staged)], capture_output=True, text=True,
+                               timeout=30, env=rdmods.child_env(self.d, PATH=self.bin + ":/usr/bin:/bin"))
+            self.assertEqual(("SUDO-RAN" in r.stdout, "FAILED" in r.stdout), (ran, not ran), r.stderr)
 
 
 if __name__ == "__main__":

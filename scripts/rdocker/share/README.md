@@ -142,7 +142,14 @@ Without `--docker` the Mac has no Docker for jobs: its fleet.json entry leaves o
 `install-worker-mac.sh` also installs `com.rdocker.runs-public` (`rd-runs-public.py`, run as `rd`): the owner's
 reporter cannot read `rd`'s `runs.log`, so every 30 s this writes the last hour of it, without command lines,
 chat ids or client versions, to `/Users/Shared/rdocker-runs/runs.log`; reporter 1.9.0+ reads that file (only when
-`rd` owns it), so the Mac's jobs count on the dashboard.
+`rd` owns it), so the Mac's jobs count on the dashboard. Beside it, `wait` holds how many runs wait for a slot and
+their mean wait (`waiting=`, `age_s=`, `ts=`; nothing else); reporter 1.10.0+ sends it as `queued` / `waitS`, and as
+null (not known) when the file is missing or older than 2 minutes.
+
+**Bringing a worker up to date as root:** `refresh-mac-worker.sh` replaces only the root-owned files that differ from
+the bundle and restarts only the service whose file changed. No job, sshd, Remote Login, Tailscale or share level is
+touched; when a service does not report back the old files return. It ends with `OK:` or `FAILED:`.
+`python3 share/mac-bundle.py --refresh --out FILE` prints how to stage the bundle and the one line to paste.
 
 `install-worker-mac.sh` (also on its own, to refresh the daemons; it makes the same share-folder owner
 check) installs `rdocker-share` in `/usr/local/bin` (for you and the menu) and a root-owned copy in

@@ -128,6 +128,8 @@ the lines to paste into Terminal on the new Mac, and hands the bundle out on thi
   node; its key stays in `~rd/.config/rdocker/reporter.json`). Use the `--confine` line on a Mac
   that holds someone's personal files.
 - UNDO: `sudo sh /usr/local/libexec/rdocker-uninstall` (`--dry-run` first).
+- LATER, newer root files on a Mac that is already a worker: `mac-bundle.py --refresh --out FILE` prints the staging
+  command and the one line for its owner (`share/refresh-mac-worker.sh`).
 
 Then add the Mac to fleet.json, give `rd` node if there is none (mise in `~rd/.local/bin`), check a job, and have
 the owner open it with `rdocker-share low` if the line did not. Details: `scripts/rdocker/share/README.md`.

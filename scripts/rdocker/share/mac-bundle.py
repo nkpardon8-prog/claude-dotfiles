@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 """mac-bundle.py - make the bundle that turns a new Mac into a pool worker, and print the lines to paste there.
 
+  mac-bundle.py --refresh --out FILE     (a Mac that is already a worker: how to stage the bundle there, and the one line)
   mac-bundle.py [--serve MINUTES] [--out FILE] [--cap 40g] [--reporter FLEET-NAME] [--share LEVEL] [--ip <this Mac's Tailscale IPv4>] [--port 8931]
 
 The bundle is share/ + server/ files setup-mac-worker.sh needs, plus a fleet.json cut down to the public client
@@ -27,7 +28,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TOP = "rdocker-mac"
 NAME = TOP + ".tgz"
 FILES = """share/setup-mac-worker.sh share/mac-check.sh share/rd-confined.sh share/rd-disk-cap-mac.sh
-share/uninstall-mac-worker.sh share/install-worker-mac.sh share/install-doctor-mac.sh share/install-power-mac.sh
+share/uninstall-mac-worker.sh share/install-worker-mac.sh share/refresh-mac-worker.sh share/install-doctor-mac.sh share/install-power-mac.sh
 share/rd-worker-mac.sh share/rd-power-mac.sh share/rd-runs-public.py share/rdocker-share.sh share/rdocker-share.1m.sh
 share/rd-service-plist.sh share/com.rdocker.worker.plist share/com.rdocker.doctor.plist share/com.rdocker.power.plist
 share/com.rdocker.runs-public.plist server/rd-doctor.sh server/rd-tune.sh""".split()
@@ -55,6 +56,7 @@ PASTE_TAILSCALE = (
     " && sudo installer -pkg \"$d/ts.pkg\" -target / ; } ; } && open -a Tailscale"
     " && { xcode-select -p >/dev/null 2>&1 || xcode-select --install ; }"
     " && echo 'DONE: now sign in to Tailscale, and click Install if Apple offers the command line tools.' ) " + STOPPED)
+STAGED = "/Users/Shared/" + NAME
 UNDO = "sudo sh /usr/local/libexec/rdocker-uninstall"
 
 
@@ -98,6 +100,12 @@ def paste_setup(sha, fetch, flags):
             " && sudo sh \"$d/%s/share/setup-mac-worker.sh\" %s ) %s" % (fetch, sha, TOP, flags, STOPPED))
 
 
+def paste_refresh(sha):
+    # The pool user staged the file, so a job could swap it: the checked copy in the owner's own temp folder is what runs.
+    return ("( d=$(mktemp -d) && cp %s \"$d/b.tgz\" && [ \"$(shasum -a 256 \"$d/b.tgz\" | cut -c1-64)\" = %s ] && tar -xzf \"$d/b.tgz\" -C \"$d\""
+            " && sudo sh \"$d/%s/share/refresh-mac-worker.sh\" ) || echo 'FAILED: send the lines above to the pool steward.'" % (STAGED, sha, TOP))
+
+
 def flags(cap, personal_files, reporter=None, share=None):
     return " ".join(["--no-brew --no-swiftbar --disk-cap", cap] + (["--confine"] if personal_files else [])
                     + (["--reporter", reporter] if reporter else []) + (["--share", share] if share else []))
@@ -137,6 +145,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--serve", type=float, metavar="MINUTES")
     ap.add_argument("--out")
+    ap.add_argument("--refresh", action="store_true")
     ap.add_argument("--cap", default="40g")
     ap.add_argument("--reporter", metavar="FLEET-NAME")
     ap.add_argument("--share", choices=("low", "medium", "high"))
@@ -147,14 +156,21 @@ def main(argv=None):
         ap.error("--cap must look like 40g")
     if ns.reporter and not re.fullmatch(r"[a-z0-9-]+", ns.reporter):
         ap.error("--reporter must be a fleet name like minim4")
+    if ns.refresh and not ns.out:
+        ap.error("--refresh needs --out FILE")
     files = contents(reporter=ns.reporter)
     data = pack(files)
     sha = hashlib.sha256(data).hexdigest()
-    ip = ns.ip or tailscale_ip()
-    srv = server(ip, ns.port, data) if ns.serve else None
     if ns.out:
         with open(ns.out, "xb") as f:
             f.write(data)
+    if ns.refresh:
+        print("STAGE it, from here (alias = the worker's name in ssh, e.g. rd-minim4):\n"
+              "ssh -T <alias> 'umask 022; cat > %s.new && mv -f %s.new %s && shasum -a 256 %s' < %s" % (STAGED, STAGED, STAGED, STAGED, ns.out))
+        print("it must print %s\n\nPASTE in Terminal on that Mac, as its owner:\n%s" % (sha, paste_refresh(sha)))
+        return
+    ip = ns.ip or tailscale_ip()
+    srv = server(ip, ns.port, data) if ns.serve else None
     print("In the bundle (%d bytes, sha256 %s):" % (len(data), sha))
     for rel in sorted(files):
         print("  " + rel)

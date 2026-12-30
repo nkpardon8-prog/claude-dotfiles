@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""rd-runs-public: the pool user's last hour of ~/rr/log/runs.log, without private text, for the Mac
-owner's reporter (reporter/rd-reporter.mjs), which cannot read the pool user's 0600 log.
+"""rd-runs-public: the pool user's last hour of ~/rr/log/runs.log, without private text, and how many runs
+wait for a slot (~/rr/wait), for the Mac owner's reporter (reporter/rd-reporter.mjs), which cannot read
+the pool user's files.
 
 Runs as the pool user on a lent Mac (com.rdocker.runs-public); --once writes one time and exits.
 Lines keep the runs.log format of rr_runner.pl run_log, but every line is rebuilt from matched fields
 only: argv= is the class word, wt= / sha= are `-`, and no other field of the source line survives.
+The wait file holds three numbers: waiting= (runs), age_s= (their mean wait, `-` when unknown), ts=.
 Python 3.9, standard library.
 """
 import os
@@ -15,6 +17,7 @@ import time
 from datetime import datetime
 
 SOURCE = os.path.expanduser("~/rr/log/runs.log")
+WAIT_DIR = os.path.expanduser("~/rr/wait")
 OUT_DIR = "/Users/Shared/rdocker-runs"
 EVERY_S = 30
 KEEP_S = 3600
@@ -67,7 +70,29 @@ def read_tail(path):
     return text[text.find("\n") + 1:] if start else text
 
 
-def publish(source=SOURCE, out_dir=OUT_DIR, now=None):
+def write_public(out_dir, name, text):
+    # /Users/Shared is writable by everyone: only a real folder of our own is safe to write into
+    try:
+        os.mkdir(out_dir, 0o755)
+    except FileExistsError:
+        pass
+    st = os.lstat(out_dir)
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid():
+        raise OSError("%s is not a folder owned by this user" % out_dir)
+    os.chmod(out_dir, 0o755)
+    tmp = os.path.join(out_dir, ".%s.tmp" % name)
+    try:
+        os.unlink(tmp)
+    except FileNotFoundError:
+        pass
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+    with os.fdopen(fd, "w") as f:
+        os.fchmod(fd, 0o644)
+        f.write(text)
+    os.replace(tmp, os.path.join(out_dir, name))
+
+
+def publish_runs(source=SOURCE, out_dir=OUT_DIR, now=None):
     now = time.time() if now is None else now
     # The live file is read first: a rotation between the two reads then repeats lines instead of losing them.
     current = read_tail(source)
@@ -79,37 +104,50 @@ def publish(source=SOURCE, out_dir=OUT_DIR, now=None):
     while size > OUT_MAX:
         size -= len(lines[drop])
         drop += 1
+    write_public(out_dir, "runs.log", "".join(lines[drop:]))
 
-    # /Users/Shared is writable by everyone: only a real folder of our own is safe to write into
+
+def alive(pid):
     try:
-        os.mkdir(out_dir, 0o755)
-    except FileExistsError:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
         pass
-    st = os.lstat(out_dir)
-    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid():
-        raise OSError("%s is not a folder owned by this user" % out_dir)
-    os.chmod(out_dir, 0o755)
-    tmp = os.path.join(out_dir, ".runs.log.tmp")
+    return True
+
+
+def publish_wait(wait_dir=WAIT_DIR, out_dir=OUT_DIR, now=None):
+    """The reporter's own rule (rd-reporter.mjs waitQueue): one file per waiting runner, named by its pid and
+    starting with the epoch it began to wait; a file whose pid is gone is a leftover."""
+    now = time.time() if now is None else now
     try:
-        os.unlink(tmp)
-    except FileNotFoundError:
-        pass
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
-    with os.fdopen(fd, "w") as f:
-        os.fchmod(fd, 0o644)
-        f.write("".join(lines[drop:]))
-    os.replace(tmp, os.path.join(out_dir, "runs.log"))
+        names = os.listdir(wait_dir)
+    except FileNotFoundError:   # no run has ever waited here
+        names = []
+    waiting, ages = 0, []
+    for name in names:
+        if not re.fullmatch(r"[0-9]{1,9}", name) or not alive(int(name)):
+            continue
+        waiting += 1
+        since = re.match(r"\d{1,12}(?:\.\d+)?", read_tail(os.path.join(wait_dir, name)))
+        if since:
+            ages.append(max(0, now - float(since.group())))
+    write_public(out_dir, "wait", "waiting=%d\nage_s=%s\nts=%d\n" % (
+        waiting, round(sum(ages) / len(ages)) if ages else "-", now))
 
 
 def main(argv):
     if "--once" in argv:
-        publish()
+        publish_runs()
+        publish_wait()
         return
     while True:
-        try:
-            publish()
-        except OSError as e:
-            print("rd-runs-public: %s" % e, file=sys.stderr, flush=True)
+        for publish in (publish_runs, publish_wait):
+            try:
+                publish()
+            except OSError as e:
+                print("rd-runs-public: %s" % e, file=sys.stderr, flush=True)
         time.sleep(EVERY_S)
 
 

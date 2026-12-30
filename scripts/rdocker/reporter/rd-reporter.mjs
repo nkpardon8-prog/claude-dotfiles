@@ -38,6 +38,7 @@
 //   runs from <rrRoot>/log/runs.log (a lent Mac whose reporter cannot read it: see lend below). Linux: deadSlots = slots whose lock is still held (/proc/locks)
 //   while the runner named in <i>.who is dead (readSlots; not measured on macOS).
 //   queued / waitS: the runner's waiter list <rrRoot>/wait/<pid> (live pids; every OS), their mean age.
+//   A lent Mac whose reporter cannot read it: see lend below. null = not known, never 0.
 // Pool health (about once a minute): rd-doctor's status file (/run/rdocker/doctor, macOS <rrRoot>/state/
 //   doctor.json, or "doctorFile" in the config), last-hour runs.log outcomes and submit-to-start wait
 //   p50/p90 and worktree setup, 24 h job count, slot-wait total and prediction error.
@@ -52,7 +53,8 @@
 //   here) and the pool user's (rd) CPU from ps. All three are readable by the owner, whose reporter
 //   cannot read rd's ~/rr (the Air: reporter `air` runs as the owner). Sent only where the status file exists.
 //   Finished runs there come from /Users/Shared/rdocker-runs/runs.log (share/rd-runs-public.py, run by rd:
-//   the last hour, no private text), read only when rd owns it.
+//   the last hour, no private text), read only when rd owns it, and the waiting runs from the file `wait` beside
+//   it (a count and a mean age; older than 2 min = not known).
 // Agent hosts (agentTokens, every 10 min in a niced child): Claude Code + Codex token usage per local day
 //   from ~/.claude/projects and ~/.codex/sessions, read incrementally (see agent tokens below).
 // Agent hosts (reach, about once a minute): a plain TCP connect to every enabled pool worker's rd sshd
@@ -73,7 +75,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const VERSION = '1.9.0'; // 1.9.0: lent Macs send finished runs from rd's public runs.log (share/rd-runs-public.py); 1.8.2: share level high has no RAM cap (lend.ram null); 1.8.1: --install-self (self-update from the owner's dotfiles, see self-update below), the lent-Mac owner's version marker; 1.8.0: agents (agent hosts: session tag -> /line window name + folder, refreshed once a minute), runs[].owner (session tag from runs.log owner=) + runs[].waitS; 1.7.0: agentTokens (agent hosts: Claude Code + Codex tokens per local day, incremental background scan); 1.6.0: controlOnly (a share-control helper for a Mac whose stats reporter is another user); 1.5.0: reach (agent hosts: TCP connect time to each pool worker's sshd); 1.4.0: share control (owner opt-in shareControl; lend.ram); 1.3.0: lend (Mac share level, pool jobs here + last job, pool user CPU), route.last; 1.2.0: queued from <rrRoot>/wait (every OS), health wait1h/setup1h/day, route; 1.1.0: jobs[].timeoutS, deadSlots
+export const VERSION = '1.10.0'; // 1.10.0: lent Macs send queued / waitS from rd's public wait file, null when not known; 1.9.0: lent Macs send finished runs from rd's public runs.log (share/rd-runs-public.py); 1.8.2: share level high has no RAM cap (lend.ram null); 1.8.1: --install-self (self-update from the owner's dotfiles, see self-update below), the lent-Mac owner's version marker; 1.8.0: agents (agent hosts: session tag -> /line window name + folder, refreshed once a minute), runs[].owner (session tag from runs.log owner=) + runs[].waitS; 1.7.0: agentTokens (agent hosts: Claude Code + Codex tokens per local day, incremental background scan); 1.6.0: controlOnly (a share-control helper for a Mac whose stats reporter is another user); 1.5.0: reach (agent hosts: TCP connect time to each pool worker's sshd); 1.4.0: share control (owner opt-in shareControl; lend.ram); 1.3.0: lend (Mac share level, pool jobs here + last job, pool user CPU), route.last; 1.2.0: queued from <rrRoot>/wait (every OS), health wait1h/setup1h/day, route; 1.1.0: jobs[].timeoutS, deadSlots
 const INGEST_V = 1;
 const SAMPLE_MS = 5_000;
 const SLOW_MS = 60_000;
@@ -347,10 +349,22 @@ export function shareRamGb(text, memBytes) {
 /** rd-worker-mac's status file ("jobs=N" / "ts=EPOCH", rewritten at least every 45 s) -> N, null when missing, malformed or older than maxAgeS. */
 export function parseWorkerStatus(text, nowMs, maxAgeS = 120) {
   const j = /^jobs=(\d{1,4})\s*$/m.exec(text ?? '');
+  return j && isFresh(text, nowMs, maxAgeS) ? Number(j[1]) : null;
+}
+
+/** Whether a status text's "ts=EPOCH" line is at most maxAgeS old. */
+function isFresh(text, nowMs, maxAgeS) {
   const t = /^ts=(\d{9,12})\s*$/m.exec(text ?? '');
-  if (!j || !t) return null;
+  if (!t) return false;
   const age = nowMs / 1000 - Number(t[1]);
-  return age >= -60 && age <= maxAgeS ? Number(j[1]) : null;
+  return age >= -60 && age <= maxAgeS;
+}
+
+/** rd-runs-public's wait file ("waiting=N" / "age_s=S|-" / "ts=EPOCH", every 30 s) -> {queued, waitS}, both null when missing, malformed or older than maxAgeS. */
+export function parsePublicWait(text, nowMs, maxAgeS = 120) {
+  const m = /^waiting=(\d{1,6})\nage_s=(-|\d{1,12})\nts=\d+\n$/.exec(text ?? '');
+  if (!m || !isFresh(text, nowMs, maxAgeS)) return { queued: null, waitS: null };
+  return { queued: Number(m[1]), waitS: m[2] === '-' ? null : Number(m[2]) };
 }
 
 /** `ps -axo user=,pcpu=` -> % of the whole machine used by `user`'s processes (sum of per-process % / cores), null without output. */
@@ -1771,6 +1785,7 @@ export class Collector {
     this.statusFile = expandHome(cfg.statusFile ?? process.env.RD_STATUS_FILE ?? (shared ? `${shared}/status` : ''));
     this.poolUser = String(cfg.poolUser ?? 'rd');
     this.publicRunsFile = expandHome(cfg.publicRunsFile ?? (shared ? `${shared}-runs/runs.log` : ''));
+    this.publicWaitFile = path.join(path.dirname(this.publicRunsFile), 'wait');
     this.poolUid = null; // looked up on first use
     this.publicSeen = null; // public runs.log line -> ts, for the lines already sent
     // when a pool job last ran here (the status count is live only): kept across restarts in a small file
@@ -1963,6 +1978,24 @@ export class Collector {
     });
   }
 
+  /** A file the pool user published on this lent Mac, or null (not a lent Mac, no file, or someone else's). */
+  readPublic(file, max) {
+    if (!this.statusFile || !file || !fs.existsSync(this.statusFile)) return null;
+    this.poolUid ??= uidOf(this.poolUser);
+    return this.poolUid === null ? null : readBounded(file, max, this.poolUid);
+  }
+
+  /** {queued, waitS} from the runner's waiter list, or from the pool user's public count on a lent Mac where this user cannot read that list. */
+  queue(now = Date.now()) {
+    const dir = path.join(this.rrRoot, 'wait');
+    try {
+      fs.accessSync(dir, fs.constants.R_OK);
+    } catch {
+      if (this.statusFile && fs.existsSync(this.statusFile)) return parsePublicWait(this.readPublic(this.publicWaitFile, 256), now);
+    }
+    return waitQueue(dir, now);
+  }
+
   newRuns() {
     const f = path.join(this.rrRoot, 'log', 'runs.log');
     let st;
@@ -1992,10 +2025,7 @@ export class Collector {
 
   /** A lent Mac's new runs from the pool user's public copy (replaced whole each time, so tracked by line). */
   publicRuns(now = Date.now()) {
-    if (!this.statusFile || !this.publicRunsFile || !fs.existsSync(this.statusFile)) return [];
-    this.poolUid ??= uidOf(this.poolUser);
-    if (this.poolUid === null) return [];
-    const text = readBounded(this.publicRunsFile, PUBLIC_RUNS_MAX, this.poolUid);
+    const text = this.readPublic(this.publicRunsFile, PUBLIC_RUNS_MAX);
     if (text === null) return [];
     const first = this.publicSeen === null;
     this.publicSeen ??= new Map();
@@ -2132,7 +2162,7 @@ export class Collector {
 
     const leaks = this.agentHost ? scanLeaks(await sh('ps', ['-eo', 'pid=,time=,args='], 3000), this.leakState, now) : [];
     const { jobs, deadSlots } = this.slots();
-    const q = waitQueue(path.join(this.rrRoot, 'wait'), now);
+    const q = this.queue(now);
     const route = this.agentHost ? await this.routeC() : null;
     const agents = this.agentsOn ? await this.agentsC() : null;
     const lend = await this.lend(now);

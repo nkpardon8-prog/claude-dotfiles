@@ -2,6 +2,7 @@
 import importlib.util
 import os
 import stat
+import subprocess
 import tempfile
 import time
 import unittest
@@ -37,7 +38,7 @@ class RunsPublic(unittest.TestCase):
             if body is not None:
                 with open(path, "w") as f:
                     f.write(body)
-        pub.publish(self.src, self.dir)
+        pub.publish_runs(self.src, self.dir)
         with open(self.out) as f:
             return f.read()
 
@@ -75,7 +76,7 @@ class RunsPublic(unittest.TestCase):
         os.mkdir(self.dir + "-real")
         os.symlink(self.dir + "-real", self.dir)
         with self.assertRaises(OSError):
-            pub.publish(self.src, self.dir)
+            pub.publish_runs(self.src, self.dir)
         self.assertEqual(os.listdir(self.dir + "-real"), [])
 
     def test_refuses_a_real_folder_of_another_user(self):
@@ -83,8 +84,51 @@ class RunsPublic(unittest.TestCase):
         real = os.lstat(self.dir)
         other = os.stat_result(real[:4] + (real.st_uid + 1,) + real[5:])
         with mock.patch.object(pub.os, "lstat", return_value=other), self.assertRaises(OSError):
-            pub.publish(self.src, self.dir)
+            pub.publish_runs(self.src, self.dir)
         self.assertEqual(os.listdir(self.dir), [])
+
+
+class WaitPublic(unittest.TestCase):
+    NOW = 1800000000
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.wait = os.path.join(tmp.name, "wait")
+        self.dir = os.path.join(tmp.name, "public")
+
+    def publish(self):
+        pub.publish_wait(self.wait, self.dir, self.NOW)
+        with open(os.path.join(self.dir, "wait")) as f:
+            return f.read()
+
+    def waiter(self, name, text):
+        os.makedirs(self.wait, exist_ok=True)
+        with open(os.path.join(self.wait, str(name)), "w") as f:
+            f.write(text)
+
+    def test_only_the_count_and_the_mean_age_are_published(self):
+        gone = subprocess.Popen(["/usr/bin/true"])
+        gone.wait()
+        self.waiter(os.getpid(), "%d.5 guess=235.6 repo=%s\n" % (self.NOW - 30, SECRET))
+        self.waiter(os.getppid(), "%d guess=1 repo=%s\n" % (self.NOW - 90, SECRET))
+        self.waiter(gone.pid, "%d repo=x\n" % (self.NOW - 999))
+        self.waiter("x.tmp", "%d\n" % self.NOW)
+        old_umask = os.umask(0o077)
+        self.addCleanup(os.umask, old_umask)
+        self.assertEqual(self.publish(), "waiting=2\nage_s=60\nts=%d\n" % self.NOW)
+        self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.dir, "wait")).st_mode), 0o644)
+        self.assertEqual(os.listdir(self.dir), ["wait"])
+
+    def test_nobody_waiting_is_a_real_zero(self):
+        self.assertEqual(self.publish(), "waiting=0\nage_s=-\nts=%d\n" % self.NOW)
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads everything")
+    def test_an_unreadable_folder_publishes_nothing_rather_than_zero(self):
+        os.mkdir(self.wait, 0)
+        with self.assertRaises(OSError):
+            self.publish()
+        self.assertFalse(os.path.exists(self.dir))
 
 
 if __name__ == "__main__":
