@@ -74,6 +74,7 @@ when every worker is busy for rr_local_after_s and the laptop has > 4 GB free; a
 import base64
 import binascii
 import json
+import lzma
 import math
 import os
 import re
@@ -188,13 +189,14 @@ def classify(argv, outputs=None, cwd=None, pg=None):
     cwd: where the command runs - a vitest/jest run there may need a test DB (needs_db).
     pg: its rr_pg_lanes spec (rd_pnpm.pg_lane) - a db job that gets a run-local Postgres (job["pg"])."""
     s = " ".join(argv)
-    db = bool(pg) or bool(_DB_RE.search(s)) or bool(_DOCKER_CALL_RE.search(s)) or needs_db(argv, cwd) \
+    whole = with_shell_scripts(s, cwd)
+    db = bool(pg) or bool(_DB_RE.search(whole)) or bool(_DOCKER_CALL_RE.search(s)) or needs_db(argv, cwd) \
         or wrapper_needs_db(argv, cwd) or any(_DOCKER_SPAWN_RE.search(t) for t in script_code(s, cwd))
     if db:
         cls = "db"
     elif outputs:
         cls = "build"
-    elif _TYPECHECK_RE.search(s) or _BIGHEAP_RE.search(s) or _GUARD_RE.search(s):
+    elif _TYPECHECK_RE.search(whole) or _BIGHEAP_RE.search(whole) or _GUARD_RE.search(whole):
         # a guard tier type-checks but needs no database (dentall's 132 needs-install members verified
         # DB-, Docker- and network-free, 2026-11-24): heavy, so a worker without Docker may take it
         cls = "heavy"
@@ -205,16 +207,16 @@ def classify(argv, outputs=None, cwd=None, pg=None):
     retry_ok = not db and (cls == "build" or bool(_TYPECHECK_RE.search(s) or _LINT_RE.search(s)
                                                    or _SUITE_RE.search(s)))
     need = NEED_GB[cls]
-    if _TEST_TYPECHECK_RE.search(s):
+    if _TEST_TYPECHECK_RE.search(whole):
         need = NEED_GB_TEST_TYPECHECK
-    elif _GUARD_RE.search(s) or (db and _TYPECHECK_ANY_RE.search(s)):
+    elif _GUARD_RE.search(whole) or (db and _TYPECHECK_ANY_RE.search(whole)):
         need = NEED_GB_DB_TYPECHECK      # a full server tsc peaks near 7 GB: 8 GB, never the 8-8.5 GB workers
-    big = bool(_BIG_CHECK_RE.search(s)) or script_big_heap(s, cwd)
+    big = bool(_BIG_CHECK_RE.search(whole)) or script_big_heap(whole, cwd)
     if big:
         need = max(need, NEED_GB_BIG_CHECK)
     browser = runs_browser(s, cwd)
     if need < NEED_GB_DB_TYPECHECK and browser:    # a bigger job would swap the browser worker
-        rest = _E2E_TYPECHECK_RE.sub(" ", s)
+        rest = _E2E_TYPECHECK_RE.sub(" ", whole)
         if not (big or _TYPECHECK_RE.search(rest) or _BIGHEAP_RE.search(rest)):
             need = NEED_GB["browser"]
         cls, need, retry_ok = "browser", max(need, NEED_GB["browser"]), False
@@ -268,15 +270,24 @@ SCRIPT_FILES_MAX = 40
 
 
 def packed_code(s):
-    """The text of each script a command carries as base64 (plain or gzip); a blob that is no text is left out."""
+    """The text of each script a command carries as base64 (plain, gzip or xz); a blob that is no text is left out."""
     for blob in _BASE64_RE.findall(s):
         try:
             raw = base64.b64decode(blob[:len(blob) // 4 * 4])
             if raw[:2] == b"\x1f\x8b":
                 raw = zlib.decompressobj(31).decompress(raw, 262144)
+            elif raw[:6] == b"\xfd7zXZ\x00":
+                raw = lzma.LZMADecompressor().decompress(raw, 262144)
             yield raw[:262144].decode()
-        except (binascii.Error, zlib.error, UnicodeDecodeError):
+        except (binascii.Error, zlib.error, lzma.LZMAError, UnicodeDecodeError):
             continue
+
+
+def with_shell_scripts(s, cwd):
+    """The command and, without their comment lines, the shell scripts it carries packed or runs from a file."""
+    names = [n for n in _SCRIPT_FILE_RE.findall(s) if n.endswith(".sh")] if cwd else []
+    packed = ["\n".join(line for line in t.splitlines() if not line.lstrip().startswith("#")) for t in packed_code(s)]
+    return "\n".join([s] + packed + list(_code_in(_command_dirs(s, cwd), names) if names else []))
 
 
 def script_code(s, cwd):

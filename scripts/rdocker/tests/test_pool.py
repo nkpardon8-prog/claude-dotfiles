@@ -4,11 +4,12 @@ Unit tests drive rd_pool.plan() with canned probe answers; end-to-end tests run 
 against a two-worker fleet.json where the fake ssh (tests/test_run.py) gives each worker its own
 HOME (FAKE_SSH_HOMES), so each has its own ~/rr, slots and mirrors.
 """
-import fcntl
-import io
 import base64
+import fcntl
 import gzip
+import io
 import json
+import lzma
 import os
 import shutil
 import subprocess
@@ -195,6 +196,35 @@ class Classify(unittest.TestCase):
                 j = rd_pool.classify(["bash", "-c", cmd])
                 self.assertEqual((j["cls"], j["need_gb"], j["never_local"]), ("heavy", 11, True))
                 self.assertIsNotNone(rd_pool.eligibility(small, j))
+
+    def test_a_packed_or_filed_script_is_sized_like_the_same_words_in_the_command(self):
+        """win1 (11 GB) took two 12 GB server type checks as 2 GB "normal" jobs: the command carried them as base64."""
+        d = os.path.join(rdmods.TEST_HOME, "packed")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "package.json"), "w") as f:
+            json.dump({"scripts": {"check:x": "node --max-old-space-size=4096 x.mjs"}}, f)
+        pad = "echo %s\n" % " ".join(str(n * n) for n in range(60))         # long enough when packed, too
+        for body, cls, need in (("export NODE_OPTIONS=--max-old-space-size=12288\n"
+                                 "node scripts/check-server-test-typecheck.mjs\n", "heavy", 11),
+                                ("npx tsc -p server/tsconfig.json --noEmit\n", "heavy", 6),
+                                ("node scripts/run-guard-tier.mjs needs-install\n", "heavy", 8),
+                                ("node scripts/check-tenant-context-coverage.mjs\n", "normal", 5),
+                                ("npm run check:x\n", "normal", 5),
+                                ("cd server; npm run test:db -- a.db.test.ts\n", "db", 2),
+                                ("npx tsc --noEmit; cd server; npm run test:db -- a.db.test.ts\n", "db", 8),
+                                ("# tsc and check:server-test-typecheck ran before\necho ok\n", "normal", 2)):
+            text = (pad + body).encode()
+            with open(os.path.join(d, "x.sh"), "wb") as f:
+                f.write(text)
+            b64 = lambda raw: base64.b64encode(raw).decode()                              # noqa: E731
+            for how, cmd in (("plain", "echo %s | base64 -d > /tmp/a.sh; bash /tmp/a.sh" % b64(text)),
+                             ("gzip", "echo %s | base64 -d | gunzip | bash" % b64(gzip.compress(text))),
+                             ("xz", "echo '%s' | base64 -d | xz -d | bash" % b64(lzma.compress(text))),
+                             ("file", "bash x.sh")):
+                with self.subTest(body=body, how=how):
+                    j = rd_pool.classify(["bash", "-c", cmd], cwd=d)
+                    self.assertEqual((j["cls"], j["need_gb"]), (cls, need))
+                    self.assertFalse(j["local_ok"])
 
     def test_a_separator_right_after_the_name_does_not_hide_a_db_job_or_a_typecheck(self):
         for cmd, cls in ((": test:db; bash x.sh", "db"), ("(npm run test:db)", "db"),

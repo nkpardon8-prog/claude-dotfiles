@@ -915,7 +915,8 @@ fleet.json) is used once it answers.
   2 CPU / 2 GB VM; their Docker is the worker account's own, `share/mac-user-colima.sh`). A waiting rrun brings the runner it started with,
   and one from before this key cannot find that Docker; it does not know the key either, so it never goes there.
   A failed run's containers are removed there at once, not kept: rd-doctor does not cover that engine.
-- **Memory per job (2026-11-21).** A job plans light 1 / normal 2 / db 2 / build 3 / heavy 6 GB; a db job that
+- **Memory per job (2026-11-21).** The command is read together with the shell scripts it carries packed (base64, gzip, xz) or runs
+  from a `.sh` file. A job plans light 1 / normal 2 / db 2 / build 3 / heavy 6 GB; a db job that
   also type-checks (any `run-guard-tier.mjs`, or tsc / typecheck in the same command) plans **8 GB**, and
   dentall's server test type-check however it is called (npm script or `.mjs`; it peaks near 10.4 GB) **11 GB**. A
   worker whose total RAM minus 1 GB (a Mac: minus 2 GB and its free-memory floor) is under a job's need never takes it (`--where`: "needs about 8 GB; it
