@@ -2594,19 +2594,28 @@ class RunnerTest(unittest.TestCase):
         r = self.run_runner(["/bin/sh", "-c", "touch %s" % marker], cls="db", env_extra=kw)
         self.assertEqual(r.rc, 0, r.err)
         self.assertTrue(os.path.exists(marker))
-        self.assertEqual(self.mac_calls("colima"),
+        self.assertEqual(self.mac_calls("colima start"),
                          ["colima start --cpu 9 --memory 18 --disk 20 --vm-type vz --vz-rosetta"])
         self.assertIn("starting Colima (9 CPU, 18 GB", r.err)
         self.assertTrue(os.path.exists(os.path.join(self.root, "state", "colima.started")))
-        self.assertFalse(os.path.exists(os.path.join(self.root, "colima.lock")))
+        self.wait_until(lambda: not os.path.exists(os.path.join(self.root, "colima.lock")))
         # already running (also: started by hand): nothing to do
         r = self.run_runner(["true"], cls="db", env_extra=dict(kw, **self.share("max")))
-        self.assertEqual((r.rc, len(self.mac_calls("colima"))), (0, 1), r.err)
+        self.assertEqual((r.rc, len(self.mac_calls("colima start"))), (0, 1), r.err)
         os.unlink(os.path.join(self.d, "engine-up"))
         r = self.run_runner(["true"], cls="db", env_extra=dict(kw, **self.share(None)))
         self.assertEqual(r.rc, 0, r.err)
-        self.assertEqual(self.mac_calls("colima")[-1],
+        self.assertEqual(self.mac_calls("colima start")[-1],
                          "colima start --cpu 12 --memory 24 --disk 20 --vm-type vz --vz-rosetta")
+
+    def test_a_started_mac_vm_takes_its_time_from_the_mac_alone(self):
+        """Lima sets the VM's clock to the Mac's; an internet time service beside it pulls the other way, and a
+        database's now() then jumps back 0.1 s every few seconds."""
+        r = self.run_runner(["true"], cls="db", env_extra=self.mac_docker())
+        self.assertEqual(r.rc, 0, r.err)
+        self.wait_until(lambda: self.mac_calls("colima ssh") and not os.path.exists(os.path.join(self.root, "colima.lock")))
+        self.assertEqual([c.split()[1] for c in self.mac_calls("colima")], ["start", "ssh"])
+        self.assertIn("sudo sh -c systemctl disable --now systemd-timesyncd", self.mac_calls("colima ssh")[0])
 
     @unittest.skipIf(os.path.exists("/opt/homebrew/bin/colima"), "Homebrew's colima goes first")
     def test_a_mac_without_homebrew_uses_the_accounts_own_engine_at_its_own_size(self):
@@ -2623,8 +2632,8 @@ class RunnerTest(unittest.TestCase):
                            stdout=subprocess.DEVNULL)
         r = self.run_runner(["true"], cls="db", env_extra=dict(self.share("high", self.AIR), **kw))
         self.assertEqual(r.rc, 0, r.err)
-        self.assertEqual(self.mac_calls("colima"), ["colima start --cpu 4 --memory 3 --disk 10 --root-disk 10 "
-                                                    "--vm-type vz --ssh-config=false"])
+        self.assertEqual(self.mac_calls("colima start"), ["colima start --cpu 4 --memory 3 --disk 10 --root-disk 10 "
+                                                          "--vm-type vz --ssh-config=false"])
 
     def test_a_failed_run_leaves_no_container_in_the_accounts_own_engine(self):
         own = os.path.join(self.root, "tools-docker", "bin")

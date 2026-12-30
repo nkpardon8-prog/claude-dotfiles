@@ -1167,6 +1167,8 @@ user with its own sshd (key-only, Tailscale-only); nothing touches the owner's a
   (`RR_COLIMA_TIMEOUT`) = exit 73 + `UNAVAIL docker`, and the job moves on; the start keeps going in
   the background (a cold start is about 90 s), so the next job finds it up. An already-running Colima
   (also one started by hand) is used as is; a level change resizes it only on its next start.
+  After each start the VM's own internet time service is switched off: the VM's clock follows the Mac's (Lima), and
+  with both a database's `now()` jumped back 0.1 s every few seconds.
   With the share **off and no slot held**, the probe (and a job's end) runs `colima stop` in the
   background. No root, no LaunchAgent (`rd` has no GUI session). Log: `~/rr/log/colima.log` there.
 - **Stays in the pool by itself (sticky share).** The share level survives sleep, wifi changes,

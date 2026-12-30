@@ -135,6 +135,11 @@ sub mac_tool { my ($n) = @_; (grep { -x } "/opt/homebrew/bin/$n", "$OWN_TOOLS/$n
 my $REAL_DOCKER = $ENV{RR_REAL_DOCKER} || ($^O eq 'linux' && !-x '/opt/homebrew/bin/docker' ? '/usr/bin/docker' : mac_tool('docker'));
 my $COLIMA = $ENV{RR_COLIMA} || mac_tool('colima');
 my $VM_DISK_GB = 20;     # colima --disk (GB, sparse; owner 2026-11-22: 20 is plenty, it is not a constraint); --cpu / --memory come from the share level (share_caps)
+# The VM's clock follows this Mac's alone (Lima's guest agent, every 10 s): Ubuntu's internet time service pulled it
+# the other way, so a database's now() jumped back 0.1 s every few seconds. It leaves the kernel's clock speed
+# changed when it stops, so that is set back too.
+my $VM_CLOCK = 'systemctl disable --now systemd-timesyncd && python3 -c "import ctypes, struct; '
+    . 'b = ctypes.create_string_buffer(256); struct.pack_into(\"I\", b, 0, 2); ctypes.CDLL(None).adjtimex(b)"';
 my $SLUG = qr/^(?!\.\.?$)[A-Za-z0-9._-]+$/;    # one path component; never "." or ".."
 # fair_share: the env vars vitest 3-5 read for its worker count; config words that mean "a limit is set"
 my @VITEST_ENV = qw(VITEST_MAX_WORKERS VITEST_MAX_THREADS VITEST_MAX_FORKS);
@@ -3587,7 +3592,8 @@ while :; do
     if mkdir "$LOCK" 2>/dev/null; then
       mine=1
       mkdir -p "$ROOT/log" "$ROOT/state" && : > "$MARK"
-      /usr/bin/perl -MPOSIX -e 'POSIX::setsid(); $SIG{HUP} = "IGNORE"; exec @ARGV' /bin/sh -c         '"$1" start --cpu "$2" --memory "$3" --disk "$4" --vm-type vz --vz-rosetta; rmdir "$5"'         sh "$COLIMA" @CPU@ @MEM@ @DISK@ "$LOCK" </dev/null >>"$ROOT/log/colima.log" 2>&1 &
+      /usr/bin/perl -MPOSIX -e 'POSIX::setsid(); $SIG{HUP} = "IGNORE"; exec @ARGV' /bin/sh -c         '"$1" start --cpu "$2" --memory "$3" --disk "$4" --vm-type vz --vz-rosetta && perl -e "alarm 60; exec @ARGV" "$1" ssh -- sudo sh -c "$6"; rmdir "$5"' \
+        sh "$COLIMA" @CPU@ @MEM@ @DISK@ "$LOCK" '@CLOCK@' </dev/null >>"$ROOT/log/colima.log" 2>&1 &
     fi
   elif [ ! -d "$LOCK" ]; then
     up && { : > "$OK"; exit 0; }
@@ -3600,7 +3606,8 @@ echo "rrun: Docker did not come up within @TIMEOUT@ s (see ~/rr/log/colima.log o
 exit 73
 SH
     my %v = (REAL => $REAL_DOCKER, COLIMA => $COLIMA, ROOT => $ROOT, OK => "$path.ok",
-             TIMEOUT => colima_timeout(), CPU => $cpu, MEM => $mem, DISK => $disk);
+             TIMEOUT => colima_timeout(), CPU => $cpu, MEM => $mem, DISK => $disk,
+             CLOCK => $VM_CLOCK);
     $sh =~ s/\@([A-Z]+)\@/$v{$1}/g;
     write_file($path, $sh);
     chmod 0700, $path;
