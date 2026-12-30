@@ -1388,10 +1388,38 @@ class Tune(unittest.TestCase):
         os.chmod(colima, 0o755)
         self.hold(self.who(0, os.getpid()))
         self.mac_prune(10, RD_DOCKER_SOCK=sock, RR_COLIMA=colima)
-        self.assertFalse(os.path.exists(log))                             # room: nothing
+        self.assertNotIn("fstrim", read(log))                             # room: nothing
         self.mac_prune(75, RD_DOCKER_SOCK=sock, RR_COLIMA=colima)
         self.mac_prune(75, RD_DOCKER_SOCK=sock, RR_COLIMA=colima)         # not every minute
-        self.assertEqual(read(log).splitlines(), ["ssh -- sudo fstrim -a"])
+        self.assertEqual([c for c in read(log).splitlines() if "fstrim" in c], ["ssh -- sudo fstrim -a"])
+
+    def vm_disk(self, name, used_pct):
+        """A fake colima whose `ssh -- df` reports the VM's Docker disk as that full."""
+        colima = os.path.join(self.bin, name)
+        with open(colima, "w") as f:
+            f.write('#!/bin/sh\ncase "$*" in *"df -Pk /var/lib/docker"*) echo Filesystem; '
+                    'echo "/dev/vdb1 1000 %d %d x /var/lib/docker" ;; esac\n' % (used_pct * 10, 1000 - used_pct * 10))
+        os.chmod(colima, 0o755)
+        return colima
+
+    def test_a_full_docker_disk_loses_old_leftovers_while_runs_hold_slots(self):
+        """Three stopped build containers held 6 GB of a 10 GB Docker disk on a busy Mac with room of its own:
+        jobs there met Postgres 53100 (disk full)."""
+        sock, log = self.fake_docker()
+        self.hold(self.who(0, os.getpid()))
+        r = self.mac_prune(10, RD_DOCKER_SOCK=sock, RR_COLIMA=self.vm_disk("full", 95))
+        prunes = [c.split(" ", 1)[1] for c in self.docker_calls(log) if " prune " in c]
+        self.assertEqual(prunes, ["container prune -f --filter until=6h --filter label!=rdocker.keep",
+                                  "image prune -f --filter until=6h --filter label!=rdocker.keep"], r.stderr)
+        self.assertIn("rd-tune: prune docker (its own disk low: 5% free", r.stdout)
+
+    def test_a_docker_disk_with_room_or_unknown_is_left_alone_while_runs_hold_slots(self):
+        sock, log = self.fake_docker()
+        self.hold(self.who(0, os.getpid()))
+        for colima in (self.vm_disk("roomy", 60), "/usr/bin/false"):
+            shutil.rmtree(os.path.join(self.rr, "state", "tune"), True)
+            self.mac_prune(10, RD_DOCKER_SOCK=sock, RR_COLIMA=colima)
+            self.assertEqual([c for c in self.docker_calls(log) if " prune " in c], [], colima)
 
     def test_mac_volume_prune_needs_api_1_42_on_both_ends(self):
         self.mirror(0, 60)

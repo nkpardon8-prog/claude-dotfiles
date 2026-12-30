@@ -1222,7 +1222,9 @@ user with its own sshd (key-only, Tailscale-only); nothing touches the owner's a
   used go until 30 % is free, anything not used in the last 10 min (Linux 30), never a mirror a running job
   uses. Still below HALF of a minimum after that, finished mirrors unused for 1 minute go too, on Linux as well. Under that pressure, with no slot held (it holds them all meanwhile) and only while Colima already runs (never started for it),
   also the Colima VM (its disk is on `~/rr`): stopped containers > 24 h, images and anonymous volumes no
-  container uses, never `rdocker.keep` nor a pinned DB image (below), then `fstrim`. Log: `/var/log/rd-worker-mac.log`. A Mac not yet
+  container uses, never `rdocker.keep` nor a pinned DB image (below), then `fstrim`. The VM's own Docker disk
+  (10-120 GB) is measured too, every 10 min and also while jobs run: under 30 % free, stopped containers and
+  untagged images older than 6 h go. Log: `/var/log/rd-worker-mac.log`. A Mac not yet
   re-installed can run `rd-tune prune-loop` as `rd` (detached; `~/rr/state/prune-loop.lock`,
   `~/rr/log/prune.log`).
 - **/tmp on a Linux worker (rd-tune prune, every 30 min):** entries owned by the worker account whose entry and

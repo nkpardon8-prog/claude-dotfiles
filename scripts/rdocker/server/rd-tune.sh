@@ -533,8 +533,28 @@ docker_prune() {   # $1 = pressure | (empty)
   fi
 }
 
+# A Mac worker's containers live on the Colima VM's own disk (10-120 GB): it can fill while the Mac has room, and
+# a busy Mac never reaches idle_run. While less than VM_MIN_FREE_PCT of it is free, stopped containers and untagged
+# images older than VM_LEFTOVER_AGE (longer than runs last) go, also while runs hold slots.
+VM_MIN_FREE_PCT=30 VM_LEFTOVER_AGE=6h
+vm_disk_free_pct() {   # after docker_up; empty = unknown
+  tmo 30 "$(colima_bin)" ssh -- df -Pk /var/lib/docker </dev/null 2>/dev/null |
+    awk 'NR == 2 && $2 > 0 { printf "%d\n", $4 * 100 / $2 }'
+}
+vm_disk_prune() {
+  local free after old="until=$VM_LEFTOVER_AGE"
+  [ "$IS_HOME" != 1 ] && docker_up || return 0
+  free=$(vm_disk_free_pct)
+  [ -n "$free" ] && [ "$free" -lt "$VM_MIN_FREE_PCT" ] || return 0
+  tmo 300 docker container prune -f --filter "$old" --filter "label!=rdocker.keep" >/dev/null 2>&1
+  tmo 300 docker image prune -f --filter "$old" --filter "label!=rdocker.keep" >/dev/null 2>&1
+  after=$(vm_disk_free_pct)
+  echo "rd-tune: prune docker (its own disk low: $free% free, now ${after:-?}%)"
+}
+
+colima_bin() { echo "${RR_COLIMA:-$(command -v colima || echo /opt/homebrew/bin/colima)}"; }   # rr_runner.pl's
 trim_vm() {   # after docker_up, which set PATH; safe under running containers: only blocks no file uses go back
-  local colima=${RR_COLIMA:-$(command -v colima || echo /opt/homebrew/bin/colima)}   # rr_runner.pl's
+  local colima; colima=$(colima_bin)
   [ -x "$colima" ] && tmo 120 "$colima" ssh -- sudo fstrim -a </dev/null >/dev/null 2>&1
 }
 
@@ -555,6 +575,7 @@ prune() {
     done; fi
   fi
   if [ "$low" = 1 ] && is_mac; then idle_run pressure; fi
+  if is_mac && cooldown_ok vm-disk 540; then ( vm_disk_prune ); fi
   trim_rr "$rr"
   evict "$rr" ready 3600 0 "unused 1h"
   cooldown_ok prune 1800 || return 0
