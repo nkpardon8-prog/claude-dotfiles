@@ -1814,11 +1814,11 @@ class Session:
             if not data:
                 break
             self.stdout_out.write(data)
+            self.stdout_out.flush()
             self.out_off += len(data)        # (the runner writes nothing but the command's on stdout)
             self.saw_output()
             self.scan(data)
         self.scan(b"", "out", final=True)
-        self.stdout_out.flush()
 
     def relay(self):
         filt = StatusFilter(self.nonce, self.stderr_out or std_stream("stderr"),

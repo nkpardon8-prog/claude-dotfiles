@@ -932,6 +932,19 @@ class HangsAndOwners(RunBase):
         self.assertEqual(r.stdout, "main-done\n")
         self.assertTrue(self.wt_lock_free())
 
+    def test_a_line_of_output_reaches_a_log_file_while_the_command_still_runs(self):
+        go = os.path.join(self.d, "go-on")
+        p = self.popen("/bin/sh", "-c", "echo first; while [ ! -e %s ]; do sleep 0.1; done; echo last" % go)
+        got = []
+        t = threading.Thread(target=lambda: got.append(p.stdout.readline()), daemon=True)
+        t.start()
+        t.join(20)
+        early = list(got)
+        wfile(go, "")
+        t.join(20)
+        p.communicate(timeout=30)
+        self.assertEqual(early, ["first\n"])
+
     def test_silent_job_gets_a_watchdog_line(self):
         r = self.rrun("/bin/sh", "-c", "sleep 3; echo done", RRUN_SILENT_MIN="0.02")
         self.assertEqual(r.returncode, 0, r.stderr)
