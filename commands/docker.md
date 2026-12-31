@@ -770,7 +770,8 @@ that one worker, even while others sit idle.
   Scripts are read too: files the command names, a script named as an argument
   beside one of those, what they import by relative path, and scripts packed as base64,
   also a pack inside a pack. A
-  database job that also opens a browser goes to a worker with both (the MacBook) while it is up.
+  database job that also opens a browser goes to a worker with both (the MacBook) while it is up, and waits for it
+  while it refuses jobs for a moment (memory pressure, drained).
   Send Safari and Chrome tests as separate rruns: a mixed one waits for the laptop as a whole (a waiting one gets a tip saying so).
 - WebKit: `--workers=1`. Measured 2026-12-26 on the laptop: with 4 workers 4-5 phone tests hit the 60 s limit; the same
   tests passed twice with one, in 12-34 s each.

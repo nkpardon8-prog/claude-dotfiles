@@ -559,6 +559,15 @@ class PlanUnit(unittest.TestCase):
         p, _ = self.plan(ms, {"vm": probe(), "mac": probe()}, job=dict(job, opens_browser=False))
         self.assertEqual(self.names(p)[0], "vm")
 
+    def test_a_db_job_that_opens_a_browser_waits_for_a_browser_machine_that_refuses_for_now(self):
+        ms = [dict(worker("vm", 2.0), classes=["db"]), dict(worker("mac", 1.0), classes=["db", "browser"])]
+        job = dict(rd_pool.classify(["npm", "run", "test:db"]), opens_browser=True)
+        for refusal in ({"paused": True}, {"slots_cap": 0}):
+            p, _ = self.plan(ms, {"vm": probe(), "mac": dict(probe(), **refusal)}, job=job)
+            self.assertEqual(self.names(p), ["mac"], refusal)
+        p, _ = self.plan(ms, {"vm": probe(), "mac": dict(probe(), share="off")}, job=job)
+        self.assertEqual(self.names(p)[0], "vm")
+
     def test_fastest_free_first_ties(self):
         p, _ = self.plan([worker("fast", 1.0), worker("slow", 0.5)],
                          {"fast": probe(), "slow": probe()})

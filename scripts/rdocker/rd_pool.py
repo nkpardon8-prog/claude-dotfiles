@@ -1677,12 +1677,12 @@ def isa_skips(hosts, cfg, bad=()):
 
 def browser_skips(hosts, job, bad=()):
     """-> [(h, why)]: for a job of another class that also opens a browser, the workers without one, while a
-    worker that has one could take it."""
+    worker that has one could take it, now or once a refusal that clears by itself (paused, drained) is over."""
     if not job.get("opens_browser"):
         return []
     left = [h for h in hosts if h not in dict(bad)]
     without = [h for h in left if "browser" not in (_f(h.entry, "classes") or ())]
-    if not any(h.state in ("free", "busy", "low-mem") for h in left if h not in without):
+    if not any(h.state not in ("down", "off") for h in left if h not in without):
         return []
     return [(h, "it has no browser, which this job also opens") for h in without]
 
