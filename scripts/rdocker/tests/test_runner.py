@@ -2620,7 +2620,7 @@ class RunnerTest(unittest.TestCase):
     def test_the_vm_clock_is_held_on_the_macs_without_ever_going_back(self):
         """A database a few ms behind the Mac calls a job written with the Mac's time "not due yet". Behind: one step
         forward; ahead: the clock runs slower (a negative number), never a step back. One holder per Mac."""
-        for gap, sign in ((-0.021, 1), (0.040, -1)):
+        for gap, sign in ((-0.031, 1), (0.040, -1)):
             with self.subTest(gap=gap):
                 kw = self.mac_docker()
                 seen, up = os.path.join(self.d, "seen"), os.path.join(self.d, "holders")
@@ -2644,6 +2644,12 @@ class RunnerTest(unittest.TestCase):
                     first = int(f.readline())
                 self.assertGreater(first * sign, 0)
                 self.assertAlmostEqual(first / 1e6, -gap, delta=0.005)
+                log = os.path.join(self.root, "log", "clock.log")
+                self.wait_until(lambda: os.path.exists(log) and os.path.getsize(log))
+                with open(log) as f:
+                    said = re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z gap_ms=(\S+) trip_ms=\S+ unseen_s=\S+\n", f.readline())
+                self.assertAlmostEqual(float(said.group(1)) / 1e3, gap, delta=0.005)
+                os.unlink(log)
                 with open(up) as f:
                     self.assertEqual(f.read(), "up\n")
                 time.sleep(7)                                             # the guest ends: the holder lets go

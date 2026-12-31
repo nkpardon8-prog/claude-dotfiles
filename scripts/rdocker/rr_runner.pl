@@ -143,9 +143,10 @@ my $VM_CLOCK = 'systemctl disable --now systemd-timesyncd && python3 -c "import 
 # Holds the VM's clock on this Mac's: Lima corrects only gaps over 0.1 s, and a database a few ms behind calls a job
 # written with the Mac's time "not due yet". Behind: one step forward; ahead: the clock runs slower until it is right,
 # so now() never goes back. One per Mac; it ends with the VM. A gap smaller than half the round trip is left alone.
+# A gap over 20 ms, enough to fail a test, is a line in ~/rr/log/clock.log (negative = the VM was behind).
 my $CLOCK_HOLD = <<'HOLD';
-use strict; use warnings; use Fcntl qw(:flock); use IPC::Open2; use Time::HiRes qw(time sleep);
-my ($colima, $lock) = @ARGV;
+use strict; use warnings; use Fcntl qw(:flock); use IPC::Open2; use POSIX qw(strftime); use Time::HiRes qw(time sleep);
+my ($colima, $lock, $log) = @ARGV;
 open(my $l, '>>', $lock) or exit 1;
 flock($l, LOCK_EX | LOCK_NB) or exit 0;
 $SIG{PIPE} = 'IGNORE';
@@ -163,6 +164,14 @@ for l in sys.stdin:
         if us > 0: time.clock_settime(time.CLOCK_REALTIME, time.time() + us / 1e6)
     print(time.time(), flush=True)
 PY
+my $seen = time;
+sub note_gap {
+    my ($gap, $trip) = @_;
+    my $now = time;
+    open(my $f, '>>', $log) or return;
+    printf $f "%s.%03dZ gap_ms=%.1f trip_ms=%.1f unseen_s=%.1f\n", strftime('%Y-%m-%dT%H:%M:%S', gmtime $now),
+        ($now - int $now) * 1000, $gap * 1000, $trip * 1000, $now - $seen;
+}
 for (my $left = 1; $left > 0; $left--) {
     my $pid = open2(my $o, my $i, $colima, 'ssh', '--', 'sudo', 'python3', '-u', '-c', $guest);
     my $ask = sub {
@@ -183,6 +192,8 @@ for (my $left = 1; $left > 0; $left--) {
         $left = 6;
         my ($trip, $gap) = @best;
         if (abs($gap) > $trip / 2 + 0.0002) { $ask->(sprintf '%d', -$gap * 1e6) or last }
+        note_gap($gap, $trip) if abs($gap) > $trip / 2 + 0.020;
+        $seen = time;
         sleep 1;
     }
     kill 'TERM', $pid;
@@ -3631,7 +3642,7 @@ mkdir -p "$ROOT/state"
 LOCK="$ROOT/colima.lock" MARK="$ROOT/state/colima.started"
 up() { /usr/bin/perl -e 'alarm shift; exec @ARGV' 20 "$REAL" info >/dev/null 2>&1; }   # a VM wedged by sleep must not hang the job
 [ -f "$OK" ] && exit 0
-hold_clock() { /usr/bin/perl -MPOSIX -e 'POSIX::setsid(); $SIG{HUP} = "IGNORE"; exec @ARGV' /usr/bin/perl '@HOLD@' "$COLIMA" "$ROOT/state/clock-hold.lock" </dev/null >/dev/null 2>&1 & }
+hold_clock() { /usr/bin/perl -MPOSIX -e 'POSIX::setsid(); $SIG{HUP} = "IGNORE"; exec @ARGV' /usr/bin/perl '@HOLD@' "$COLIMA" "$ROOT/state/clock-hold.lock" "$ROOT/log/clock.log" </dev/null >/dev/null 2>&1 & }
 ready() { hold_clock; : > "$OK"; exit 0; }
 up && ready
 end=$(( $(date +%s) + @TIMEOUT@ ))
