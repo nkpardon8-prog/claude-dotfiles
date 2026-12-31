@@ -192,7 +192,7 @@ def classify(argv, outputs=None, cwd=None, pg=None):
     pg: its rr_pg_lanes spec (rd_pnpm.pg_lane) - a db job that gets a run-local Postgres (job["pg"])."""
     s = " ".join(argv)
     whole = with_shell_scripts(s, cwd)
-    db = bool(pg) or bool(_DB_RE.search(whole)) or bool(_DOCKER_CALL_RE.search(s)) or needs_db(argv, cwd) \
+    db = bool(pg) or bool(_DB_RE.search(whole)) or bool(_DOCKER_CALL_RE.search(whole)) or needs_db(argv, cwd) \
         or wrapper_needs_db(argv, cwd) or any(_DOCKER_SPAWN_RE.search(t) for t in script_code(s, cwd))
     if db:
         cls = "db"
@@ -271,8 +271,9 @@ _DOCKER_SPAWN_RE = re.compile(r"""\w\(\s*['"]docker['"]\s*,""")
 SCRIPT_FILES_MAX = 40
 
 
-def packed_code(s):
-    """The text of each script a command carries as base64 (plain, gzip or xz); a blob that is no text is left out."""
+def packed_code(s, layers=3):
+    """The text of each script a command carries as base64 (plain, gzip or xz), and of those packed inside it, at most
+    `layers` deep; a blob that is no text is left out."""
     for blob in _BASE64_RE.findall(s):
         try:
             raw = base64.b64decode(blob[:len(blob) // 4 * 4])
@@ -280,15 +281,18 @@ def packed_code(s):
                 raw = zlib.decompressobj(31).decompress(raw, 262144)
             elif raw[:6] == b"\xfd7zXZ\x00":
                 raw = lzma.LZMADecompressor().decompress(raw, 262144)
-            yield raw[:262144].decode()
+            text = raw[:262144].decode()
         except (binascii.Error, zlib.error, lzma.LZMAError, UnicodeDecodeError):
             continue
+        yield text
+        if layers > 1:
+            yield from packed_code(text, layers - 1)
 
 
 def with_shell_scripts(s, cwd):
     """The command and, without their comment lines, the shell scripts it carries packed or runs from a file."""
     names = [n for n in _SCRIPT_FILE_RE.findall(s) if n.endswith(".sh")] if cwd else []
-    packed = ["\n".join(line for line in t.splitlines() if not line.lstrip().startswith("#")) for t in packed_code(s)]
+    packed = ["\n".join(line for line in t.splitlines() if not line.lstrip().startswith(("#", "//"))) for t in packed_code(s)]
     return "\n".join([s] + packed + list(_code_in(_command_dirs(s, cwd), names) if names else []))
 
 

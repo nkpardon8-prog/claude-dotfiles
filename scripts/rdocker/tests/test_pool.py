@@ -119,6 +119,24 @@ class Classify(unittest.TestCase):
             self.assertEqual((job["cls"], job["need_gb"], job.get("opens_browser")), ("db", 8, True))
         self.assertEqual(rd_pool.classify(["bash", "-c", "echo " + base64.b64encode(os.urandom(300)).decode()])["cls"], "normal")
 
+    def test_a_browser_script_packed_inside_a_packed_script_is_a_browser_job(self):
+        pack = lambda text: base64.b64encode(gzip.compress(text)).decode()                    # noqa: E731
+        walk = b"import { chromium } from 'playwright';\n// " + os.urandom(150).hex().encode()
+        shell = b"echo %s | base64 -d | gunzip > w.mjs; node w.mjs\n" % pack(walk).encode()
+        got = rd_pool.classify(["bash", "-c", "echo %s | base64 -d | gunzip | bash" % pack(shell)])
+        self.assertEqual(got["cls"], "browser")
+
+    def test_a_packed_shell_script_that_calls_docker_needs_a_worker_with_docker(self):
+        """12-30: a packed walk (`docker ps || exit 9`, then a browser) counted as a job without Docker."""
+        pad = "# %s\n" % os.urandom(150).hex()
+        walk = "import { chromium } from 'playwright';\n"
+        for script, db in (("docker ps >/dev/null || exit 9\nnode w.mjs\n", True),
+                           ("# docker ps\nnode w.mjs\n", False),
+                           ("// docker run is not used here\n", False)):
+            blob = base64.b64encode(gzip.compress((script + walk + pad).encode())).decode()
+            job = rd_pool.classify(["bash", "-c", "echo %s | base64 -d | gunzip | bash" % blob])
+            self.assertEqual((job["db"], job["cls"]), (db, "browser"), script)
+
     def test_job_classes(self):
         table = [
             (["npm", "run", "test:db"], "db", False, False, True),

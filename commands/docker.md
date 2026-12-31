@@ -767,7 +767,8 @@ that one worker, even while others sit idle.
 - WebKit runs only on the laptop. On the MacBook it hangs at launch (measured 2026-12-26: Chromium and Firefox opened a page in
   under 3 s, WebKit timed out), because the worker account is never signed in at the screen. The pool reads the command, its
   scripts and its Playwright config for WebKit, Safari, iPhone or iPad; `--project=<a Chromium project>` lets a phone run use both machines.
-  Scripts are read too: files the command names, what they import by relative path, and scripts packed as base64. A
+  Scripts are read too: files the command names, what they import by relative path, and scripts packed as base64,
+  also a pack inside a pack. A
   database job that also opens a browser goes to a worker with both (the MacBook) while it is up.
   Send Safari and Chrome tests as separate rruns: a mixed one waits for the laptop as a whole (a waiting one gets a tip saying so).
 - WebKit: `--workers=1`. Measured 2026-12-26 on the laptop: with 4 workers 4-5 phone tests hit the 60 s limit; the same
