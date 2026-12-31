@@ -470,6 +470,11 @@ that one worker, even while others sit idle.
   `TEST_DB_KEEP_CONTAINERS=1` is no longer needed for that. A harness whose cleanup lists every matching
   container (`docker ps -aq --filter name=...`) now gets exit 1 for the others' - scope it with
   `--filter label=$RRUN_DOCKER_LABEL`.
+- **Copies of a repo share its store on a worker.** A clone that borrows its objects (`git clone --shared` / `--reference`, or a
+  clone of such a clone: `.git/objects/info/alternates`) uses the slug of the repo at the end of that chain, so a push
+  sends only what is new (about 2 s) and its packages are shared too. Each copy still has its own checkout there. It
+  sends that repo's `origin/dev`, not its own. A clone with all its own objects is a repo of its own: its first push
+  to each worker sends the whole history (2-5 min).
 - **origin/dev on a worker** (also main, master) is one copy per repo, shared by every Mac's runs there. A run
   sends its own clone's commit as `refs/rrbase/<12 hex>/<branch>` and the worker takes it over only when that
   moves the shared copy forward (or the branch was rewritten), so a clone that has not fetched never moves it

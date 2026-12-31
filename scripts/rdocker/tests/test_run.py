@@ -614,6 +614,29 @@ class RunTest(RunBase):
         bare = os.path.join(self.home, "rr", "git", rd_run.resolve_worktree(self.wt)["slug"] + ".git")
         self.assertEqual(self.git("-C", bare, "for-each-ref", "refs/rrbase/"), "")    # nothing left behind
 
+    def test_clones_that_borrow_objects_share_the_lenders_repo_on_the_worker(self):
+        """12-30: agents' `git clone --shared` copies (and copies of those) each sent the whole history to every
+        worker, 2-5 min a time, and hit the 300 s limit."""
+        shared = os.path.join(self.d, "copy")
+        nested = os.path.join(self.d, "copy of the copy")
+        full = os.path.join(self.d, "full")
+        self.git("clone", "-q", "--shared", self.wt, shared)
+        self.git("clone", "-q", "--shared", shared, nested)
+        self.git("clone", "-q", "--no-hardlinks", self.wt, full)
+        ids = [rd_run.resolve_worktree(d) for d in (self.wt, shared, nested, full)]
+        self.assertEqual([i["slug"] == ids[0]["slug"] for i in ids], [True, True, True, False])
+        self.assertEqual(len({i["wt12"] for i in ids}), 4)                    # each its own checkout there
+        old = self.git("-C", self.wt, "rev-parse", "HEAD").strip()
+        dev = self.commit_on(old, "the real dev")
+        self.set_dev(dev)
+        self.git("-C", nested, "update-ref", "refs/remotes/origin/dev", self.git(
+            "-C", nested, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "this copy's own dev").strip())
+        self.git("-C", nested, "commit", "-q", "--allow-empty", "-m", "work in the copy")
+        head = self.git("-C", nested, "rev-parse", "HEAD").strip()
+        r = self.rrun("git", "rev-parse", "HEAD", "refs/remotes/origin/dev", cwd=nested)
+        self.assertEqual((r.returncode, r.stdout.split()), (0, [head, dev]), r.stderr)
+        self.assertEqual(self.dev_seen_by_a_run(), dev)                       # nor did it move the shared one
+
     def test_a_push_alone_leaves_the_shared_base_to_the_runs(self):
         """A run that is still waiting (or only warms) has pushed, but a running guard sees no change."""
         old = self.git("-C", self.wt, "rev-parse", "HEAD").strip()

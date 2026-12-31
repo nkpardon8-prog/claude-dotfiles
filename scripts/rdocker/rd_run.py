@@ -340,14 +340,32 @@ def rr_root(cfg):
 
 # ---------------------------------------------------------------------------- worktree
 
+def lending_repo(common):
+    """The repository a clone borrows its objects from (`git clone --shared`, or a local clone of such a clone:
+    objects/info/alternates), followed to the end of the chain; `common` itself when it borrows none. As a repo
+    of its own each such clone sent its whole history to every worker (2-5 min instead of 2 s)."""
+    seen = []
+    while common not in seen and len(seen) < 10:
+        seen.append(common)
+        try:
+            with open(os.path.join(common, "objects", "info", "alternates"), encoding="utf-8",
+                      errors="surrogateescape") as f:
+                stores = [os.path.realpath(os.path.join(common, "objects", line.rstrip("\n"))) for line in f if line.strip()]
+        except OSError:
+            break
+        lenders = [os.path.dirname(s) for s in stores if os.path.basename(s) == "objects"]
+        common = next((d for d in lenders if os.path.isfile(os.path.join(d, "HEAD"))), common)
+    return common
+
+
 def resolve_worktree(cwd):
-    """-> dict(top, relcwd, slug, wt12, sha). RunError outside a git worktree / without a commit."""
+    """-> dict(top, relcwd, slug, wt12, sha, repo). repo = the git dir the slug names (lending_repo). RunError outside a git worktree / without a commit."""
     raw = git_out(["rev-parse", "--show-toplevel", "--git-common-dir", "--show-prefix", "HEAD"], cwd)
     lines = raw.decode("utf-8", "surrogateescape").split("\n")
     if len(lines) < 4 or not re.match(r"^[0-9a-f]{40}$", lines[3]):
         raise RunError("no commit at HEAD yet")
     top, common, prefix, sha = lines[0], lines[1], lines[2], lines[3]
-    common = os.path.realpath(os.path.join(cwd, common))
+    common = lending_repo(os.path.realpath(os.path.join(cwd, common)))
     # repo name: the dir holding .git (or a bare "<name>.git"), + a hash of the common dir so two
     # clones with the same name never share a bare repo on the mini
     base = os.path.basename(common)
@@ -355,7 +373,7 @@ def resolve_worktree(cwd):
     name = NAME_RE.sub("-", name).lstrip(".")[:40] or "repo"
     return {"top": top, "relcwd": prefix.rstrip("/"), "sha": sha,
             "slug": "%s.%s" % (name, short_hash(common, 8)),
-            "wt12": short_hash(os.path.realpath(top), 12)}
+            "wt12": short_hash(os.path.realpath(top), 12), "repo": common}
 
 
 def wt_lock_path(wt12, k=0):
@@ -583,7 +601,7 @@ def push(cfg, wt):
     url = os.environ.get("RRUN_GIT_URL") or "ssh://%s/%s" % (cfg["host"], bare)
     env = dict(os.environ, GIT_SSH_COMMAND=" ".join(shlex.quote(a) for a in ["ssh"] + ssh_opts()),
                GIT_TERMINAL_PROMPT="0")
-    base = wt["base"] if "base" in wt else base_refspecs(cfg, wt["top"])
+    base = wt["base"] if "base" in wt else base_refspecs(cfg, wt)
     env_file_guard(cfg, wt, base)        # rrun and rd_warm both push here: nothing ships past it
     limit = float(cfg.get("rr_push_timeout_s", PUSH_TIMEOUT_S) or PUSH_TIMEOUT_S)
     try:
@@ -605,20 +623,23 @@ def push(cfg, wt):
     return base
 
 
-def base_refspecs(cfg, top):
+def base_refspecs(cfg, wt):
     """Also mirror the shared base branches (origin/dev, origin/main, ...) that exist locally, so
     `git diff origin/dev...HEAD` / merge-base guards work on the mini too (2026-10-15: a guard tier
     failed there with "could not resolve a diff base"). After the first push they cost ~nothing.
     Each is pushed as the commit it resolves to now ("+<sha>:<ref>"), so what reaches the worker is
-    exactly what the result cache keyed on."""
+    exactly what the result cache keyed on. A clone that shares its lender's repo there (lending_repo)
+    sends the lender's branches: its own origin/dev is some copy's local dev and would move everyone's."""
     out = []
     for name in cfg.get("rr_base_branches") or ():
         ref = "refs/remotes/origin/%s" % name
         if NAME_RE.search(name) is not None:
             continue
-        sha = git_out(["rev-parse", "-q", "--verify", ref + "^{commit}"], top, check=False).strip()
-        if re.match(rb"^[0-9a-f]{40}$", sha):
-            out.append("+%s:%s" % (sha.decode(), ref))
+        for repo in (wt.get("repo") or wt["top"], wt["top"]):
+            sha = git_out(["rev-parse", "-q", "--verify", ref + "^{commit}"], repo, check=False).strip()
+            if re.match(rb"^[0-9a-f]{40}$", sha):
+                out.append("+%s:%s" % (sha.decode(), ref))
+                break
     return out
 
 
@@ -736,7 +757,7 @@ def with_snapshot(cfg, wt, deps):
     """wt plus what this run ships besides its commit (overlay, base refspecs), taken once: every move, retry, shard
     and hedge, and the result cache, then have the same code, however long the run waits."""
     return dict(wt, overlay=build_overlay(cfg, wt["top"], wt["sha"], env_dirs_for(wt, deps)),
-                base=base_refspecs(cfg, wt["top"]))
+                base=base_refspecs(cfg, wt))
 
 
 _EDIT_NOTED = []
