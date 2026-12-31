@@ -1846,6 +1846,8 @@ sub git_line {
 # refs/rrbase/<wt12>/<branch>. Take each over unless the shared one already contains it: a clone that
 # has not fetched lately must not move origin/dev back under a running guard. A branch that was
 # rewritten (neither contains the other) is taken over.
+# A job can move the shared ref itself (git update-ref, git fetch in its checkout). refs/rrbase-told/<branch> is what the
+# clients last sent, so the next run puts it back.
 sub adopt_bases {
     my ($bare) = @_;
     my @git = ('git', '-c', 'core.hooksPath=/dev/null', '-C', $bare);
@@ -1855,13 +1857,16 @@ sub adopt_bases {
     close $ls or fail('git for-each-ref failed');
     for (@pushed) {
         my ($sha, $from, $branch) = m{^([0-9a-f]{40}) (refs/rrbase/[0-9a-f]{12}/(\S+))$} or next;
-        my $shared = "refs/remotes/origin/$branch";
+        my ($shared, $told) = ("refs/remotes/origin/$branch", "refs/rrbase-told/$branch");
         my $settled = 0;
         for (1 .. 20) {    # another run may move the shared ref between the read and the write
-            my $now = git_line(@git, 'rev-parse', '-q', '--verify', "$shared^{commit}");
-            $settled = 1, last if $now ne ''
-                && run_cmd(undef, @git, 'merge-base', '--is-ancestor', $sha, $now) == 0;
-            $settled = 1, last if run_cmd(undef, @git, 'update-ref', $shared, $sha, $now || '0' x 40) == 0;
+            my ($now, $said) = map { git_line(@git, 'rev-parse', '-q', '--verify', "$_^{commit}") } $shared, $told;
+            my $base = $said || $now;
+            my $to = $base ne '' && run_cmd(undef, @git, 'merge-base', '--is-ancestor', $sha, $base) == 0 ? $base : $sha;
+            $settled = 1, last if $now eq $to && $said eq $to;
+            open(my $refs, '|-', @git, 'update-ref', '--stdin') or fail("git update-ref: $!");
+            print $refs map { "update $_->[0] $to " . ($_->[1] || '0' x 40) . "\n" } [$shared, $now], [$told, $said];
+            $settled = 1, last if close $refs;
             select(undef, undef, undef, 0.05);
         }
         fail("could not update $shared") unless $settled;    # the client takes another worker

@@ -480,6 +480,9 @@ that one worker, even while others sit idle.
   moves the shared copy forward (or the branch was rewritten), so a clone that has not fetched never moves it
   back. A check can therefore see a newer dev than your clone has: `git fetch` first, or name the exact commit
   where the check allows it (`UPDATE_RECORD_BASE_REF=<sha>`).
+  Never move `origin/dev` inside a job (`git update-ref`): every run of the repo on that worker sees it. To check
+  against a candidate, do it in a copy made in the job (`git clone -q --shared . "$T"`). The next run puts a moved
+  one back (`refs/rrbase-told/<branch>` holds what the clients last sent).
 - **How many at once:** up to **8 runs per laptop worktree** at once (fleet.json top-level `wt_lanes`,
   1-8; 2026-12-13: raised from 3 after half of 506 lane waits in 7 days happened with the pool under 40% busy).
   Each concurrent run of a worktree is a **lane**: its own lock (`rrun-<wt12>[.<k>].lock` in the state

@@ -614,6 +614,19 @@ class RunTest(RunBase):
         bare = os.path.join(self.home, "rr", "git", rd_run.resolve_worktree(self.wt)["slug"] + ".git")
         self.assertEqual(self.git("-C", bare, "for-each-ref", "refs/rrbase/"), "")    # nothing left behind
 
+    def test_a_base_that_a_job_moved_is_put_back_by_the_next_run(self):
+        """origin/dev on a worker is shared: a job that set it to its own candidate gave everyone after it false guards."""
+        old = self.git("-C", self.wt, "rev-parse", "HEAD").strip()
+        dev = self.commit_on(old, "dev")
+        self.set_dev(dev)
+        self.assertEqual(self.dev_seen_by_a_run(), dev)
+        r = self.rrun("/bin/sh", "-c", "git update-ref refs/remotes/origin/dev $(git commit-tree -p origin/dev -m candidate"
+                      " 'HEAD^{tree}') && git log -1 --format=%s origin/dev")
+        self.assertEqual((r.returncode, r.stdout), (0, "candidate\n"), r.stderr)
+        self.assertEqual(self.dev_seen_by_a_run(), dev)
+        self.set_dev(old)                                       # a clone that has not fetched
+        self.assertEqual(self.dev_seen_by_a_run(), dev)
+
     def test_clones_that_borrow_objects_share_the_lenders_repo_on_the_worker(self):
         """12-30: agents' `git clone --shared` copies (and copies of those) each sent the whole history to every
         worker, 2-5 min a time, and hit the 300 s limit."""
