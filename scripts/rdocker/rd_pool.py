@@ -155,7 +155,8 @@ _TEST_TYPECHECK_RE = re.compile(r"""(^|[\s"'])check:server-test-typecheck""" + _
 _TYPECHECK_RE = re.compile(r"(^|[\s/(])tsc" + _NAME_END + r"|(^|\s)(typecheck|type-check)(:[\w:.-]*)?" + _NAME_END
                            + "|" + _TEST_TYPECHECK_RE.pattern)
 # the type-check of the browser tests alone: peaks at 0.65 GB on two workers, so it fits in a browser job's own memory
-_E2E_TYPECHECK_RE = re.compile(r"(?<!\S)(typecheck|type-check):e2e(?=$|[\s;&|)>\"'])")
+_E2E_TYPECHECK_RE = re.compile(r"(?<!\S)((typecheck|type-check):e2e|tsc\s+(?:-p|--project)\s+[^\s;&|]*e2e[^\s;&|)>\"']*)"
+                               r"(?=$|[\s;&|)>\"'])")
 _BIGHEAP_RE = re.compile(r"--max-old-space-size=[0-9]{4,}")
 # Measured whole-program checks: 4-5 GB each, whatever class their name gives them (docker.md "Memory per job")
 NEED_GB_BIG_CHECK = 5
@@ -192,6 +193,7 @@ def classify(argv, outputs=None, cwd=None, pg=None):
     pg: its rr_pg_lanes spec (rd_pnpm.pg_lane) - a db job that gets a run-local Postgres (job["pg"])."""
     s = " ".join(argv)
     whole = with_shell_scripts(s, cwd)
+    rest = _E2E_TYPECHECK_RE.sub(" ", whole)       # the small check of the browser tests' own files
     db = bool(pg) or bool(_DB_RE.search(whole)) or bool(_DOCKER_CALL_RE.search(whole)) or needs_db(argv, cwd) \
         or wrapper_needs_db(argv, cwd) or any(_DOCKER_SPAWN_RE.search(t) for t in script_code(s, cwd))
     if db:
@@ -211,17 +213,16 @@ def classify(argv, outputs=None, cwd=None, pg=None):
     need = NEED_GB[cls]
     if _TEST_TYPECHECK_RE.search(whole):
         need = NEED_GB_TEST_TYPECHECK
-    elif _GUARD_RE.search(whole) or (db and _TYPECHECK_ANY_RE.search(whole)):
+    elif _GUARD_RE.search(whole) or (db and _TYPECHECK_ANY_RE.search(rest)):
         need = NEED_GB_DB_TYPECHECK      # a full server tsc peaks near 7 GB: 8 GB, never the 8-8.5 GB workers
     big = bool(_BIG_CHECK_RE.search(whole)) or script_big_heap(whole, cwd)
     if big:
         need = max(need, NEED_GB_BIG_CHECK)
     browser = runs_browser(s, cwd)
     if need < NEED_GB_DB_TYPECHECK and browser:    # a bigger job would swap the browser worker
-        rest = _E2E_TYPECHECK_RE.sub(" ", whole)
-        if not (big or _TYPECHECK_RE.search(rest) or _BIGHEAP_RE.search(rest)):
-            need = NEED_GB["browser"]
-        cls, need, retry_ok = "browser", max(need, NEED_GB["browser"]), False
+        small = not (big or _TYPECHECK_RE.search(rest) or _BIGHEAP_RE.search(rest))
+        need = NEED_GB["browser"] if small else max(need, NEED_GB["heavy"])
+        cls, retry_ok = "browser", False
     job = {"cls": cls, "db": db, "need_gb": need, "retry_ok": retry_ok,
            "local_ok": cls == "light" and not big, "never_local": big or cls in ("db", "heavy", "browser"),
            "sig": run_sig(argv)}
@@ -236,7 +237,7 @@ def classify(argv, outputs=None, cwd=None, pg=None):
 
 _BROWSER_CMD_RE = re.compile(r"""(^|[\s/;&|("'])playwright(@[\w.-]+)?\s+(test|install|install-deps|screenshot|pdf)\b"""
                              r"|mcr\.microsoft\.com/playwright")
-_BROWSER_CODE_RE = re.compile(r"""(from|import|import\(|require\()\s*\\?['"](@playwright/test|(playwright|puppeteer)(-core)?)\\?['"]""")
+_BROWSER_CODE_RE = re.compile(r"""(from|import|import\(|require\(|\)\()\s*\\?['"](@playwright/test|(playwright|puppeteer)(-core)?)\\?['"]""")
 # a script's text that is searched for, printed or held as a sample package.json, never run
 _ONLY_WORDS_RE = re.compile(r"""(?:\.(?:includes|indexOf|startsWith|endsWith)|\bconsole\.\w+)\(\s*(?:'[^'\n]*'|"[^"\n]*"|`[^`$]*`)"""
                             r"""|'\{"scripts"[^'\n]*'""")
@@ -268,6 +269,7 @@ def _code_in(dirs, names):
 _BASE64_RE = re.compile(r"[A-Za-z0-9+/]{120,}={0,2}")
 _IMPORT_RE = re.compile(r"""(?:from|import|import\(|require\()\s*['"](\.\.?/[\w./-]+)['"]""")
 _DOCKER_SPAWN_RE = re.compile(r"""\w\(\s*['"]docker['"]\s*,""")
+_SCRIPT_ARG_RE = re.compile(r"""(?<=[\s"'])[\w-][\w.-]*\.[cm]?[jt]s(?=$|[\s;&|)"'])""")
 SCRIPT_FILES_MAX = 40
 
 
@@ -297,10 +299,12 @@ def with_shell_scripts(s, cwd):
 
 
 def script_code(s, cwd):
-    """The text of each script the command carries (packed_code) or names, and of the files those import by a
-    relative path, at most SCRIPT_FILES_MAX files."""
+    """The text of each script the command carries (packed_code) or names, of a script named as an argument that
+    lies beside one of those (`walks/run.sh recover.mjs`), and of the files they import by a relative path, at most
+    SCRIPT_FILES_MAX files."""
     out = list(packed_code(s))
     todo = [os.path.join(d, n) for d in _command_dirs(s, cwd) for n in _SCRIPT_FILE_RE.findall(s)] if cwd else []
+    todo += [os.path.join(d, n) for d in {os.path.dirname(t) for t in todo} for n in _SCRIPT_ARG_RE.findall(s)]
     seen = set()
     while todo and len(seen) < SCRIPT_FILES_MAX:
         path = os.path.normpath(todo.pop(0))

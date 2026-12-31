@@ -137,6 +137,31 @@ class Classify(unittest.TestCase):
             job = rd_pool.classify(["bash", "-c", "echo %s | base64 -d | gunzip | bash" % blob])
             self.assertEqual((job["db"], job["cls"]), (db, "browser"), script)
 
+    def test_a_docker_and_browser_job_with_only_a_small_type_check_stays_a_browser_job(self):
+        """12-30: one-job.sh (throwaway Postgres, type-check of its own test files, playwright) counted as an 8 GB db
+        job, lost the browser place and ran on win1, which has no browser."""
+        d = tempfile.mkdtemp(); self.addCleanup(shutil.rmtree, d)
+        for check, cls in (("npx tsc -p ../server/scripts/team-areas-e2e/cases/tsconfig.json", "browser"),
+                           ("npx tsc --noEmit", "db")):
+            with open(os.path.join(d, "one.sh"), "w") as f:
+                f.write("docker ps >/dev/null || exit 3\n%s || exit 4\nnpx playwright test --workers=1\n" % check)
+            job = rd_pool.classify(["bash", "-c", "PORT=1 bash one.sh; echo done"], cwd=d)
+            self.assertEqual((job["cls"], job["db"]), (cls, True), check)
+
+    def test_a_script_named_as_an_argument_of_the_script_beside_it_is_read_too(self):
+        """12-30: `run.sh hub-recover.mjs` starts `node walks/$1`, a browser; it went to win1, which has none."""
+        d = tempfile.mkdtemp(); self.addCleanup(shutil.rmtree, d)
+        os.mkdir(os.path.join(d, "walks"))
+        for name, text in (("walks/run.sh", 'docker info || exit 75\nnode walks/"$1"\n'),
+                           ("walks/recover.mjs", "import { open } from './open.mjs';\n"),
+                           ("walks/open.mjs", "export const { chromium } = createRequire(p)('@playwright/test');\n"),
+                           ("walks/list.mjs", "console.log(1);\n")):
+            with open(os.path.join(d, name), "w") as f:
+                f.write(text)
+        for name, cls in (("recover.mjs", "browser"), ("list.mjs", "normal"), ("missing.mjs", "normal")):
+            self.assertEqual(rd_pool.classify(["bash", "-c", "bash walks/run.sh " + name], cwd=d)["cls"],
+                             "db" if cls == "normal" else cls, name)
+
     def test_job_classes(self):
         table = [
             (["npm", "run", "test:db"], "db", False, False, True),
