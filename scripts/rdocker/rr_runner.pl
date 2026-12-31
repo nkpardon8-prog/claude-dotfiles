@@ -141,8 +141,9 @@ my $VM_DISK_GB = 20;     # colima --disk (GB, sparse; owner 2026-11-22: 20 is pl
 my $VM_CLOCK = 'systemctl disable --now systemd-timesyncd && python3 -c "import ctypes, struct; '
     . 'b = ctypes.create_string_buffer(256); struct.pack_into(\"I\", b, 0, 2); ctypes.CDLL(None).adjtimex(b)"';
 # Holds the VM's clock on this Mac's: Lima corrects only gaps over 0.1 s, and a database a few ms behind calls a job
-# written with the Mac's time "not due yet". Behind: one step forward; ahead: the clock runs slower until it is right,
-# so now() never goes back. One per Mac; it ends with the VM. A gap smaller than half the round trip is left alone.
+# written with the Mac's time "not due yet". macOS itself steps the Mac's clock by about 50 ms now and then (timed,
+# settimeofday), so the look is four times a second. Behind: one step forward; ahead: the clock runs a tenth slower
+# until it is right (50 ms takes half a second), so now() never goes back. One per Mac; it ends with the VM. A gap smaller than half the round trip is left alone.
 # A gap over 20 ms, enough to fail a test, is a line in ~/rr/log/clock.log (negative = the VM was behind).
 my $CLOCK_HOLD = <<'HOLD';
 use strict; use warnings; use Fcntl qw(:flock); use IPC::Open2; use POSIX qw(strftime); use Time::HiRes qw(time sleep);
@@ -152,16 +153,21 @@ flock($l, LOCK_EX | LOCK_NB) or exit 0;
 $SIG{PIPE} = 'IGNORE';
 my $guest = <<'PY';
 import ctypes, struct, sys, time
-def slew(us):
+def tick(us):
     b = ctypes.create_string_buffer(256)
-    struct.pack_into("I", b, 0, 0x8001)
-    struct.pack_into("l", b, 8, us)
+    struct.pack_into("I", b, 0, 0x4000)
+    struct.pack_into("l", b, 88, us)
     ctypes.CDLL(None).adjtimex(b)
+tick(10000)
 for l in sys.stdin:
     if l.strip():
         us = int(l)
-        slew(min(us, 0))
         if us > 0: time.clock_settime(time.CLOCK_REALTIME, time.time() + us / 1e6)
+        else:
+            try:
+                tick(9000)
+                time.sleep(min(-us * 9 / 1e6, 5))
+            finally: tick(10000)
     print(time.time(), flush=True)
 PY
 my $seen = time;
@@ -194,7 +200,7 @@ for (my $left = 1; $left > 0; $left--) {
         if (abs($gap) > $trip / 2 + 0.0002) { $ask->(sprintf '%d', -$gap * 1e6) or last }
         note_gap($gap, $trip) if abs($gap) > $trip / 2 + 0.020;
         $seen = time;
-        sleep 1;
+        sleep 0.25;
     }
     kill 'TERM', $pid;
     waitpid $pid, 0;

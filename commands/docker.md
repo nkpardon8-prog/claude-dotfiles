@@ -1190,8 +1190,9 @@ user with its own sshd (key-only, Tailscale-only); nothing touches the owner's a
   After each start the VM's own internet time service is switched off: the VM's clock follows the Mac's (Lima), and
   with both a database's `now()` jumped back 0.1 s every few seconds.
   Lima corrects only gaps over 0.1 s, so each db job also makes sure one clock holder runs (`$CLOCK_HOLD` in
-  `rr_runner.pl`, lock `~/rr/state/clock-hold.lock`): every second it moves a clock that is behind forward and slows
-  one that is ahead, so `now()` stays within 1 ms of the Mac and never goes back. It ends with the VM. A gap over
+  `rr_runner.pl`, lock `~/rr/state/clock-hold.lock`): four times a second it moves a clock that is behind forward and
+  runs one that is ahead a tenth slower, so `now()` stays within 1 ms of the Mac and never goes back. macOS steps the
+  Mac's own clock by about 50 ms now and then; that gap is closed in about half a second. It ends with the VM. A gap over
   20 ms is a line in `~/rr/log/clock.log` (UTC; negative = the VM was behind; `unseen_s` = time since the last look).
   With the share **off and no slot held**, the probe (and a job's end) runs `colima stop` in the
   background. No root, no LaunchAgent (`rd` has no GUI session). Log: `~/rr/log/colima.log` there.

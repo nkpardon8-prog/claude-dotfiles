@@ -2623,14 +2623,14 @@ class RunnerTest(unittest.TestCase):
         for gap, sign in ((-0.031, 1), (0.040, -1)):
             with self.subTest(gap=gap):
                 kw = self.mac_docker()
-                seen, up = os.path.join(self.d, "seen"), os.path.join(self.d, "holders")
-                for f in (seen, up):
+                seen, up, looks = (os.path.join(self.d, n) for n in ("seen", "holders", "looks"))
+                for f in (seen, up, looks):
                     wfile(f, "")
                 guest = os.path.join(self.bin, "guest.py")
                 wfile(guest, "import sys, time\ngap = %r\nopen(%r, 'a').write('up\\n')\nend = time.time() + 6\n"
                              "for l in sys.stdin:\n    if time.time() > end: break\n    if l.strip():\n"
-                             "        open(%r, 'a').write(l); gap += int(l) / 1e6\n"
-                             "    print(time.time() + gap, flush=True)\n" % (gap, up, seen))
+                             "        open(%r, 'a').write(l); gap += int(l) / 1e6\n    else: open(%r, 'a').write('.')\n"
+                             "    print(time.time() + gap, flush=True)\n" % (gap, up, seen, looks))
                 with open(kw["RR_COLIMA"]) as f:
                     fake = f.read()
                 wfile(kw["RR_COLIMA"], fake.replace("  stop)", '  ssh) case "$*" in *stdin*) exec %s %s ;; esac ;;\n  stop)'
@@ -2653,6 +2653,26 @@ class RunnerTest(unittest.TestCase):
                 with open(up) as f:
                     self.assertEqual(f.read(), "up\n")
                 time.sleep(7)                                             # the guest ends: the holder lets go
+                self.assertGreater(os.path.getsize(looks), 30)            # 6 s, 3 readings a look: over 1.6 looks a second
+
+    def test_a_vm_clock_that_is_ahead_is_right_again_in_half_a_second(self):
+        """macOS stepped a Mac's clock back 53 ms and the database stayed ahead for a minute (2026-12-31)."""
+        with open(RUNNER) as f:
+            guest = f.read().split("my $guest = <<'PY';\n", 1)[1].split("\nPY\n", 1)[0]
+        said = os.path.join(self.d, "ticks")
+        wfile(os.path.join(self.d, "ctypes.py"),
+              "import struct, time\ncreate_string_buffer = bytearray\nclass CDLL:\n    def __init__(self, n): pass\n"
+              "    def adjtimex(self, b):\n        open(%r, 'a').write('%%d %%d %%f\\n' %% (struct.unpack_from('I', b)[0],\n"
+              "            struct.unpack_from('l', b, 88)[0], time.monotonic()))\n" % said)
+        r = subprocess.run([sys.executable, "-c", guest], input="\n-53000\n\n", capture_output=True, text=True,
+                           env={**os.environ, "PYTHONPATH": self.d}, timeout=30)
+        self.assertEqual((r.returncode, len(r.stdout.split())), (0, 3), r.stderr)
+        with open(said) as f:
+            calls = [ln.split() for ln in f]
+        self.assertEqual([c[:2] for c in calls], [["16384", "10000"], ["16384", "9000"], ["16384", "10000"]])
+        slow = float(calls[2][2]) - float(calls[1][2])
+        self.assertGreater(slow, 0.45)                                    # a tenth of it is about the gap
+        self.assertLess(slow, 1.5)
 
     @unittest.skipIf(os.path.exists("/opt/homebrew/bin/colima"), "Homebrew's colima goes first")
     def test_a_mac_without_homebrew_uses_the_accounts_own_engine_at_its_own_size(self):
